@@ -127,5 +127,25 @@ jobs:
       - name: Authenticate to MCP Registry
         run: ./mcp-publisher login github-oidc
 
+      # The MCP Registry checks that the npm package version exists. npm can take a
+      # few seconds to show a new version, so wait for it (up to 2 minutes) first.
       - name: Publish server to MCP Registry
-        run: ./mcp-publisher publish
+        run: |
+          set -euo pipefail
+          name="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          attempts=24
+          for attempt in $(seq 1 "$attempts"); do
+            seen="$(npm view "${name}@${version}" version --prefer-online 2>/dev/null || true)"
+            if [ "$seen" = "$version" ]; then
+              echo "npm shows ${name}@${version}."
+              break
+            fi
+            if [ "$attempt" -eq "$attempts" ]; then
+              echo "npm still does not show ${name}@${version} after 2 minutes."
+              exit 1
+            fi
+            echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}). Waiting 5 seconds."
+            sleep 5
+          done
+          ./mcp-publisher publish

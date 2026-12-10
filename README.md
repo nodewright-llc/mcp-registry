@@ -39,6 +39,8 @@ A search result is `official: true` when its namespace belongs to the company th
 
 The check only uses the namespace, the part of the name before the slash. The registry verifies that part when a server is published: `io.github.<owner>` by GitHub login, and reverse-DNS names such as `com.newrelic` by proof of the domain. This server keeps a short list of namespaces known to belong to each vendor (`OFFICIAL_NAMESPACES` in `server.mjs`). A result is official only when its namespace equals a listed one exactly. There is no guessing from similar names: `com.grafana.evil`, `example.grafana`, and `io.github.pagerdutyhq` are not official. A vendor that is not on the list gets no official results. Repository URLs are not verified by the registry, so they are never used.
 
+Vendors on the list: Atlassian (also for `jira`), AWS, Cloudflare, GitHub, GitLab, Grafana, HashiCorp (also for `terraform`), Microsoft (also for `azure`), New Relic, PagerDuty, Sentry, Snowflake, and Stripe. For these vendors the search also fetches their listed namespaces directly. So the official server is found even when the query is too broad to reach it (`github`, `aws`), or when its name does not contain the query (Atlassian's server for `jira`). A server found that way is kept only if its name, title, or description mentions the vendor.
+
 The search reads up to 200 matches per spelling, ranks them, and pages through them with `nextCursor`. For a very broad query, `complete` is `false`. After the ranked results, `nextCursor` continues with plain registry pages.
 
 These tools only read the registry. Each result says that names, titles, descriptions, and other text were fetched from the remote registry and are untrusted third-party data. Descriptions are capped at 500 characters.
