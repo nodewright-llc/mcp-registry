@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.1.3 - 2026-12-10
 - `search_servers` labels each result with `publisher` and `official`. A result is official only when its namespace exactly matches a known namespace for the company named in the query: `io.github.PagerDuty`, `io.github.grafana`, `io.github.Snowflake-Labs`, or `com.newrelic`. Official results are ranked first.
 - `search_servers` also searches the joined, hyphenated, and underscored spellings of a query. `new relic` and `new-relic` now find the same servers as `newrelic`. Before this change, a query with a space always returned 0 results.
 - `search_servers` results add `total`, `complete`, `searched`, and `officialFor`. `count` is now the number of servers in the response. Queries are limited to 100 characters.
