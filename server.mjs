@@ -65,12 +65,32 @@ const RANKED_CURSOR_PREFIX = "ranked:";
 // suffix, or extra-label matching: com.grafana.evil or io.github.pagerdutyhq
 // are not official. Add a namespace here only after checking that the vendor
 // publishes under it.
+// Proof for each entry is in the pull request that added it.
+const ATLASSIAN = ["com.atlassian"];
+const HASHICORP = ["io.github.hashicorp"];
+const MICROSOFT = ["com.microsoft", "io.github.microsoft", "io.github.Azure"];
 const OFFICIAL_NAMESPACES = new Map([
+  ["atlassian", ATLASSIAN],
+  ["aws", ["io.github.aws", "io.github.awslabs"]],
+  ["azure", MICROSOFT],
+  ["cloudflare", ["com.cloudflare.mcp"]],
+  ["github", ["io.github.github"]],
+  ["gitlab", ["com.gitlab"]],
   ["grafana", ["io.github.grafana"]],
+  ["hashicorp", HASHICORP],
+  ["jira", ATLASSIAN],
+  ["microsoft", MICROSOFT],
+  ["mongodb", ["io.github.mongodb-js"]],
   ["newrelic", ["com.newrelic"]],
   ["pagerduty", ["io.github.PagerDuty"]],
+  ["sentry", ["io.github.getsentry"]],
   ["snowflake", ["io.github.Snowflake-Labs"]],
+  ["stripe", ["com.stripe"]],
+  ["terraform", HASHICORP],
 ]);
+// A server whose name has one of these as a whole word is a test or template
+// entry (com.microsoft/esrp-oss-mcp-test), so it is never labeled official.
+const NON_OFFICIAL_NAME_WORDS = new Set(["test", "sample", "demo", "example", "template"]);
 // Words left out of the vendor name, so "pagerduty mcp" still means PagerDuty.
 const NON_VENDOR_WORDS = new Set(["mcp", "server", "servers"]);
 
@@ -312,12 +332,39 @@ function isOfficialPublisher(publisher, vendorKey) {
   return !!namespaces && namespaces.includes(publisher.namespace);
 }
 
+// Text match used to keep only the allowlisted-namespace servers that are about
+// the vendor searched for (Atlassian's server for "jira", not every Microsoft
+// server for "azure").
+// Whole words only: "aws" matches "aws-mcp" but not "jaws". A vendor name of
+// several words matches them in a row, so "newrelic" matches "New Relic". The
+// namespace is left out: it always names the vendor (io.github.aws/jaws-helper).
+function mentionsVendor(release, vendorKey) {
+  const name = typeof release.name === "string" ? release.name : "";
+  const words = queryTokens(
+    [name.slice(name.indexOf("/") + 1), release.title, release.description]
+      .map((value) => (typeof value === "string" ? value : ""))
+      .join(" "),
+  );
+  for (let start = 0; start < words.length; start++) {
+    let joined = "";
+    for (let end = start; end < words.length && joined.length < vendorKey.length; end++) {
+      joined += words[end];
+      if (joined === vendorKey) return true;
+    }
+  }
+  return false;
+}
+
+function isTestOrTemplateName(name) {
+  return queryTokens(name ?? "").some((word) => NON_OFFICIAL_NAME_WORDS.has(word));
+}
+
 function labelOfficial(release, vendorKey) {
   const publisher = publisherOf(release.name);
   return {
     ...release,
     publisher: capText(publisher ? publisher.label : null),
-    official: isOfficialPublisher(publisher, vendorKey),
+    official: isOfficialPublisher(publisher, vendorKey) && !isTestOrTemplateName(release.name),
   };
 }
 
@@ -697,15 +744,24 @@ async function searchServers(args) {
     };
   }
 
-  const results = await Promise.all(spellings.map(fetchSpelling));
+  // Also fetch the vendor's allowlisted namespaces directly. A broad query such
+  // as "github" or "aws" matches thousands of names, so the plain search may
+  // never reach the official server; and "jira" does not appear in the name of
+  // Atlassian's server at all.
+  const namespaceSearches = (OFFICIAL_NAMESPACES.get(vendorKey) ?? []).map((namespace) => `${namespace}/`);
+  const [results, namespaceResults] = await Promise.all([
+    Promise.all(spellings.map(fetchSpelling)),
+    Promise.all(namespaceSearches.map(fetchSpelling)),
+  ]);
   const byName = new Map();
-  for (const { items } of results) {
-    for (const item of items) {
-      const release = labelOfficial(toRelease(item), vendorKey);
-      const key = release.name ?? JSON.stringify(release);
-      if (!byName.has(key)) byName.set(key, release);
-    }
-  }
+  const add = (item, fromNamespace) => {
+    const release = labelOfficial(toRelease(item), vendorKey);
+    if (fromNamespace && !(release.official && mentionsVendor(release, vendorKey))) return;
+    const key = release.name ?? JSON.stringify(release);
+    if (!byName.has(key)) byName.set(key, release);
+  };
+  for (const { items } of results) for (const item of items) add(item, false);
+  for (const { items } of namespaceResults) for (const item of items) add(item, true);
   const ranked = [...byName.values()].sort(compareOfficialFirst);
   const servers = ranked.slice(position.offset, position.offset + limit);
   const end = position.offset + servers.length;
@@ -720,8 +776,8 @@ async function searchServers(args) {
     servers,
     count: servers.length,
     total: ranked.length,
-    complete: results.every((result) => !result.leftoverCursor),
-    searched: spellings,
+    complete: [...results, ...namespaceResults].every((result) => !result.leftoverCursor),
+    searched: [...spellings, ...namespaceSearches],
     officialFor: vendorKey,
     nextCursor,
   };

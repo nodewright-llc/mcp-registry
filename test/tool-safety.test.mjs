@@ -688,3 +688,186 @@ test("a broad query reports complete false and continues with the registry curso
     assert.equal(more.nextCursor, "3");
   });
 });
+
+// [query, the vendor's real namespaced server, a look-alike that must not be official]
+const VENDOR_CASES = [
+  ["atlassian", "com.atlassian/atlassian-mcp-server", "com.atlassian.evil/atlassian-mcp-server"],
+  ["jira", "com.atlassian/atlassian-mcp-server", "io.github.atlassian-jira/jira"],
+  ["sentry", "io.github.getsentry/sentry-mcp", "io.github.getsentry-labs/sentry-mcp"],
+  ["stripe", "com.stripe/mcp", "com.stripe.evil/stripe"],
+  ["cloudflare", "com.cloudflare.mcp/mcp", "com.cloudflare/cloudflare"],
+  ["github", "io.github.github/github-mcp-server", "io.github.github-official/github"],
+  ["gitlab", "com.gitlab/mcp", "io.gitlab.evil/gitlab"],
+  ["hashicorp", "io.github.hashicorp/terraform-mcp-server", "io.github.hashicorp-inc/hashicorp"],
+  ["terraform", "io.github.hashicorp/terraform-mcp-server", "io.github.terraform/terraform"],
+  ["microsoft", "com.microsoft/azure", "com.microsoft.esrp/microsoft-test"],
+  ["microsoft", "io.github.microsoft/playwright-mcp", "io.github.microsoftt/microsoft"],
+  ["azure", "io.github.Azure/containerization-assist", "io.github.azure-samples/azure"],
+  ["azure", "com.microsoft/azure", "com.azure/azure"],
+  ["aws", "io.github.aws/aws-mcp", "io.github.aws-samples/aws"],
+  ["aws", "io.github.awslabs/mcp-server-for-oscal", "io.github.awslabs-evil/aws"],
+  ["mongodb", "io.github.mongodb-js/mongodb-mcp-server", "io.github.mongodb/mongodb-mcp-server"],
+];
+
+test("every allowlisted vendor namespace is official and its look-alike is not", async () => {
+  for (const [query, official, lookalike] of VENDOR_CASES) {
+    // The look-alike comes first in registry order, so ranking has to move the official one up.
+    const names = [lookalike, official];
+    const mock = async (url) => {
+      const search = new URL(String(url)).searchParams.get("search").toLowerCase();
+      const hits = names.filter((name) => name.toLowerCase().includes(search));
+      // Like the real servers, each description names the product it is for.
+      const servers = hits.map((name) => {
+        const record = named(name);
+        record.server.description = `MCP server for ${query}`;
+        return record;
+      });
+      return jsonResponse({ servers, metadata: { count: hits.length } });
+    };
+    await withMockFetch(mock, async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query })));
+      const byName = new Map(body.servers.map((server) => [server.name, server]));
+      assert.equal(body.servers[0].name, official, query);
+      assert.equal(byName.get(official).official, true, `${query} ${official}`);
+      if (byName.has(lookalike)) {
+        assert.equal(byName.get(lookalike).official, false, `${query} ${lookalike}`);
+      }
+    });
+  }
+});
+
+test("the official namespace is fetched directly when the plain search misses it", async () => {
+  // A broad query: the plain search returns two pages of other servers and more.
+  const calls = [];
+  const mock = async (url) => {
+    const params = new URL(String(url)).searchParams;
+    const search = params.get("search");
+    calls.push(search);
+    if (search === "io.github.github/") {
+      return jsonResponse({ servers: [named("io.github.github/github-mcp-server")], metadata: { count: 1 } });
+    }
+    const page = Number(params.get("cursor") || 0);
+    return jsonResponse({
+      servers: [named(`ai.example${page}/github-tool`)],
+      metadata: { count: 1, nextCursor: String(page + 1) },
+    });
+  };
+  await withMockFetch(mock, async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "github" })));
+    assert.ok(calls.includes("io.github.github/"));
+    assert.equal(body.servers[0].name, "io.github.github/github-mcp-server");
+    assert.equal(body.servers[0].official, true);
+    assert.ok(body.searched.includes("io.github.github/"));
+  });
+});
+
+test("a namespace fetch keeps only servers about the queried vendor", async () => {
+  const atlassian = named("com.atlassian/atlassian-mcp-server");
+  atlassian.server.description = "Connect to Atlassian Jira, Confluence, and more.";
+  const microsoft = [named("com.microsoft/azure"), named("com.microsoft/visio")];
+  const mock = async (url) => {
+    const search = new URL(String(url)).searchParams.get("search");
+    if (search === "com.atlassian/") return jsonResponse({ servers: [atlassian] });
+    if (search === "com.microsoft/") return jsonResponse({ servers: microsoft });
+    return jsonResponse({ servers: [] });
+  };
+  await withMockFetch(mock, async () => {
+    // "jira" is not in the server's name, only in its description.
+    const jira = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "jira" })));
+    assert.deepEqual(jira.servers.map((server) => [server.name, server.official]), [
+      ["com.atlassian/atlassian-mcp-server", true],
+    ]);
+    // Searching "azure" does not pull in every Microsoft server.
+    const azure = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "azure" })));
+    assert.deepEqual(azure.servers.map((server) => server.name), ["com.microsoft/azure"]);
+  });
+});
+
+test("vendors without a proven namespace are never official", async () => {
+  const names = [
+    "io.github.datadog/datadog",
+    "com.splunk/splunk",
+    "com.okta/okta",
+    "co.elastic/elastic",
+    "com.servicenow/servicenow",
+  ];
+  for (const query of ["datadog", "splunk", "okta", "elastic", "servicenow"]) {
+    await withMockFetch(registryOf(names), async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query })));
+      assert.ok(body.servers.length > 0, query);
+      for (const server of body.servers) assert.equal(server.official, false, `${query} ${server.name}`);
+    });
+  }
+});
+
+test("the workflow waits for npm, then logs in to the MCP Registry right before publishing", () => {
+  const yml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
+  const wait = yml.indexOf("- name: Wait for npm to show the new version");
+  const poll = yml.indexOf('npm view "${name}@${version}" version --prefer-online');
+  const login = yml.indexOf("- name: Authenticate to MCP Registry");
+  const publish = yml.indexOf("- name: Publish server to MCP Registry");
+  assert.ok(wait >= 0 && poll > wait, "wait step polls npm view");
+  assert.ok(login > poll, "login comes after the npm wait");
+  assert.ok(publish > login, "publish comes after login");
+  // Nothing slow between login and publish: the publish step is only the publish.
+  const between = yml.slice(login, publish);
+  assert.doesNotMatch(between, /sleep|npm view/);
+  assert.match(yml.slice(publish), /run: \.\/mcp-publisher publish\n/);
+  const waitStep = yml.slice(wait, login);
+  assert.match(waitStep, /attempts=24/);
+  assert.match(waitStep, /sleep 5/);
+  assert.match(waitStep, /exit 1/);
+});
+
+test("test, sample, demo, example and template entries are never official", async () => {
+  const names = [
+    "com.microsoft/azure",
+    "com.microsoft/esrp-oss-mcp-test",
+    "com.microsoft/template-server-name",
+    "com.microsoft/azure-sample",
+    "com.microsoft/demo-azure",
+    "com.microsoft/azure_example",
+    "com.microsoft/azure-tests-runner",
+    "com.microsoft/contest-azure",
+  ];
+  await withMockFetch(registryOf(names), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "microsoft", limit: 100 })));
+    const official = new Map(body.servers.map((server) => [server.name, server.official]));
+    assert.equal(official.get("com.microsoft/azure"), true);
+    for (const name of [
+      "com.microsoft/esrp-oss-mcp-test",
+      "com.microsoft/template-server-name",
+      "com.microsoft/azure-sample",
+      "com.microsoft/demo-azure",
+      "com.microsoft/azure_example",
+    ]) {
+      assert.equal(official.get(name), false, name);
+    }
+    // Whole words only: "tests" and "contest" are not the word "test".
+    assert.equal(official.get("com.microsoft/azure-tests-runner"), true);
+    assert.equal(official.get("com.microsoft/contest-azure"), true);
+    assert.equal(body.servers[0].official, true);
+  });
+});
+
+test("the vendor mention filter matches whole words, so aws does not match jaws", async () => {
+  const servers = [named("io.github.aws/jaws-helper"), named("io.github.aws/aws-mcp")];
+  servers[0].server.description = "Deploy with JAWS.";
+  servers[1].server.description = "AWS tools.";
+  const newRelic = named("com.newrelic/mcp-server");
+  newRelic.server.description = "Query New Relic data.";
+  const mock = async (url) => {
+    const search = new URL(String(url)).searchParams.get("search");
+    if (search === "io.github.aws/") return jsonResponse({ servers });
+    if (search === "com.newrelic/") return jsonResponse({ servers: [newRelic] });
+    return jsonResponse({ servers: [] });
+  };
+  await withMockFetch(mock, async () => {
+    // The plain search finds nothing here, so only the namespace fetch can add servers.
+    const aws = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "aws" })));
+    assert.deepEqual(aws.servers.map((server) => server.name), ["io.github.aws/aws-mcp"]);
+    // A vendor name of two words still matches across them.
+    const nr = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "new relic" })));
+    assert.deepEqual(nr.servers.map((server) => server.name), ["com.newrelic/mcp-server"]);
+  });
+});
