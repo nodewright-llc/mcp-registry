@@ -43,6 +43,17 @@ This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/
 
 The plugin talks only to the official MCP Registry at https://registry.modelcontextprotocol.io. That registry is a preview service with no SLA. This plugin is not an official MCP project.
 
+## Release setup (before the first tag)
+
+Do these once, before the first `v*` tag:
+
+1. Create a GitHub environment named `npm-publish` with a required reviewer, limited to `v*` tags.
+2. Set up the npm trusted publisher for `nodewright-mcp-registry`, bound to repo `nodewright-llc/mcp-registry`, workflow `publish.yml`, and environment `npm-publish`.
+3. Add a tag ruleset protecting `v*`.
+4. Protect the `main` branch.
+
+The publish workflow also checks that the tagged commit is on `main`. That check is defense in depth, not the real gate. The real gate is the required reviewer on the `npm-publish` environment.
+
 ## Name change
 
 Starting with version 0.1.1, this server is listed in the official MCP Registry as `io.github.nodewright-llc/mcp-registry`, from the GitHub repo `nodewright-llc/mcp-registry`. It replaces the earlier listing `io.github.Ryscott/mcp-registry` (version 0.1.0). The npm package name `nodewright-mcp-registry` is unchanged.
