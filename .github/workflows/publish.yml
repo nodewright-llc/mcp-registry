@@ -52,7 +52,7 @@ jobs:
     name: npm publish
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: npm-publish
     concurrency:
       group: npm-publish-${{ github.ref }}
@@ -124,27 +124,37 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      # The MCP Registry checks that the npm package version exists. npm can take a
-      # few seconds to show a new version, so wait for it (up to 2 minutes) first.
+      # The MCP Registry checks that the npm package version exists. npm can take
+      # minutes to show a new version, so wait for it (up to about 5 minutes) first.
+      # Each failed try prints what npm view returned, so a real npm error is easy
+      # to tell apart from slow npm.
       # This runs before login: the registry token from login lasts only 5 minutes.
       - name: Wait for npm to show the new version
         run: |
           set -euo pipefail
           name="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
           version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
-          attempts=24
+          attempts=60
+          delay=5
           for attempt in $(seq 1 "$attempts"); do
-            seen="$(npm view "${name}@${version}" version --prefer-online 2>/dev/null || true)"
-            if [ "$seen" = "$version" ]; then
+            status=0
+            seen="$(npm view "${name}@${version}" version --prefer-online 2>&1)" || status=$?
+            if [ "$status" -eq 0 ] && grep -qxF "$version" <<<"$seen"; then
               echo "npm shows ${name}@${version}."
               break
             fi
+            echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}, npm view exit ${status})."
+            echo "npm view returned:"
+            if [ -n "$seen" ]; then
+              printf '%s\n' "$seen" | sed 's/^/  | /'
+            else
+              echo "  | (no output)"
+            fi
             if [ "$attempt" -eq "$attempts" ]; then
-              echo "npm still does not show ${name}@${version} after 2 minutes."
+              echo "npm still does not show ${name}@${version} after $((attempts * delay)) seconds."
               exit 1
             fi
-            echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}). Waiting 5 seconds."
-            sleep 5
+            sleep "$delay"
           done
 
       - name: Authenticate to MCP Registry
@@ -152,3 +162,39 @@ jobs:
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
+
+      # Fail the run unless the registry lists the package.json version as latest.
+      # The registry can take a few seconds to update, so retry for up to 1 minute.
+      - name: Check the registry lists this version as latest
+        env:
+          REGISTRY_SEARCH_URL: https://registry.modelcontextprotocol.io/v0/servers?search=nodewright&limit=100
+        run: |
+          set -euo pipefail
+          server="$(jq -r .name server.json)"
+          version="$(jq -r .version package.json)"
+          attempts=12
+          delay=5
+          for attempt in $(seq 1 "$attempts"); do
+            status=0
+            body="$(curl --fail --silent --show-error --location --connect-timeout 15 --max-time 30 "$REGISTRY_SEARCH_URL" 2>&1)" || status=$?
+            latest=""
+            if [ "$status" -eq 0 ]; then
+              latest="$(printf '%s' "$body" | jq -r --arg name "$server" --arg version "$version" '
+                [.servers[]?
+                  | select(.server.name == $name and .server.version == $version)
+                  | ._meta["io.modelcontextprotocol.registry/official"].isLatest]
+                | if length == 0 then "missing" else (.[0] | tostring) end' 2>&1)" || latest="unparseable response"
+            else
+              latest="request failed: ${body}"
+            fi
+            if [ "$latest" = "true" ]; then
+              echo "The registry lists ${server} ${version} with isLatest true."
+              exit 0
+            fi
+            echo "The registry does not list ${server} ${version} as latest yet (attempt ${attempt}/${attempts}): isLatest=${latest}"
+            if [ "$attempt" -eq "$attempts" ]; then
+              echo "Giving up: ${server} ${version} is not isLatest true in the registry."
+              exit 1
+            fi
+            sleep "$delay"
+          done
