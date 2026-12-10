@@ -12,6 +12,9 @@ import {
   UNTRUSTED_THIRD_PARTY_LABEL,
   capText,
   executeToolCall,
+  publisherOf,
+  searchSpellings,
+  vendorKeyOf,
 } from "../server.mjs";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -238,7 +241,7 @@ function assertBoundedStrings(value) {
   }
 }
 
-test("non-string registry fields stay bounded and a string count is null", async () => {
+test("non-string registry fields stay bounded and a string count is not passed through", async () => {
   const huge = { note: "A".repeat(800) };
   const list = ["B".repeat(800)];
   assert.equal(typeof capText(huge), "string");
@@ -275,7 +278,9 @@ test("non-string registry fields stay bounded and a string count is null", async
     });
   }, async () => {
     const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "demo" })));
-    assert.equal(body.count, null);
+    // count is now the number of servers returned, not the registry's metadata.
+    assert.equal(body.count, body.servers.length);
+    assert.notEqual(body.count, "12");
     assert.equal(typeof body.servers[0].description, "string");
     assert.equal(typeof body.servers[0].title, "string");
     assert.equal(typeof body.servers[0].name, "string");
@@ -464,4 +469,222 @@ test("npm pack lists only the server files", () => {
     "package.json",
     "server.mjs",
   ]);
+});
+
+function named(name) {
+  const record = release(`${name} server`);
+  record.server.name = name;
+  return record;
+}
+
+// Answers like the registry: a case-insensitive substring match on the name.
+function registryOf(names, seen = []) {
+  return async (url) => {
+    const search = new URL(String(url)).searchParams.get("search");
+    seen.push(search);
+    const hits = names.filter((name) => name.toLowerCase().includes(search.toLowerCase()));
+    return jsonResponse({ servers: hits.map(named), metadata: { count: hits.length } });
+  };
+}
+
+test("spaced, hyphenated, and joined vendor names search the same spellings", () => {
+  assert.deepEqual(searchSpellings("new relic"), ["newrelic", "new-relic", "new_relic"]);
+  assert.deepEqual(searchSpellings("new-relic"), ["new-relic", "newrelic", "new_relic"]);
+  assert.deepEqual(searchSpellings("New_Relic"), ["new_relic", "newrelic", "new-relic"]);
+  assert.deepEqual(searchSpellings("NewRelic"), ["newrelic", "new-relic", "new_relic"]);
+  assert.deepEqual(searchSpellings("newrelic"), ["newrelic"]);
+  assert.deepEqual(searchSpellings("splunk"), ["splunk"]);
+  assert.deepEqual(searchSpellings("  Splunk"), ["splunk"]);
+  assert.equal(vendorKeyOf("new relic"), "newrelic");
+  assert.equal(vendorKeyOf("PagerDuty MCP server"), "pagerduty");
+  assert.equal(vendorKeyOf("mcp"), null);
+});
+
+test("a spaced or hyphenated query finds servers named with the joined spelling", async () => {
+  const names = [
+    "com.newrelic/mcp-server",
+    "io.github.karldane/newrelic-mcp",
+    "io.github.someone/new-relic-tools",
+    "io.github.other/unrelated",
+  ];
+  for (const query of ["new relic", "new-relic", "newrelic", "New Relic"]) {
+    const seen = [];
+    await withMockFetch(registryOf(names, seen), async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query })));
+      const found = body.servers.map((server) => server.name).sort();
+      // A joined query has no word break to add back, so it can't find "new-relic".
+      const expected = query === "newrelic" ? names.slice(0, 2) : names.slice(0, 3);
+      assert.deepEqual(found, expected.sort(), query);
+      assert.ok(seen.every((search) => !/\s/.test(search)), `${query} sent a spaced search`);
+      assert.equal(body.total, expected.length);
+      assert.equal(body.complete, true);
+    });
+  }
+});
+
+test("the same server found by two spellings is returned once", async () => {
+  await withMockFetch(registryOf(["io.github.acme/new-relic-newrelic-bridge"]), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "new relic" })));
+    assert.equal(body.servers.length, 1);
+    assert.equal(body.count, 1);
+  });
+});
+
+test("publisher comes from the registry-verified namespace", () => {
+  assert.deepEqual(publisherOf("io.github.PagerDuty/pagerduty-mcp"), {
+    namespace: "io.github.PagerDuty",
+    label: "github.com/PagerDuty",
+  });
+  assert.deepEqual(publisherOf("com.newrelic/mcp-server"), { namespace: "com.newrelic", label: "newrelic.com" });
+  assert.deepEqual(publisherOf("uk.co.example/thing"), { namespace: "uk.co.example", label: "example.co.uk" });
+  assert.equal(publisherOf("no-slash"), null);
+  assert.equal(publisherOf(null), null);
+});
+
+test("servers from the vendor's own namespace are labeled official and ranked first", async () => {
+  const cases = [
+    ["pagerduty", "io.github.PagerDuty/pagerduty-mcp", ["com.mcparmory/pagerduty", "io.github.Servosity/pagerduty-mcp"]],
+    ["grafana", "io.github.grafana/mcp-grafana", ["com.mcparmory/grafana", "io.github.dockndevai/mcp-grafana"]],
+    ["snowflake", "io.github.Snowflake-Labs/mcp", ["io.github.nsphung/mcp-snowflake-server", "io.usefulapi/snowflake"]],
+    ["new relic", "com.newrelic/mcp-server", ["io.github.karldane/newrelic-mcp", "io.github.newrelic-partners/mcp-server"]],
+  ];
+  for (const [query, official, others] of cases) {
+    // Put the official server last in the registry order, so ranking has to move it.
+    const names = [...others, official];
+    const mock = async (url) => {
+      const search = new URL(String(url)).searchParams.get("search");
+      const hits = names.filter((name) => name.toLowerCase().includes(search) || name === official);
+      return jsonResponse({ servers: hits.map(named), metadata: { count: hits.length } });
+    };
+    await withMockFetch(mock, async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query })));
+      assert.equal(body.servers[0].name, official, query);
+      assert.equal(body.servers[0].official, true, query);
+      for (const server of body.servers.slice(1)) {
+        assert.equal(server.official, false, `${query} ${server.name}`);
+      }
+      assert.equal(typeof body.servers[0].publisher, "string");
+    });
+  }
+});
+
+test("look-alike namespaces are not official", async () => {
+  const cases = [
+    ["grafana", [
+      "com.grafana.evil.example/mcp-grafana",
+      "example.grafana/grafana",
+      "xyz.grafana/grafana",
+      "uk.co.grafana.evil/grafana",
+      "com.grafana.evil/grafana",
+      "io.grafana/grafana",
+      "uk.co.grafana/grafana",
+      "com.grafana/grafana",
+      "io.github.grafana-labs/grafana",
+      "io.github.grafanalabs/grafana",
+      "io.github.grafana.evil/grafana",
+    ]],
+    ["pagerduty", [
+      "io.github.pagerdutyhq/pagerduty",
+      "io.github.pagerduty-oss/pagerduty",
+      "io.github.pagerdutyinc/pagerduty",
+      "com.pagerdutylabs/pagerduty",
+      "com.pagerduty-clone/pagerduty",
+      "io.github.pagerduty-fan/pagerduty",
+      "io.github.mypagerduty/pagerduty",
+      "io.github.someone/pagerduty",
+    ]],
+    ["new relic", [
+      "io.github.newrelic-experimental/preflight",
+      "io.github.newrelic-partners/mcp-server",
+      "com.newrelic.evil/newrelic",
+      "io.github.newrelic/newrelic",
+    ]],
+    ["snowflake", ["io.github.snowflake/snowflake", "io.github.Snowflake-Labs-evil/snowflake"]],
+  ];
+  for (const [query, names] of cases) {
+    await withMockFetch(registryOf(names), async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query, limit: 100 })));
+      assert.equal(body.servers.length, names.length, query);
+      for (const server of body.servers) assert.equal(server.official, false, server.name);
+    });
+  }
+});
+
+test("only exact allowlisted namespaces are official", async () => {
+  const names = ["io.github.grafana/mcp-grafana", "io.github.grafana/other-tool", "com.grafana.evil/grafana"];
+  await withMockFetch(registryOf(names), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "grafana" })));
+    const official = body.servers.filter((server) => server.official).map((server) => server.name);
+    assert.deepEqual(official, ["io.github.grafana/mcp-grafana", "io.github.grafana/other-tool"]);
+  });
+  // A vendor with no allowlisted namespace gets no official label, even from a matching owner.
+  await withMockFetch(registryOf(["io.github.datadog/mcp", "com.datadoghq/mcp"]), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "datadog" })));
+    assert.deepEqual(body.servers.map((server) => server.official), [false, false]);
+  });
+});
+
+test("a query longer than 100 characters is rejected locally", async () => {
+  let called = false;
+  await withMockFetch(async () => {
+    called = true;
+    return jsonResponse({ servers: [] });
+  }, async () => {
+    const ok = await executeToolCall("search_servers", { query: "a".repeat(100) });
+    assert.equal(ok.result.isError, false);
+    called = false;
+    const tooLong = await executeToolCall("search_servers", { query: "a".repeat(101) });
+    assert.equal(tooLong.result.isError, true);
+    assert.match(textOf(tooLong), /at most 100 characters/);
+    assert.equal(called, false);
+  });
+});
+
+test("ranked results page with a ranked cursor and keep official ones on page one", async () => {
+  const names = Array.from({ length: 5 }, (_, i) => `io.github.user${i}/grafana-${i}`);
+  names.push("io.github.grafana/mcp-grafana");
+  await withMockFetch(registryOf(names), async () => {
+    const first = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "grafana", limit: 2 })));
+    assert.equal(first.servers[0].name, "io.github.grafana/mcp-grafana");
+    assert.equal(first.nextCursor, "ranked:2");
+    const seen = new Set(first.servers.map((server) => server.name));
+    let cursor = first.nextCursor;
+    while (cursor) {
+      const page = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "grafana", limit: 2, cursor })));
+      for (const server of page.servers) {
+        assert.equal(seen.has(server.name), false);
+        seen.add(server.name);
+      }
+      cursor = page.nextCursor;
+    }
+    assert.equal(seen.size, names.length);
+  });
+  const bad = await executeToolCall("search_servers", { query: "grafana", cursor: "ranked:-1" });
+  assert.equal(bad.result.isError, true);
+});
+
+test("a broad query reports complete false and continues with the registry cursor", async () => {
+  let calls = 0;
+  const mock = async (url) => {
+    calls += 1;
+    const params = new URL(String(url)).searchParams;
+    const page = Number(params.get("cursor") || 0);
+    return jsonResponse({
+      servers: [named(`io.github.u${page}/broad-${page}`)],
+      metadata: { count: 1, nextCursor: String(page + 1) },
+    });
+  };
+  await withMockFetch(mock, async () => {
+    const first = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "broad", limit: 5 })));
+    assert.equal(calls, 2);
+    assert.equal(first.servers.length, 2);
+    assert.equal(first.complete, false);
+    assert.equal(first.nextCursor, "2");
+    const more = payloadAfterLabel(textOf(await executeToolCall("search_servers", {
+      query: "broad",
+      cursor: first.nextCursor,
+    })));
+    assert.deepEqual(more.servers.map((server) => server.name), ["io.github.u2/broad-2"]);
+    assert.equal(more.nextCursor, "3");
+  });
 });
