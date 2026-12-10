@@ -37,7 +37,7 @@ These tools only read the registry. Each result says that names, titles, descrip
 
 ## Cursor plugin
 
-This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). `mcp.json` sets the server working directory to `${CURSOR_PLUGIN_ROOT}` so Cursor can find `server.mjs`. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.
+This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). mcp.json starts the server with npx -y nodewright-mcp-registry over stdio, so no working directory is needed. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.
 
 ## Credit and status
 
