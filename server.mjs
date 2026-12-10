@@ -53,12 +53,24 @@ const MAX_SEARCH_LIMIT = 100;
 const DEFAULT_VERSION_LIST_LIMIT = 20;
 const MAX_VERSION_LIST_LIMIT = 100;
 const OFFICIAL_META = "io.modelcontextprotocol.registry/official";
+// search_servers fetches up to this many registry pages per spelling, then ranks them.
+const SEARCH_PAGE_SIZE = 100;
+const MAX_PAGES_PER_SPELLING = 3;
+const MAX_SPELLINGS = 4;
+const RANKED_CURSOR_PREFIX = "ranked:";
+// A publisher counts as the vendor itself when its verified owner is the vendor
+// name, or the vendor name plus one of these org suffixes (Snowflake-Labs, datadoghq).
+const OFFICIAL_OWNER_SUFFIXES = ["labs", "hq", "inc", "oss"];
+// Words left out of the vendor name, so "pagerduty mcp" still means PagerDuty.
+const NON_VENDOR_WORDS = new Set(["mcp", "server", "servers"]);
+// Second-level labels such as uk.co.example, where the org is the next label.
+const GENERIC_SECOND_LEVEL_LABELS = new Set(["co", "com", "org", "net", "ac", "gov", "edu"]);
 
 const TOOLS = [
   {
     name: "search_servers",
     description:
-      "Search the official MCP Registry for servers whose names contain a substring. Always requests version=latest. Query must be at least 3 characters. Returns trimmed McpServerRelease records plus a nextCursor for pagination.",
+      "Search the official MCP Registry for servers whose names contain a substring. Always requests version=latest. Query must be at least 3 characters. Spacing, hyphen, and underscore variants are also searched, so \"new relic\", \"new-relic\", and \"newrelic\" find the same servers. Each result has publisher (the registry-verified namespace owner) and official (true when that owner is the company the query names, for example io.github.PagerDuty for \"pagerduty\"). Official results come first. Returns trimmed McpServerRelease records plus a nextCursor for pagination.",
     annotations: READ_ONLY_REGISTRY_ANNOTATIONS,
     inputSchema: {
       type: "object",
@@ -66,7 +78,7 @@ const TOOLS = [
         query: {
           type: "string",
           description:
-            "Case-insensitive substring to match against server names. At least 3 characters after trimming.",
+            "Case-insensitive substring to match against server names, usually a product or company name such as \"new relic\". At least 3 characters after trimming.",
         },
         limit: {
           type: "integer",
@@ -241,6 +253,87 @@ function trimRepository(repository) {
   };
   if (repository.subfolder) out.subfolder = capText(repository.subfolder);
   return out;
+}
+
+function compactKey(value) {
+  return String(value).toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function queryTokens(query) {
+  return String(query)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+// Registry search is a case-insensitive substring match on the server name, and
+// names never contain spaces. So "new relic" can never match as typed: search the
+// joined, hyphenated, and underscored spellings instead.
+function searchSpellings(query) {
+  const spellings = [];
+  const add = (value) => {
+    if ([...value].length >= MIN_QUERY_CHARS && !spellings.includes(value)) spellings.push(value);
+  };
+  if (!/\s/.test(query)) add(query.toLowerCase());
+  const tokens = queryTokens(query);
+  add(tokens.join(""));
+  if (tokens.length > 1) {
+    add(tokens.join("-"));
+    add(tokens.join("_"));
+  }
+  if (spellings.length === 0) spellings.push(query);
+  return spellings.slice(0, MAX_SPELLINGS);
+}
+
+function vendorKeyOf(query) {
+  const key = queryTokens(query).filter((token) => !NON_VENDOR_WORDS.has(token)).join("");
+  return key.length >= MIN_QUERY_CHARS ? key : null;
+}
+
+// The namespace before the slash is the part the registry verifies when a
+// server is published: io.github.<owner> by GitHub login, reverse-DNS names by
+// DNS or HTTP proof. Repository URLs are not verified, so they are not used.
+function publisherOf(name) {
+  if (typeof name !== "string") return null;
+  const slash = name.indexOf("/");
+  if (slash <= 0) return null;
+  const namespace = name.slice(0, slash);
+  if (namespace.toLowerCase().startsWith("io.github.")) {
+    const owner = namespace.slice("io.github.".length);
+    return owner ? { owner, label: `github.com/${owner}` } : null;
+  }
+  const labels = namespace.split(".").filter(Boolean);
+  if (labels.length < 2) return null;
+  const org = labels.length > 2 && GENERIC_SECOND_LEVEL_LABELS.has(labels[1].toLowerCase())
+    ? labels[2]
+    : labels[1];
+  return { owner: org, label: [...labels].reverse().join(".") };
+}
+
+function isOfficialPublisher(publisher, vendorKey) {
+  if (!publisher || !vendorKey) return false;
+  const owner = compactKey(publisher.owner);
+  if (owner === vendorKey) return true;
+  return OFFICIAL_OWNER_SUFFIXES.some((suffix) => owner === `${vendorKey}${suffix}`);
+}
+
+function labelOfficial(release, vendorKey) {
+  const publisher = publisherOf(release.name);
+  return {
+    ...release,
+    publisher: capText(publisher ? publisher.label : null),
+    official: isOfficialPublisher(publisher, vendorKey),
+  };
+}
+
+function compareOfficialFirst(a, b) {
+  if (a.official !== b.official) return a.official ? -1 : 1;
+  const aName = String(a.name ?? "").toLowerCase();
+  const bName = String(b.name ?? "").toLowerCase();
+  if (aName < bName) return -1;
+  if (aName > bName) return 1;
+  return 0;
 }
 
 function toRelease(item) {
@@ -535,6 +628,41 @@ function compareNewestFirst(a, b) {
   return 0;
 }
 
+function parseSearchCursor(cursor) {
+  if (cursor === undefined) return { kind: "ranked", offset: 0 };
+  if (cursor.startsWith(RANKED_CURSOR_PREFIX)) {
+    const raw = cursor.slice(RANKED_CURSOR_PREFIX.length);
+    const offset = Number(raw);
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(offset)) {
+      throw new ToolInputError('"cursor" is not a valid search_servers nextCursor value.');
+    }
+    return { kind: "ranked", offset };
+  }
+  // Anything else is a registry cursor, passed through as before. Registry
+  // cursors are server names, which never start with "ranked:".
+  return { kind: "registry", cursor };
+}
+
+async function fetchSpelling(search) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < MAX_PAGES_PER_SPELLING; page++) {
+    const body = await registryFetch("/servers", {
+      search,
+      version: "latest",
+      limit: SEARCH_PAGE_SIZE,
+      cursor,
+    });
+    if (Array.isArray(body?.servers)) items.push(...body.servers);
+    const next = body?.metadata?.nextCursor;
+    if (next == null || next === "") return { items, leftoverCursor: null };
+    // Only a string cursor is followed. Anything else is handed back, capped.
+    if (typeof next !== "string") return { items, leftoverCursor: next };
+    cursor = next;
+  }
+  return { items, leftoverCursor: cursor };
+}
+
 async function searchServers(args) {
   const query = requireString(args, "query");
   if ([...query].length < MIN_QUERY_CHARS) {
@@ -543,19 +671,62 @@ async function searchServers(args) {
     );
   }
   const limit = parseLimit(args, { defaultValue: DEFAULT_SEARCH_LIMIT, max: MAX_SEARCH_LIMIT });
-  const cursor = args.cursor == null || args.cursor === "" ? undefined : String(args.cursor);
+  const rawCursor = args.cursor == null || args.cursor === "" ? undefined : String(args.cursor);
+  const position = parseSearchCursor(rawCursor);
+  const spellings = searchSpellings(query);
+  const vendorKey = vendorKeyOf(query);
 
-  const body = await registryFetch("/servers", {
-    search: query,
-    version: "latest",
-    limit,
-    cursor,
-  });
-  const servers = Array.isArray(body?.servers) ? body.servers.map(toRelease) : [];
+  if (position.kind === "registry") {
+    // Past the ranked window of a very broad query: plain registry pages of the
+    // first spelling, still labeled and with official ones first on the page.
+    const body = await registryFetch("/servers", {
+      search: spellings[0],
+      version: "latest",
+      limit,
+      cursor: position.cursor,
+    });
+    const servers = (Array.isArray(body?.servers) ? body.servers : [])
+      .map((item) => labelOfficial(toRelease(item), vendorKey))
+      .sort(compareOfficialFirst);
+    const next = body?.metadata?.nextCursor;
+    return {
+      servers,
+      count: servers.length,
+      total: null,
+      complete: false,
+      searched: spellings,
+      officialFor: vendorKey,
+      nextCursor: next === "" ? null : capText(next ?? null),
+    };
+  }
+
+  const results = await Promise.all(spellings.map(fetchSpelling));
+  const byName = new Map();
+  for (const { items } of results) {
+    for (const item of items) {
+      const release = labelOfficial(toRelease(item), vendorKey);
+      const key = release.name ?? JSON.stringify(release);
+      if (!byName.has(key)) byName.set(key, release);
+    }
+  }
+  const ranked = [...byName.values()].sort(compareOfficialFirst);
+  const servers = ranked.slice(position.offset, position.offset + limit);
+  const end = position.offset + servers.length;
+  const leftover = results[0].leftoverCursor;
+  let nextCursor = null;
+  if (end < ranked.length) {
+    nextCursor = `${RANKED_CURSOR_PREFIX}${end}`;
+  } else if (leftover) {
+    nextCursor = capText(leftover);
+  }
   return {
     servers,
-    count: finiteCount(body?.metadata?.count ?? servers.length),
-    nextCursor: capText(body?.metadata?.nextCursor ?? null),
+    count: servers.length,
+    total: ranked.length,
+    complete: results.every((result) => !result.leftoverCursor),
+    searched: spellings,
+    officialFor: vendorKey,
+    nextCursor,
   };
 }
 
@@ -728,5 +899,8 @@ export {
   UNTRUSTED_THIRD_PARTY_LABEL,
   capText,
   executeToolCall,
+  publisherOf,
   resolveRegistryUrl,
+  searchSpellings,
+  vendorKeyOf,
 };
