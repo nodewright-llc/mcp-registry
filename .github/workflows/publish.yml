@@ -52,7 +52,7 @@ jobs:
     name: npm publish
     needs: test
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: npm-publish
     concurrency:
       group: npm-publish-${{ github.ref }}
@@ -124,27 +124,37 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      # The MCP Registry checks that the npm package version exists. npm can take a
-      # few seconds to show a new version, so wait for it (up to 2 minutes) first.
+      # The MCP Registry checks that the npm package version exists. npm can take
+      # minutes to show a new version, so wait for it (up to about 5 minutes) first.
+      # Each failed try prints what npm view returned, so a real npm error is easy
+      # to tell apart from slow npm.
       # This runs before login: the registry token from login lasts only 5 minutes.
       - name: Wait for npm to show the new version
         run: |
           set -euo pipefail
           name="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
           version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
-          attempts=24
+          attempts=60
+          delay=5
           for attempt in $(seq 1 "$attempts"); do
-            seen="$(npm view "${name}@${version}" version --prefer-online 2>/dev/null || true)"
-            if [ "$seen" = "$version" ]; then
+            status=0
+            seen="$(npm view "${name}@${version}" version --prefer-online 2>&1)" || status=$?
+            if [ "$status" -eq 0 ] && [ "$seen" = "$version" ]; then
               echo "npm shows ${name}@${version}."
               break
             fi
+            echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}, npm view exit ${status})."
+            echo "npm view returned:"
+            if [ -n "$seen" ]; then
+              printf '%s\n' "$seen" | sed 's/^/  | /'
+            else
+              echo "  | (no output)"
+            fi
             if [ "$attempt" -eq "$attempts" ]; then
-              echo "npm still does not show ${name}@${version} after 2 minutes."
+              echo "npm still does not show ${name}@${version} after $((attempts * delay)) seconds."
               exit 1
             fi
-            echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}). Waiting 5 seconds."
-            sleep 5
+            sleep "$delay"
           done
 
       - name: Authenticate to MCP Registry

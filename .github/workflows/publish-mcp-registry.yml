@@ -56,3 +56,39 @@ jobs:
 
       - name: Publish server to MCP Registry
         run: ./mcp-publisher publish
+
+      # Fail the run unless the registry lists the package.json version as latest.
+      # The registry can take a few seconds to update, so retry for up to 1 minute.
+      - name: Check the registry lists this version as latest
+        env:
+          REGISTRY_SEARCH_URL: https://registry.modelcontextprotocol.io/v0/servers?search=nodewright&limit=100
+        run: |
+          set -euo pipefail
+          server="$(jq -r .name server.json)"
+          version="$(jq -r .version package.json)"
+          attempts=12
+          delay=5
+          for attempt in $(seq 1 "$attempts"); do
+            status=0
+            body="$(curl --fail --silent --show-error --location --connect-timeout 15 --max-time 30 "$REGISTRY_SEARCH_URL" 2>&1)" || status=$?
+            latest=""
+            if [ "$status" -eq 0 ]; then
+              latest="$(printf '%s' "$body" | jq -r --arg name "$server" --arg version "$version" '
+                [.servers[]?
+                  | select(.server.name == $name and .server.version == $version)
+                  | ._meta["io.modelcontextprotocol.registry/official"].isLatest]
+                | if length == 0 then "missing" else (.[0] | tostring) end' 2>&1)" || latest="unparseable response"
+            else
+              latest="request failed: ${body}"
+            fi
+            if [ "$latest" = "true" ]; then
+              echo "The registry lists ${server} ${version} with isLatest true."
+              exit 0
+            fi
+            echo "The registry does not list ${server} ${version} as latest yet (attempt ${attempt}/${attempts}): isLatest=${latest}"
+            if [ "$attempt" -eq "$attempts" ]; then
+              echo "Giving up: ${server} ${version} is not isLatest true in the registry."
+              exit 1
+            fi
+            sleep "$delay"
+          done
