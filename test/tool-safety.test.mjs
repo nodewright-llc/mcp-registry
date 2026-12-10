@@ -823,24 +823,39 @@ test("the workflow waits for npm, then logs in to the MCP Registry right before 
   assert.doesNotMatch(waitStep, /2>\/dev\/null/);
   assert.match(waitStep, /--prefer-online 2>&1\)"/);
   assert.match(waitStep, /npm view returned:/);
+  assert.match(waitStep, /--prefer-online 2>&1\)" \|\| status=\$\?\n/);
+  // A stray npm warning line can't break the match: look for the version as a whole line.
+  assert.match(waitStep, /grep -qxF "\$version" <<<"\$seen"/);
+  assert.doesNotMatch(waitStep, /\[ "\$seen" = "\$version" \]/);
   // The publish job's timeout leaves room for the longer wait.
   const job = yml.slice(yml.indexOf("    name: npm publish"), wait);
   assert.match(job, /timeout-minutes: 15\n/);
 });
 
-test("the MCP Registry workflow fails unless the new version is isLatest after publish", () => {
-  const yml = readFileSync(new URL("../.github/workflows/publish-mcp-registry.yml", import.meta.url), "utf8");
+function assertIsLatestCheck(file) {
+  const yml = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
   const login = yml.indexOf("- name: Authenticate to MCP Registry");
   const publish = yml.indexOf("- name: Publish server to MCP Registry");
   const check = yml.indexOf("- name: Check the registry lists this version as latest");
-  assert.ok(login >= 0 && publish > login, "publish comes after login");
-  assert.ok(check > publish, "the isLatest check runs after publish");
+  assert.ok(login >= 0 && publish > login, `${file}: publish comes after login`);
+  assert.ok(check > publish, `${file}: the isLatest check runs after publish`);
   const step = yml.slice(check);
-  assert.match(step, /registry\.modelcontextprotocol\.io\/v0\/servers\?search=nodewright/);
-  assert.match(step, /jq -r \.version package\.json/);
-  assert.match(step, /\.isLatest/);
-  assert.match(step, /if \[ "\$latest" = "true" \]/);
-  assert.match(step, /exit 1/);
+  assert.match(step, /registry\.modelcontextprotocol\.io\/v0\/servers\?search=nodewright/, file);
+  assert.match(step, /jq -r \.version package\.json/, file);
+  assert.match(step, /jq -r \.name server\.json/, file);
+  // Only the entry for this server and the package.json version counts.
+  assert.match(step, /select\(\.server\.name == \$name and \.server\.version == \$version\)/, file);
+  assert.match(step, /\._meta\["io\.modelcontextprotocol\.registry\/official"\]\.isLatest/, file);
+  assert.match(step, /curl [^\n]*--max-time \d+/, file);
+  assert.match(step, /attempts=12\n/, file);
+  assert.match(step, /2>&1\)" \|\| status=\$\?\n/, file);
+  assert.match(step, /if \[ "\$latest" = "true" \]/, file);
+  assert.match(step, /exit 1/, file);
+}
+
+test("the MCP Registry workflows fail unless the new version is isLatest after publish", () => {
+  assertIsLatestCheck("publish.yml");
+  assertIsLatestCheck("publish-mcp-registry.yml");
 });
 
 test("test, sample, demo, example and template entries are never official", async () => {
