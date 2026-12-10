@@ -1,6 +1,6 @@
 {
   "name": "nodewright-mcp-registry",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Read-only MCP server for searching the official MCP Registry. Zero dependencies.",
   "mcpName": "io.github.nodewright-llc/mcp-registry",
   "license": "MIT",
@@ -26,5 +26,8 @@
   "bugs": {
     "url": "https://github.com/nodewright-llc/mcp-registry/issues"
   },
-  "keywords": ["mcp", "model-context-protocol", "mcp-registry", "agent-plugin"]
+  "keywords": ["mcp", "model-context-protocol", "mcp-registry", "agent-plugin"],
+  "scripts": {
+    "test": "node --test"
+  }
 }

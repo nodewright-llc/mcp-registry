@@ -1,0 +1,97 @@
+# Publish nodewright-mcp-registry with npm trusted publishing (OIDC).
+# npm authenticates from the GitHub Actions identity token. This file does not
+# declare a long-lived credential, and setup-node is not given a registry URL,
+# so it does not write an auth line.
+#
+# Runs when a v* tag is pushed. The tag must be v plus the package.json version.
+# A version that contains "-" is published with --tag next.
+#
+# Release setup (before the first tag):
+# (a) Create a GitHub environment npm-publish with a required reviewer, limited to v* tags.
+# (b) Set up the npm trusted publisher for nodewright-mcp-registry, bound to repo
+#     nodewright-llc/mcp-registry, workflow publish.yml, and environment npm-publish.
+# (c) Add a tag ruleset protecting v*.
+# (d) Protect the main branch.
+# The check that the tagged commit is on main is defense in depth, not the real gate.
+# The real gate is the required reviewer on the npm-publish environment.
+
+name: Publish to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Test
+        run: npm test
+
+  publish:
+    name: npm publish
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-publish
+    concurrency:
+      group: npm-publish-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Require the tagged commit on main
+        run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Refusing to publish ${GITHUB_SHA}: it is not an ancestor of origin/main."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install npm with trusted publishing support
+        run: npm install -g npm@11.21.3
+
+      - name: Check tag matches package.json
+        run: |
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${version}."
+            exit 1
+          fi
+
+      - name: Publish to npm
+        run: |
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          case "$version" in
+            *-*) npm publish --provenance --access public --tag next ;;
+            *) npm publish --provenance --access public ;;
+          esac
