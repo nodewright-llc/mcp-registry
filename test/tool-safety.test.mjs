@@ -706,6 +706,7 @@ const VENDOR_CASES = [
   ["azure", "com.microsoft/azure", "com.azure/azure"],
   ["aws", "io.github.aws/aws-mcp", "io.github.aws-samples/aws"],
   ["aws", "io.github.awslabs/mcp-server-for-oscal", "io.github.awslabs-evil/aws"],
+  ["mongodb", "io.github.mongodb-js/mongodb-mcp-server", "io.github.mongodb/mongodb-mcp-server"],
 ];
 
 test("every allowlisted vendor namespace is official and its look-alike is not", async () => {
@@ -784,14 +785,13 @@ test("a namespace fetch keeps only servers about the queried vendor", async () =
 
 test("vendors without a proven namespace are never official", async () => {
   const names = [
-    "io.github.mongodb-js/mongodb-mcp-server",
     "io.github.datadog/datadog",
     "com.splunk/splunk",
     "com.okta/okta",
     "co.elastic/elastic",
     "com.servicenow/servicenow",
   ];
-  for (const query of ["mongodb", "datadog", "splunk", "okta", "elastic", "servicenow"]) {
+  for (const query of ["datadog", "splunk", "okta", "elastic", "servicenow"]) {
     await withMockFetch(registryOf(names), async () => {
       const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query })));
       assert.ok(body.servers.length > 0, query);

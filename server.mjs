@@ -80,6 +80,7 @@ const OFFICIAL_NAMESPACES = new Map([
   ["hashicorp", HASHICORP],
   ["jira", ATLASSIAN],
   ["microsoft", MICROSOFT],
+  ["mongodb", ["io.github.mongodb-js"]],
   ["newrelic", ["com.newrelic"]],
   ["pagerduty", ["io.github.PagerDuty"]],
   ["sentry", ["io.github.getsentry"]],

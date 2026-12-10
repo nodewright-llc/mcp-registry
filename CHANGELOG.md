@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- More vendors in the official list: Atlassian (`com.atlassian`, also for `jira`), AWS (`io.github.aws`, `io.github.awslabs`), Cloudflare (`com.cloudflare.mcp`), GitHub (`io.github.github`), GitLab (`com.gitlab`), HashiCorp (`io.github.hashicorp`, also for `terraform`), Microsoft (`com.microsoft`, `io.github.microsoft`, `io.github.Azure`, also for `azure`), Sentry (`io.github.getsentry`), and Stripe (`com.stripe`).
+- More vendors in the official list: Atlassian (`com.atlassian`, also for `jira`), AWS (`io.github.aws`, `io.github.awslabs`), Cloudflare (`com.cloudflare.mcp`), GitHub (`io.github.github`), GitLab (`com.gitlab`), HashiCorp (`io.github.hashicorp`, also for `terraform`), Microsoft (`com.microsoft`, `io.github.microsoft`, `io.github.Azure`, also for `azure`), MongoDB (`io.github.mongodb-js`), Sentry (`io.github.getsentry`), and Stripe (`com.stripe`).
 - For a vendor on the list, `search_servers` also fetches the vendor's namespaces directly, so a broad query such as `github` or `aws` still finds the official server.
 - The release workflow waits up to 2 minutes for npm to show the new version before it publishes to the MCP Registry.
 
