@@ -3,11 +3,8 @@
   "mcpServers": {
     "mcp-registry": {
       "type": "stdio",
-      "command": "node",
-      "args": [
-        "server.mjs"
-      ],
-      "cwd": "${CURSOR_PLUGIN_ROOT}"
+      "command": "npx",
+      "args": ["-y", "nodewright-mcp-registry"]
     }
   }
 }
