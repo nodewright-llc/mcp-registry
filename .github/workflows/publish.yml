@@ -1,10 +1,12 @@
 # Publish nodewright-mcp-registry with npm trusted publishing (OIDC).
 # npm authenticates from the GitHub Actions identity token. This file does not
-# declare a long-lived credential, and the publish step does not read one.
+# declare a long-lived credential, and setup-node is not given a registry URL,
+# so it does not write an auth line.
 #
-# Runs when a v* tag is pushed. Publishing a GitHub Release that creates that
-# tag pushes it once. The tag must be v<package.json version> (for example v0.1.2).
-# This workflow does not use a GitHub environment.
+# Runs when a v* tag is pushed. The tag must be v plus the package.json version.
+# The publish job uses the GitHub environment npm-publish. Create that
+# environment (with a required reviewer) before the first tag push. A version
+# that contains "-" is published with --tag next.
 
 name: Publish to npm
 
@@ -15,21 +17,37 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     name: npm publish
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-publish
+    concurrency:
+      group: npm-publish-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Require the tagged commit on main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Refusing to publish ${GITHUB_SHA}: it is not an ancestor of origin/main."
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
+          node-version: "22"
           package-manager-cache: false
 
       - name: Install npm with trusted publishing support
@@ -48,4 +66,9 @@ jobs:
         run: npm test
 
       - name: Publish to npm
-        run: npm publish --provenance --access public
+        run: |
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          case "$version" in
+            *-*) npm publish --provenance --access public --tag next ;;
+            *) npm publish --provenance --access public ;;
+          esac

@@ -14,9 +14,21 @@ const SUPPORTED_PROTOCOLS = new Set([
   "2025-06-18",
   "2025-11-25",
 ]);
-const PACKAGE_VERSION = JSON.parse(
-  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
-).version;
+const FALLBACK_VERSION = "0.0.0";
+
+function readPackageVersion() {
+  try {
+    const parsed = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+    if (parsed && typeof parsed.version === "string" && parsed.version.trim()) {
+      return parsed.version;
+    }
+  } catch {
+    // Missing or unreadable package.json. Stay startable with a non-release version.
+  }
+  return FALLBACK_VERSION;
+}
+
+const PACKAGE_VERSION = readPackageVersion();
 const SERVER_INFO = { name: "mcp-registry", version: PACKAGE_VERSION };
 const ALLOWED_REGISTRY_ORIGIN = "https://registry.modelcontextprotocol.io";
 const BASE_URL = `${ALLOWED_REGISTRY_ORIGIN}/v0.1`;
@@ -115,7 +127,7 @@ const TOOLS = [
 
 class RegistryError extends Error {
   constructor(message, extra = {}) {
-    super(message);
+    super(message, extra.cause === undefined ? undefined : { cause: extra.cause });
     this.name = "RegistryError";
     this.status = extra.status;
     this.body = extra.body;
@@ -143,11 +155,15 @@ function rpcError(id, code, message, data) {
   writeMessage({ jsonrpc: "2.0", id, error });
 }
 
-function capDescription(value) {
+function capText(value) {
   if (typeof value !== "string") return value;
   const chars = Array.from(value);
   if (chars.length <= DESCRIPTION_MAX_CHARS) return value;
   return `${chars.slice(0, DESCRIPTION_MAX_CHARS - 1).join("")}…`;
+}
+
+function isRecord(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 function toolText(payload, isError = false, { untrusted = false } = {}) {
@@ -166,63 +182,65 @@ function toolText(payload, isError = false, { untrusted = false } = {}) {
 
 function trimPackages(packages) {
   if (!Array.isArray(packages)) return null;
-  return packages.map((pkg) => {
-    if (!pkg || typeof pkg !== "object") return pkg;
-    const out = {
-      registryType: pkg.registryType ?? null,
-      identifier: pkg.identifier ?? null,
-      version: pkg.version ?? null,
+  const out = [];
+  for (const pkg of packages) {
+    if (!isRecord(pkg)) continue;
+    const trimmed = {
+      registryType: capText(pkg.registryType ?? null),
+      identifier: capText(pkg.identifier ?? null),
+      version: capText(pkg.version ?? null),
       transport: null,
     };
-    if (pkg.transport && typeof pkg.transport === "object") {
-      out.transport = {
-        type: pkg.transport.type ?? null,
+    if (isRecord(pkg.transport)) {
+      trimmed.transport = {
+        type: capText(pkg.transport.type ?? null),
       };
-      if (pkg.transport.url) out.transport.url = pkg.transport.url;
+      if (pkg.transport.url) trimmed.transport.url = capText(pkg.transport.url);
     }
-    return out;
-  });
+    out.push(trimmed);
+  }
+  return out;
 }
 
 function trimRemotes(remotes) {
   if (!Array.isArray(remotes)) return null;
-  return remotes.map((remote) => {
-    if (!remote || typeof remote !== "object") return remote;
-    const out = {
-      type: remote.type ?? null,
-      url: remote.url ?? null,
-    };
-    return out;
-  });
+  const out = [];
+  for (const remote of remotes) {
+    if (!isRecord(remote)) continue;
+    out.push({
+      type: capText(remote.type ?? null),
+      url: capText(remote.url ?? null),
+    });
+  }
+  return out;
 }
 
 function trimRepository(repository) {
-  if (!repository || typeof repository !== "object") return null;
+  if (!isRecord(repository)) return null;
   const out = {
-    url: repository.url ?? null,
-    source: repository.source ?? null,
+    url: capText(repository.url ?? null),
+    source: capText(repository.source ?? null),
   };
-  if (repository.subfolder) out.subfolder = repository.subfolder;
+  if (repository.subfolder) out.subfolder = capText(repository.subfolder);
   return out;
 }
 
 function toRelease(item) {
-  const server = item && item.server && typeof item.server === "object" ? item.server : item || {};
-  const meta =
-    item && item._meta && item._meta[OFFICIAL_META] && typeof item._meta[OFFICIAL_META] === "object"
-      ? item._meta[OFFICIAL_META]
-      : {};
+  const server = isRecord(item) && isRecord(item.server) ? item.server : item || {};
+  const meta = isRecord(item) && isRecord(item._meta) && isRecord(item._meta[OFFICIAL_META])
+    ? item._meta[OFFICIAL_META]
+    : {};
   return {
-    name: server.name ?? null,
-    version: server.version ?? null,
-    title: server.title ?? null,
-    description: capDescription(server.description ?? null),
-    status: meta.status ?? null,
+    name: capText(server.name ?? null),
+    version: capText(server.version ?? null),
+    title: capText(server.title ?? null),
+    description: capText(server.description ?? null),
+    status: capText(meta.status ?? null),
     isLatest: typeof meta.isLatest === "boolean" ? meta.isLatest : null,
     packages: trimPackages(server.packages),
     remotes: trimRemotes(server.remotes),
     repository: trimRepository(server.repository),
-    publishedAt: meta.publishedAt ?? null,
+    publishedAt: capText(meta.publishedAt ?? null),
   };
 }
 
@@ -417,17 +435,24 @@ async function registryFetch(path, query) {
       let body;
       try {
         body = text ? JSON.parse(text) : null;
-      } catch {
+      } catch (err) {
+        if (res.ok) {
+          throw new RegistryError(
+            `Official MCP Registry returned HTTP ${res.status} with invalid JSON for ${url.pathname}${url.search}.`,
+            { status: res.status, cause: err },
+          );
+        }
         body = text;
       }
 
       if (res.ok) return body;
 
       const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
-      const detail =
+      const rawDetail =
         body && typeof body === "object"
           ? body.detail || body.title || body.message || JSON.stringify(body)
           : String(body || res.statusText);
+      const detail = capText(typeof rawDetail === "string" ? rawDetail : JSON.stringify(rawDetail));
       const error = new RegistryError(
         `Official MCP Registry returned HTTP ${res.status} for ${url.pathname}${url.search}: ${detail}`,
         { status: res.status, body },
@@ -510,7 +535,7 @@ async function searchServers(args) {
   return {
     servers,
     count: body?.metadata?.count ?? servers.length,
-    nextCursor: body?.metadata?.nextCursor ?? null,
+    nextCursor: capText(body?.metadata?.nextCursor ?? null),
   };
 }
 
@@ -529,6 +554,7 @@ async function getServer(args) {
       throw new RegistryError(`Server not found: ${name} (version ${versionRaw}).`, {
         status: 404,
         body: err.body,
+        cause: err,
       });
     }
     throw err;
@@ -552,7 +578,7 @@ async function listServerVersions(args) {
     };
   } catch (err) {
     if (err instanceof RegistryError && err.status === 404) {
-      throw new RegistryError(`Server not found: ${name}.`, { status: 404, body: err.body });
+      throw new RegistryError(`Server not found: ${name}.`, { status: 404, body: err.body, cause: err });
     }
     throw err;
   }
@@ -680,8 +706,7 @@ export {
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
-  capDescription,
+  capText,
   executeToolCall,
   resolveRegistryUrl,
-  toRelease,
 };

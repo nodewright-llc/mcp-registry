@@ -2,7 +2,7 @@
 
 ## 0.1.2
 - Publish to npm with GitHub Actions trusted publishing (OIDC). No npm token.
-- Tool results label remote registry text as untrusted third-party data, cap descriptions at 500 characters, and mark the read-only tools with `readOnlyHint` and `openWorldHint`.
+- Tool results label remote registry text as untrusted third-party data, cap registry text fields and error details at 500 characters, and mark the read-only tools with `readOnlyHint` and `openWorldHint`.
 - README leads with the `npx nodewright-mcp-registry` quick start.
 
 ## 0.1.1
