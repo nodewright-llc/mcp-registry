@@ -800,15 +800,74 @@ test("vendors without a proven namespace are never official", async () => {
   }
 });
 
-test("the MCP Registry publish step waits for npm to show the new version", () => {
+test("the workflow waits for npm, then logs in to the MCP Registry right before publishing", () => {
   const yml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
-  const step = yml.split(/- name: Publish server to MCP Registry\n/)[1];
-  assert.ok(step, "publish step");
-  const poll = step.indexOf('npm view "${name}@${version}" version --prefer-online');
-  const publish = step.indexOf("./mcp-publisher publish");
-  assert.ok(poll >= 0, "polls npm view");
-  assert.ok(publish > poll, "publishes only after polling");
-  assert.match(step, /attempts=24/);
-  assert.match(step, /sleep 5/);
-  assert.match(step, /exit 1/);
+  const wait = yml.indexOf("- name: Wait for npm to show the new version");
+  const poll = yml.indexOf('npm view "${name}@${version}" version --prefer-online');
+  const login = yml.indexOf("- name: Authenticate to MCP Registry");
+  const publish = yml.indexOf("- name: Publish server to MCP Registry");
+  assert.ok(wait >= 0 && poll > wait, "wait step polls npm view");
+  assert.ok(login > poll, "login comes after the npm wait");
+  assert.ok(publish > login, "publish comes after login");
+  // Nothing slow between login and publish: the publish step is only the publish.
+  const between = yml.slice(login, publish);
+  assert.doesNotMatch(between, /sleep|npm view/);
+  assert.match(yml.slice(publish), /run: \.\/mcp-publisher publish\n/);
+  const waitStep = yml.slice(wait, login);
+  assert.match(waitStep, /attempts=24/);
+  assert.match(waitStep, /sleep 5/);
+  assert.match(waitStep, /exit 1/);
+});
+
+test("test, sample, demo, example and template entries are never official", async () => {
+  const names = [
+    "com.microsoft/azure",
+    "com.microsoft/esrp-oss-mcp-test",
+    "com.microsoft/template-server-name",
+    "com.microsoft/azure-sample",
+    "com.microsoft/demo-azure",
+    "com.microsoft/azure_example",
+    "com.microsoft/azure-tests-runner",
+    "com.microsoft/contest-azure",
+  ];
+  await withMockFetch(registryOf(names), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "microsoft", limit: 100 })));
+    const official = new Map(body.servers.map((server) => [server.name, server.official]));
+    assert.equal(official.get("com.microsoft/azure"), true);
+    for (const name of [
+      "com.microsoft/esrp-oss-mcp-test",
+      "com.microsoft/template-server-name",
+      "com.microsoft/azure-sample",
+      "com.microsoft/demo-azure",
+      "com.microsoft/azure_example",
+    ]) {
+      assert.equal(official.get(name), false, name);
+    }
+    // Whole words only: "tests" and "contest" are not the word "test".
+    assert.equal(official.get("com.microsoft/azure-tests-runner"), true);
+    assert.equal(official.get("com.microsoft/contest-azure"), true);
+    assert.equal(body.servers[0].official, true);
+  });
+});
+
+test("the vendor mention filter matches whole words, so aws does not match jaws", async () => {
+  const servers = [named("io.github.aws/jaws-helper"), named("io.github.aws/aws-mcp")];
+  servers[0].server.description = "Deploy with JAWS.";
+  servers[1].server.description = "AWS tools.";
+  const newRelic = named("com.newrelic/mcp-server");
+  newRelic.server.description = "Query New Relic data.";
+  const mock = async (url) => {
+    const search = new URL(String(url)).searchParams.get("search");
+    if (search === "io.github.aws/") return jsonResponse({ servers });
+    if (search === "com.newrelic/") return jsonResponse({ servers: [newRelic] });
+    return jsonResponse({ servers: [] });
+  };
+  await withMockFetch(mock, async () => {
+    // The plain search finds nothing here, so only the namespace fetch can add servers.
+    const aws = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "aws" })));
+    assert.deepEqual(aws.servers.map((server) => server.name), ["io.github.aws/aws-mcp"]);
+    // A vendor name of two words still matches across them.
+    const nr = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "new relic" })));
+    assert.deepEqual(nr.servers.map((server) => server.name), ["com.newrelic/mcp-server"]);
+  });
 });

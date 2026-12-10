@@ -124,12 +124,10 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      - name: Authenticate to MCP Registry
-        run: ./mcp-publisher login github-oidc
-
       # The MCP Registry checks that the npm package version exists. npm can take a
       # few seconds to show a new version, so wait for it (up to 2 minutes) first.
-      - name: Publish server to MCP Registry
+      # This runs before login: the registry token from login lasts only 5 minutes.
+      - name: Wait for npm to show the new version
         run: |
           set -euo pipefail
           name="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
@@ -148,4 +146,9 @@ jobs:
             echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}). Waiting 5 seconds."
             sleep 5
           done
-          ./mcp-publisher publish
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server to MCP Registry
+        run: ./mcp-publisher publish

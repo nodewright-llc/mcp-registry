@@ -88,6 +88,9 @@ const OFFICIAL_NAMESPACES = new Map([
   ["stripe", ["com.stripe"]],
   ["terraform", HASHICORP],
 ]);
+// A server whose name has one of these as a whole word is a test or template
+// entry (com.microsoft/esrp-oss-mcp-test), so it is never labeled official.
+const NON_OFFICIAL_NAME_WORDS = new Set(["test", "sample", "demo", "example", "template"]);
 // Words left out of the vendor name, so "pagerduty mcp" still means PagerDuty.
 const NON_VENDOR_WORDS = new Set(["mcp", "server", "servers"]);
 
@@ -332,13 +335,28 @@ function isOfficialPublisher(publisher, vendorKey) {
 // Text match used to keep only the allowlisted-namespace servers that are about
 // the vendor searched for (Atlassian's server for "jira", not every Microsoft
 // server for "azure").
+// Whole words only: "aws" matches "aws-mcp" but not "jaws". A vendor name of
+// several words matches them in a row, so "newrelic" matches "New Relic". The
+// namespace is left out: it always names the vendor (io.github.aws/jaws-helper).
 function mentionsVendor(release, vendorKey) {
-  const text = [release.name, release.title, release.description]
-    .map((value) => (typeof value === "string" ? value : ""))
-    .join(" ")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "");
-  return text.includes(vendorKey);
+  const name = typeof release.name === "string" ? release.name : "";
+  const words = queryTokens(
+    [name.slice(name.indexOf("/") + 1), release.title, release.description]
+      .map((value) => (typeof value === "string" ? value : ""))
+      .join(" "),
+  );
+  for (let start = 0; start < words.length; start++) {
+    let joined = "";
+    for (let end = start; end < words.length && joined.length < vendorKey.length; end++) {
+      joined += words[end];
+      if (joined === vendorKey) return true;
+    }
+  }
+  return false;
+}
+
+function isTestOrTemplateName(name) {
+  return queryTokens(name ?? "").some((word) => NON_OFFICIAL_NAME_WORDS.has(word));
 }
 
 function labelOfficial(release, vendorKey) {
@@ -346,7 +364,7 @@ function labelOfficial(release, vendorKey) {
   return {
     ...release,
     publisher: capText(publisher ? publisher.label : null),
-    official: isOfficialPublisher(publisher, vendorKey),
+    official: isOfficialPublisher(publisher, vendorKey) && !isTestOrTemplateName(release.name),
   };
 }
 

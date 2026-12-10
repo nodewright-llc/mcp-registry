@@ -3,7 +3,8 @@
 ## Unreleased
 - More vendors in the official list: Atlassian (`com.atlassian`, also for `jira`), AWS (`io.github.aws`, `io.github.awslabs`), Cloudflare (`com.cloudflare.mcp`), GitHub (`io.github.github`), GitLab (`com.gitlab`), HashiCorp (`io.github.hashicorp`, also for `terraform`), Microsoft (`com.microsoft`, `io.github.microsoft`, `io.github.Azure`, also for `azure`), MongoDB (`io.github.mongodb-js`), Sentry (`io.github.getsentry`), and Stripe (`com.stripe`).
 - For a vendor on the list, `search_servers` also fetches the vendor's namespaces directly, so a broad query such as `github` or `aws` still finds the official server.
-- The release workflow waits up to 2 minutes for npm to show the new version before it publishes to the MCP Registry.
+- Servers whose names have the whole word `test`, `sample`, `demo`, `example`, or `template` are never labeled official.
+- The release workflow waits up to 2 minutes for npm to show the new version, then logs in to the MCP Registry and publishes.
 
 ## 0.1.3 - 2026-12-10
 - `search_servers` labels each result with `publisher` and `official`. A result is official only when its namespace exactly matches a known namespace for the company named in the query: `io.github.PagerDuty`, `io.github.grafana`, `io.github.Snowflake-Labs`, or `com.newrelic`. Official results are ranked first.
