@@ -29,7 +29,7 @@ The npm package name is `nodewright-mcp-registry`. It ships the MCP server (`ser
 
 ## Tools
 
-1. `search_servers`: find the latest matching servers by a name substring (at least 3 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below).
+1. `search_servers`: find the latest matching servers by a name substring (3 to 100 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below).
 2. `get_server`: inspect one exact server name. Version defaults to latest.
 3. `list_server_versions`: list published versions of one named server. The default is the 20 newest. The maximum is 100.
 
@@ -37,9 +37,9 @@ The npm package name is `nodewright-mcp-registry`. It ships the MCP server (`ser
 
 A search result is `official: true` when its namespace belongs to the company the query names. Examples: `io.github.PagerDuty/pagerduty-mcp` for `pagerduty`, `io.github.grafana/mcp-grafana` for `grafana`, `io.github.Snowflake-Labs/mcp` for `snowflake`, and `com.newrelic/mcp-server` for `new relic`.
 
-The check only uses the namespace, the part of the name before the slash. The registry verifies that part when a server is published: `io.github.<owner>` by GitHub login, and reverse-DNS names such as `com.newrelic` by proof of the domain. The owner must equal the queried name, ignoring case, spaces, and dashes. The owner may also add `labs`, `hq`, `inc`, or `oss` (for example `Snowflake-Labs`). Repository URLs are not verified by the registry, so they are never used. Treat `official` as a strong hint, not a guarantee. A look-alike GitHub org with one of those suffixes would also match.
+The check only uses the namespace, the part of the name before the slash. The registry verifies that part when a server is published: `io.github.<owner>` by GitHub login, and reverse-DNS names such as `com.newrelic` by proof of the domain. This server keeps a short list of namespaces known to belong to each vendor (`OFFICIAL_NAMESPACES` in `server.mjs`). A result is official only when its namespace equals a listed one exactly. There is no guessing from similar names: `com.grafana.evil`, `example.grafana`, and `io.github.pagerdutyhq` are not official. A vendor that is not on the list gets no official results. Repository URLs are not verified by the registry, so they are never used.
 
-The search reads up to 300 matches per spelling, ranks them, and pages through them with `nextCursor`. For a very broad query, `complete` is `false`. After the ranked results, `nextCursor` continues with plain registry pages.
+The search reads up to 200 matches per spelling, ranks them, and pages through them with `nextCursor`. For a very broad query, `complete` is `false`. After the ranked results, `nextCursor` continues with plain registry pages.
 
 These tools only read the registry. Each result says that names, titles, descriptions, and other text were fetched from the remote registry and are untrusted third-party data. Descriptions are capped at 500 characters.
 

@@ -532,11 +532,11 @@ test("the same server found by two spellings is returned once", async () => {
 
 test("publisher comes from the registry-verified namespace", () => {
   assert.deepEqual(publisherOf("io.github.PagerDuty/pagerduty-mcp"), {
-    owner: "PagerDuty",
+    namespace: "io.github.PagerDuty",
     label: "github.com/PagerDuty",
   });
-  assert.deepEqual(publisherOf("com.newrelic/mcp-server"), { owner: "newrelic", label: "newrelic.com" });
-  assert.deepEqual(publisherOf("uk.co.example/thing"), { owner: "example", label: "example.co.uk" });
+  assert.deepEqual(publisherOf("com.newrelic/mcp-server"), { namespace: "com.newrelic", label: "newrelic.com" });
+  assert.deepEqual(publisherOf("uk.co.example/thing"), { namespace: "uk.co.example", label: "example.co.uk" });
   assert.equal(publisherOf("no-slash"), null);
   assert.equal(publisherOf(null), null);
 });
@@ -569,21 +569,74 @@ test("servers from the vendor's own namespace are labeled official and ranked fi
 });
 
 test("look-alike namespaces are not official", async () => {
-  const names = [
-    "io.github.pagerduty-fan/pagerduty",
-    "io.github.mypagerduty/pagerduty",
-    "io.github.pagerdutytools/pagerduty",
-    "com.pagerduty-clone/pagerduty",
-    "io.github.someone/pagerduty",
+  const cases = [
+    ["grafana", [
+      "com.grafana.evil.example/mcp-grafana",
+      "example.grafana/grafana",
+      "xyz.grafana/grafana",
+      "uk.co.grafana.evil/grafana",
+      "com.grafana.evil/grafana",
+      "io.grafana/grafana",
+      "uk.co.grafana/grafana",
+      "com.grafana/grafana",
+      "io.github.grafana-labs/grafana",
+      "io.github.grafanalabs/grafana",
+      "io.github.grafana.evil/grafana",
+    ]],
+    ["pagerduty", [
+      "io.github.pagerdutyhq/pagerduty",
+      "io.github.pagerduty-oss/pagerduty",
+      "io.github.pagerdutyinc/pagerduty",
+      "com.pagerdutylabs/pagerduty",
+      "com.pagerduty-clone/pagerduty",
+      "io.github.pagerduty-fan/pagerduty",
+      "io.github.mypagerduty/pagerduty",
+      "io.github.someone/pagerduty",
+    ]],
+    ["new relic", [
+      "io.github.newrelic-experimental/preflight",
+      "io.github.newrelic-partners/mcp-server",
+      "com.newrelic.evil/newrelic",
+      "io.github.newrelic/newrelic",
+    ]],
+    ["snowflake", ["io.github.snowflake/snowflake", "io.github.Snowflake-Labs-evil/snowflake"]],
   ];
+  for (const [query, names] of cases) {
+    await withMockFetch(registryOf(names), async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query, limit: 100 })));
+      assert.equal(body.servers.length, names.length, query);
+      for (const server of body.servers) assert.equal(server.official, false, server.name);
+    });
+  }
+});
+
+test("only exact allowlisted namespaces are official", async () => {
+  const names = ["io.github.grafana/mcp-grafana", "io.github.grafana/other-tool", "com.grafana.evil/grafana"];
   await withMockFetch(registryOf(names), async () => {
-    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "pagerduty" })));
-    assert.equal(body.servers.length, names.length);
-    for (const server of body.servers) assert.equal(server.official, false, server.name);
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "grafana" })));
+    const official = body.servers.filter((server) => server.official).map((server) => server.name);
+    assert.deepEqual(official, ["io.github.grafana/mcp-grafana", "io.github.grafana/other-tool"]);
   });
-  await withMockFetch(registryOf(["io.github.datadoghq/mcp", "io.github.DataDog/mcp"]), async () => {
+  // A vendor with no allowlisted namespace gets no official label, even from a matching owner.
+  await withMockFetch(registryOf(["io.github.datadog/mcp", "com.datadoghq/mcp"]), async () => {
     const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "datadog" })));
-    assert.deepEqual(body.servers.map((server) => server.official), [true, true]);
+    assert.deepEqual(body.servers.map((server) => server.official), [false, false]);
+  });
+});
+
+test("a query longer than 100 characters is rejected locally", async () => {
+  let called = false;
+  await withMockFetch(async () => {
+    called = true;
+    return jsonResponse({ servers: [] });
+  }, async () => {
+    const ok = await executeToolCall("search_servers", { query: "a".repeat(100) });
+    assert.equal(ok.result.isError, false);
+    called = false;
+    const tooLong = await executeToolCall("search_servers", { query: "a".repeat(101) });
+    assert.equal(tooLong.result.isError, true);
+    assert.match(textOf(tooLong), /at most 100 characters/);
+    assert.equal(called, false);
   });
 });
 
@@ -623,15 +676,15 @@ test("a broad query reports complete false and continues with the registry curso
   };
   await withMockFetch(mock, async () => {
     const first = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "broad", limit: 5 })));
-    assert.equal(calls, 3);
-    assert.equal(first.servers.length, 3);
+    assert.equal(calls, 2);
+    assert.equal(first.servers.length, 2);
     assert.equal(first.complete, false);
-    assert.equal(first.nextCursor, "3");
+    assert.equal(first.nextCursor, "2");
     const more = payloadAfterLabel(textOf(await executeToolCall("search_servers", {
       query: "broad",
       cursor: first.nextCursor,
     })));
-    assert.deepEqual(more.servers.map((server) => server.name), ["io.github.u3/broad-3"]);
-    assert.equal(more.nextCursor, "4");
+    assert.deepEqual(more.servers.map((server) => server.name), ["io.github.u2/broad-2"]);
+    assert.equal(more.nextCursor, "3");
   });
 });
