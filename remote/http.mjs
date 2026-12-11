@@ -240,11 +240,10 @@ async function handlePost(request, deadlineMs, options) {
     return jsonResponse(400, rpcError(null, -32600, "Invalid Request: id must be a string or number."));
   }
 
-  const cache = options.registryCache;
-  const response = await withDeadline(
-    (signal) => handleRequest(msg, cache ? { signal, cache } : { signal }),
-    deadlineMs,
-  );
+  const coreOptions = {};
+  if (options.registryCache) coreOptions.cache = options.registryCache;
+  if (options.resultCache) coreOptions.resultCache = options.resultCache;
+  const response = await withDeadline((signal) => handleRequest(msg, { signal, ...coreOptions }), deadlineMs);
   if (response === null) {
     // Only a timeout gets here: every request with an id gets an answer from the core.
     return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms.`));
@@ -283,8 +282,10 @@ function infoResponse(request) {
 // options.rateLimit ({ limiter, retryAfterSeconds }) answers 429 with
 // Retry-After when the limiter refuses the client; every request but a CORS
 // preflight counts. options.registryCache (remote/registry-cache.mjs
-// forRequest()) caches registry responses for tools/call. remote/worker.mjs
-// passes both; without them nothing is limited or cached.
+// createRegistryCache().forRequest()) caches registry responses for tools/call,
+// and options.resultCache (createSearchResultCache().forRequest()) caches
+// finished search_servers results. remote/worker.mjs passes all three; without
+// them nothing is limited or cached.
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
   try {
