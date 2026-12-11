@@ -8,6 +8,30 @@ Author: NodeWright LLC. License: MIT.
 
 ## Quick start
 
+There are two ways to connect. Both serve the same three read-only tools.
+
+### Hosted (remote MCP URL)
+
+```text
+https://mcp.nodewright.com/mcp
+```
+
+Add this URL wherever your client accepts a remote MCP server or custom connector: Gemini custom apps, Claude.ai, ChatGPT, and other remote MCP clients. It uses Streamable HTTP, needs no API key or sign-in, and is rate-limited to 60 requests per minute per client IP. See [Remote endpoint](#remote-endpoint-streamable-http) for details.
+
+A client config that takes a URL:
+
+```json
+{
+  "mcpServers": {
+    "mcp-registry": {
+      "url": "https://mcp.nodewright.com/mcp"
+    }
+  }
+}
+```
+
+### Local (stdio)
+
 Node.js 18 or newer. Check with `node -v`.
 
 ```bash
@@ -55,7 +79,7 @@ These tools only read the registry. Each result says that names, titles, descrip
 
 The same tools can run as a remote MCP server, so web apps that connect by URL can use them. It is stateless and read-only, needs no API key, and has no sessions: each `POST /mcp` carries one JSON-RPC message. CORS allows any origin, because the endpoint has no credentials or cookies to protect.
 
-A public URL is not live yet. The code is here so it can be reviewed and deployed:
+The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Workers (free plan). `GET https://mcp.nodewright.com/` returns a short JSON description. The code is in this repo:
 
 - `lib/core.mjs`: the tools, search, and official list, shared with the stdio server.
 - `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
@@ -72,7 +96,7 @@ node remote/node.mjs
 # MCP endpoint: http://127.0.0.1:8787/mcp (PORT and HOST change it)
 ```
 
-Deploy to Cloudflare Workers (free plan, after review):
+To run your own copy on Cloudflare Workers (free plan):
 
 ```bash
 npx wrangler login

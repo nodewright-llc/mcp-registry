@@ -542,7 +542,8 @@ test("worker config deploys the shared handler on the free plan only", () => {
   assert.doesNotMatch(toml, /usage_model|^\s*\[limits\]|cpu_ms/m);
   assert.match(worker, /from "\.\/http\.mjs"/);
   assert.match(worker, /setPackageVersion\(pkg\.version\)/);
-  // The npm package still declares only the stdio transport.
+  // server.json lists the npm package over stdio and the one hosted remote.
   const serverJson = JSON.parse(readFileSync(new URL("../server.json", import.meta.url), "utf8"));
-  assert.equal(serverJson.remotes, undefined);
+  assert.deepEqual(serverJson.packages.map((p) => p.transport), [{ type: "stdio" }]);
+  assert.deepEqual(serverJson.remotes, [{ type: "streamable-http", url: "https://mcp.nodewright.com/mcp" }]);
 });

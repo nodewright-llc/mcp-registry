@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
-- Remote endpoint code, not deployed yet: a stateless, read-only MCP Streamable HTTP handler (`remote/http.mjs`) with a Cloudflare Workers entry (`remote/worker.mjs`, `wrangler.toml`) and a Node runner for local use (`remote/node.mjs`). It serves the same three tools at `/mcp`, with CORS for web clients, a 64 KB request cap, and a 30 second request deadline.
+## 0.1.6 - 2026-12-11
+- Hosted remote MCP endpoint, live at https://mcp.nodewright.com/mcp (Streamable HTTP, no API key), for Gemini custom apps, Claude.ai, ChatGPT, and other remote MCP clients. `server.json` lists it under `remotes` (`streamable-http`), next to the npm package over stdio. The README shows both ways to connect.
+- Remote endpoint: a stateless, read-only MCP Streamable HTTP handler (`remote/http.mjs`) with a Cloudflare Workers entry (`remote/worker.mjs`, `wrangler.toml`) and a Node runner for local use (`remote/node.mjs`). It serves the same three tools at `/mcp`, with CORS for web clients, a 64 KB request cap, and a 30 second request deadline.
 - Remote endpoint on Cloudflare Workers, free plan: a rate limit of 60 requests per minute per client IP (Cloudflare's rate-limit binding), answered with HTTP 429, `Retry-After`, and a JSON-RPC error; and a 5-minute cache of registry responses, in memory and in `caches.default` on a custom domain. The stdio server and the Node runner neither limit nor cache.
 - The Worker also caches finished `search_servers` results for 5 minutes (in memory, and in `caches.default` on a custom domain), keyed by the normalized query, limit, and cursor plus a cache version and the package version. A repeat search in any Worker instance of a location then skips parsing the registry pages. Only results built without error are cached.
 - Less CPU per search, for the Workers free plan's 10 ms limit: a broad search such as `google` builds full results only for the servers on the page it returns, short text skips the character count, and registry responses are decoded with `TextDecoder`. Results, official labels, order, and paging are unchanged.
