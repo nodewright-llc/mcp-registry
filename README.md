@@ -1,5 +1,7 @@
 # MCP Registry
 
+[![nodewright-llc/mcp-registry MCP server](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry/badges/score.svg)](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry)
+
 Read-only MCP server for the official MCP Registry at https://registry.modelcontextprotocol.io. The registry is in preview and has no SLA. This server does not publish anything, and it needs no API key.
 
 Author: NodeWright LLC. License: MIT.
@@ -26,6 +28,10 @@ MCP client config:
 ```
 
 The npm package name is `nodewright-mcp-registry`. It ships the MCP server (`server.mjs` and a small launcher). It does not include `plugin.json`, `mcp.json`, or `skills/`.
+
+## Try it on Glama
+
+This server is listed on Glama: https://glama.ai/mcp/servers/nodewright-llc/mcp-registry. There you can browse its tools, check its quality score, and test it online with the [MCP Inspector](https://glama.ai/mcp/inspector) before you install it.
 
 ## Tools
 
