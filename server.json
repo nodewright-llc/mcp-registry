@@ -7,15 +7,21 @@
     "url": "https://github.com/nodewright-llc/mcp-registry",
     "source": "github"
   },
-  "version": "0.1.5",
+  "version": "0.1.6",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "nodewright-mcp-registry",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "transport": {
         "type": "stdio"
       }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.nodewright.com/mcp"
     }
   ]
 }
