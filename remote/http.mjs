@@ -26,6 +26,8 @@ const MAX_REQUEST_BODY_BYTES = 65_536;
 // fetches have their own 20s timeout and retries; this bounds the total so a
 // web client always gets an answer.
 const REQUEST_DEADLINE_MS = 30_000;
+// How much of an unsupported MCP-Protocol-Version value the error message echoes.
+const MAX_ECHOED_HEADER_CHARS = 40;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -87,7 +89,7 @@ function responseFormat(request) {
 function checkProtocolHeader(request) {
   const version = request.headers.get("mcp-protocol-version");
   if (version !== null && !SUPPORTED_PROTOCOLS.has(version.trim())) {
-    throw new HttpError(400, -32600, `Unsupported MCP-Protocol-Version: ${version.slice(0, 40)}`);
+    throw new HttpError(400, -32600, `Unsupported MCP-Protocol-Version: ${version.slice(0, MAX_ECHOED_HEADER_CHARS)}`);
   }
 }
 
@@ -151,12 +153,21 @@ function validId(id) {
   return typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
 }
 
-function withDeadline(promise, ms) {
+// Runs work(signal) with a deadline. When the deadline passes it resolves null
+// and aborts the signal, which cancels the registry fetches still in flight
+// (lib/core.mjs registryFetch), so a 504 does not leave work running behind it.
+// AbortController and setTimeout are web-standard: this is the same on Node and
+// on Cloudflare Workers.
+function withDeadline(work, ms) {
+  const controller = new AbortController();
   let timer;
   const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), ms);
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, ms);
   });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([work(controller.signal), timeout]).finally(() => clearTimeout(timer));
 }
 
 async function handlePost(request, deadlineMs) {
@@ -189,7 +200,7 @@ async function handlePost(request, deadlineMs) {
     return jsonResponse(400, rpcError(null, -32600, "Invalid Request: id must be a string or number."));
   }
 
-  const response = await withDeadline(handleRequest(msg), deadlineMs);
+  const response = await withDeadline((signal) => handleRequest(msg, { signal }), deadlineMs);
   if (response === null) {
     // Only a timeout gets here: every request with an id gets an answer from the core.
     return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms.`));
@@ -223,6 +234,8 @@ function infoResponse(request) {
 }
 
 // options.deadlineMs overrides the whole-request deadline (tests use a short one).
+// options.onError(err) is called with an unexpected error before the generic 500
+// answer, which never includes the error's details (remote/node.mjs logs it).
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
   try {
@@ -245,6 +258,11 @@ async function handleMcpHttp(request, options = {}) {
     });
   } catch (err) {
     if (err instanceof HttpError) return errorResponse(err.status, err.code, err.message, err.headers);
+    try {
+      options.onError?.(err);
+    } catch {
+      // A failing logger must not change the answer.
+    }
     return errorResponse(500, -32603, "Internal error");
   }
 }

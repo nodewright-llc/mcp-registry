@@ -121,8 +121,8 @@ function httpRequest(port, { method = "POST", path = "/mcp", headers = {}, body 
   });
 }
 
-async function withNodeServer(fn) {
-  const server = createNodeServer();
+async function withNodeServer(fn, options) {
+  const server = createNodeServer(options);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
     await fn(server.address().port);
@@ -287,6 +287,170 @@ test("remote rejects oversized bodies by declared length and by streamed size", 
   );
   await rpcErrorOf(response, 413, -32600);
   assert.ok(pulls < 100, `read ${pulls} chunks`);
+});
+
+// A ping whose JSON body is exactly `bytes` bytes long.
+function pingOfSize(bytes) {
+  const head = '{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"';
+  const tail = '"}}';
+  const body = `${head}${"x".repeat(bytes - head.length - tail.length)}${tail}`;
+  assert.equal(Buffer.byteLength(body), bytes);
+  return body;
+}
+
+// The body as a stream with no Content-Length, so only the streamed-size check applies.
+function streamedPost(bytes) {
+  let offset = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      if (offset >= bytes.byteLength) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(bytes.slice(offset, offset + 16_384));
+      offset += 16_384;
+    },
+  });
+  return handleMcpHttp(
+    new Request("https://mcp.example/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: ACCEPT_BOTH },
+      body: stream,
+      duplex: "half",
+    }),
+  );
+}
+
+test("a body of exactly 65,536 bytes is read and 65,537 bytes is refused", async () => {
+  assert.equal(MAX_REQUEST_BODY_BYTES, 65_536);
+  const encoder = new TextEncoder();
+  // Streamed, no Content-Length: the running byte count decides.
+  const atCap = await streamedPost(encoder.encode(pingOfSize(65_536)));
+  assert.equal(atCap.status, 200);
+  assert.deepEqual((await atCap.json()).result, {});
+  await rpcErrorOf(await streamedPost(encoder.encode(pingOfSize(65_537))), 413, -32600);
+
+  // Over real HTTP with a Content-Length header: the declared length decides first.
+  await withNodeServer(async (port) => {
+    for (const [bytes, status] of [[65_536, 200], [65_537, 413]]) {
+      const body = pingOfSize(bytes);
+      const response = await httpRequest(port, {
+        headers: { "content-type": "application/json", accept: ACCEPT_BOTH, "content-length": String(bytes) },
+        body,
+      });
+      assert.equal(response.status, status, `${bytes} bytes`);
+    }
+  });
+});
+
+test("a body that is not valid UTF-8 is a parse error, and valid UTF-8 is read as is", async () => {
+  // {"\xff"}: one byte that can never appear in UTF-8.
+  const invalid = new Uint8Array([0x7b, 0x22, 0xff, 0x22, 0x7d]);
+  const body = await rpcErrorOf(await streamedPost(invalid), 400, -32700);
+  assert.equal(body.id, null);
+  assert.match(body.error.message, /not valid UTF-8/);
+  // A lone continuation byte inside an otherwise valid request is refused too.
+  const truncated = new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"é"}}');
+  const at = truncated.indexOf(0xc3);
+  const broken = new Uint8Array([...truncated.slice(0, at), ...truncated.slice(at + 1)]);
+  assert.match((await rpcErrorOf(await streamedPost(broken), 400, -32700)).error.message, /not valid UTF-8/);
+  const ok = await streamedPost(truncated);
+  assert.equal(ok.status, 200);
+});
+
+test("an unexpected error answers 500 with only Internal error, and is passed to onError", async () => {
+  const secret = new Error("secret detail: /home/deploy/.env");
+  const request = {
+    url: "https://mcp.example/mcp",
+    method: "POST",
+    headers: {
+      get() {
+        throw secret;
+      },
+    },
+  };
+  const seen = [];
+  const response = await handleMcpHttp(request, { onError: (err) => seen.push(err) });
+  const body = await rpcErrorOf(response, 500, -32603);
+  assert.deepEqual(body, { jsonrpc: "2.0", id: null, error: { code: -32603, message: "Internal error" } });
+  assert.deepEqual(seen, [secret]);
+
+  // A logger that throws does not change the answer.
+  const again = await handleMcpHttp(request, {
+    onError() {
+      throw new Error("logger broke");
+    },
+  });
+  assert.equal((await rpcErrorOf(again, 500, -32603)).error.message, "Internal error");
+});
+
+test("the Node runner logs an unexpected error to stderr before answering 500", async () => {
+  const lines = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk, ...rest) => {
+    if (String(chunk).startsWith("mcp-registry: internal error:")) {
+      lines.push(String(chunk));
+      return true;
+    }
+    return originalWrite.call(process.stderr, chunk, ...rest);
+  };
+  try {
+    // Response headers that cannot be copied make sendResponse throw inside the
+    // runner before it writes anything.
+    const originalForEach = Headers.prototype.forEach;
+    Headers.prototype.forEach = () => {
+      throw new Error("header copy failed");
+    };
+    try {
+      await withNodeServer(async (port) => {
+        const response = await httpRequest(port, {
+          headers: { "content-type": "application/json", accept: ACCEPT_BOTH },
+          body: JSON.stringify(INITIALIZE),
+        });
+        assert.equal(response.status, 500);
+        assert.deepEqual(JSON.parse(response.text).error, { code: -32603, message: "Internal error" });
+      });
+    } finally {
+      Headers.prototype.forEach = originalForEach;
+    }
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /header copy failed/);
+});
+
+test("a 504 also aborts the registry fetches still in flight, with no retries after it", async () => {
+  const signals = [];
+  let calls = 0;
+  const mock = (url, init) =>
+    new Promise((resolve, reject) => {
+      calls += 1;
+      signals.push(init.signal);
+      const timer = setTimeout(() => resolve(new Response("{}", { status: 200 })), 300);
+      init.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        const error = new Error("The operation was aborted.");
+        error.name = "AbortError";
+        reject(error);
+      });
+    });
+  await withMockFetch(mock, async () => {
+    const response = await handleMcpHttp(
+      new Request("https://mcp.example/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: ACCEPT_BOTH },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "get_server", arguments: { name: "io.github.x/y" } } }),
+      }),
+      { deadlineMs: 50 },
+    );
+    await rpcErrorOf(response, 504, -32603);
+    assert.equal(calls, 1);
+    assert.equal(signals[0].aborted, true);
+    // Wait past the slow mock and any retry backoff: nothing else is fetched.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.equal(calls, 1);
+  });
 });
 
 test("remote answers 504 when a request runs past its deadline", async () => {

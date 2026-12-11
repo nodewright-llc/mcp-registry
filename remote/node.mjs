@@ -23,6 +23,15 @@ function readPackageVersion() {
 
 setPackageVersion(readPackageVersion());
 
+const DEFAULT_PORT = 8787;
+const DEFAULT_HOST = "127.0.0.1";
+
+// Unexpected errors go to stderr; the client only ever sees "Internal error".
+function logError(err) {
+  const detail = err instanceof Error ? err.stack || err.message : String(err);
+  process.stderr.write(`mcp-registry: internal error: ${detail}\n`);
+}
+
 function toRequest(req) {
   const host = req.headers.host || "localhost";
   const url = new URL(req.url || "/", `http://${host}`);
@@ -57,11 +66,13 @@ async function sendResponse(res, response, method, closeConnection) {
 }
 
 function createNodeServer(options = {}) {
+  const onError = options.onError ?? logError;
   return http.createServer(async (req, res) => {
     try {
-      const response = await handleMcpHttp(toRequest(req), options);
+      const response = await handleMcpHttp(toRequest(req), { ...options, onError });
       await sendResponse(res, response, req.method, !req.complete);
-    } catch {
+    } catch (err) {
+      onError(err);
       if (!res.headersSent) res.writeHead(500, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "Internal error" } }));
     }
@@ -79,11 +90,11 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const port = Number(process.env.PORT) || 8787;
-  const host = process.env.HOST || "127.0.0.1";
+  const port = Number(process.env.PORT) || DEFAULT_PORT;
+  const host = process.env.HOST || DEFAULT_HOST;
   createNodeServer().listen(port, host, () => {
     process.stderr.write(`mcp-registry: Streamable HTTP on http://${host}:${port}/mcp\n`);
   });
 }
 
-export { createNodeServer };
+export { DEFAULT_PORT, createNodeServer };

@@ -62,9 +62,11 @@ A public URL is not live yet. The code is here so it can be reviewed and deploye
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
 - `remote/node.mjs`: a Node runner for local testing.
 
-Run it locally with Node 18 or newer:
+Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry` only runs the stdio server.
 
 ```bash
+git clone https://github.com/nodewright-llc/mcp-registry.git
+cd mcp-registry
 node remote/node.mjs
 # MCP endpoint: http://127.0.0.1:8787/mcp (PORT and HOST change it)
 ```
