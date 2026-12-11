@@ -1,6 +1,6 @@
 {
   "name": "nodewright-mcp-registry",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Read-only MCP server for searching the official MCP Registry. Zero dependencies.",
   "mcpName": "io.github.nodewright-llc/mcp-registry",
   "license": "MIT",

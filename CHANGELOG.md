@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.5 - 2026-12-11
+- 77 more companies in the official list, each with proof that the namespace is the company's own and a look-alike test. Among them: Google, IBM, SAP, NVIDIA, CrowdStrike, Dynatrace, Zscaler, Snyk, Supabase, Vercel, Figma, Notion, Linear, PayPal, Redis, Neo4j, and ClickHouse. An `io.github` namespace qualifies only if GitHub shows the org as verified for the company's domain; a reverse-DNS namespace only if it is on the company's own domain. Elastic, ServiceNow, Okta, Splunk, and Datadog still have no server under their own namespace.
+- Company searches (`google`, `atlassian`, `aws`, and other names such as `google cloud`) show every allowlisted server from the company's own namespaces. Product searches that share a company's namespaces (`jira`, `terraform`, `azure`, `wordpress`, `influxdb`, `sonarqube`) still show only servers that mention the product. Official is still an exact, case-sensitive namespace match.
+- Paging a search to the end no longer repeats a server. Sibling namespaces such as Google's `com.googleapis.*` share one registry request.
+- The release workflow waits up to 5 minutes for npm to show the new version, and fails unless the MCP Registry lists the new version as `isLatest` after publishing.
+
 ## 0.1.4 - 2026-12-10
 - More vendors in the official list: Atlassian (`com.atlassian`, also for `jira`), AWS (`io.github.aws`, `io.github.awslabs`), Cloudflare (`com.cloudflare.mcp`), GitHub (`io.github.github`), GitLab (`com.gitlab`), HashiCorp (`io.github.hashicorp`, also for `terraform`), Microsoft (`com.microsoft`, `io.github.microsoft`, `io.github.Azure`, also for `azure`), MongoDB (`io.github.mongodb-js`), Sentry (`io.github.getsentry`), and Stripe (`com.stripe`).
 - For a vendor on the list, `search_servers` also fetches the vendor's namespaces directly, so a broad query such as `github` or `aws` still finds the official server.
