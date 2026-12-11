@@ -1,6 +1,6 @@
 # MCP Registry
 
-[![nodewright-llc/mcp-registry MCP server](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry/badges/score.svg)](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry)
+[![nodewright-llc/mcp-registry MCP server](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry/badges/score.svg)](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry) [![mcptry](https://mcptry.com/badge/io.github.nodewright-llc/mcp-registry)](https://mcptry.com/servers/io.github.nodewright-llc/mcp-registry)
 
 Read-only MCP server for the official MCP Registry at https://registry.modelcontextprotocol.io. The registry is in preview and has no SLA. This server does not publish anything, and it needs no API key.
 

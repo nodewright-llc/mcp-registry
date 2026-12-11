@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.7 - 2026-12-11
+- `server.json` lists a `websiteUrl` (https://mcp.nodewright.com) and an icon (the NodeWright LLC GitHub org avatar, PNG). The README has an mcptry badge next to the Glama badge. No change to the tools, the stdio server, or the Worker.
+
 ## 0.1.6 - 2026-12-11
 - Hosted remote MCP endpoint, live at https://mcp.nodewright.com/mcp (Streamable HTTP, no API key), for Gemini custom apps, Claude.ai, ChatGPT, and other remote MCP clients. `server.json` lists it under `remotes` (`streamable-http`), next to the npm package over stdio. The README shows both ways to connect.
 - Remote endpoint: a stateless, read-only MCP Streamable HTTP handler (`remote/http.mjs`) with a Cloudflare Workers entry (`remote/worker.mjs`, `wrangler.toml`) and a Node runner for local use (`remote/node.mjs`). It serves the same three tools at `/mcp`, with CORS for web clients, a 64 KB request cap, and a 30 second request deadline.
