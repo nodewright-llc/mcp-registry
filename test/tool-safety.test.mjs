@@ -469,6 +469,7 @@ test("npm pack lists only the server files", () => {
     "LICENSE",
     "README.md",
     "bin/nodewright-mcp-registry.mjs",
+    "lib/core.mjs",
     "package.json",
     "server.mjs",
   ]);

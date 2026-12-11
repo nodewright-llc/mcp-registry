@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Remote endpoint code, not deployed yet: a stateless, read-only MCP Streamable HTTP handler (`remote/http.mjs`) with a Cloudflare Workers entry (`remote/worker.mjs`, `wrangler.toml`) and a Node runner for local use (`remote/node.mjs`). It serves the same three tools at `/mcp`, with CORS for web clients, a 64 KB request cap, and a 30 second request deadline.
+- The tools, search, and official list moved from `server.mjs` to `lib/core.mjs`, which both the stdio server and the remote handler use. The stdio server's output is unchanged. The npm package now also ships `lib/core.mjs`.
 
 ## 0.1.5 - 2026-12-11
 - 77 more companies in the official list, each with proof that the namespace is the company's own and a look-alike test. Among them: Google, IBM, SAP, NVIDIA, CrowdStrike, Dynatrace, Zscaler, Snyk, Supabase, Vercel, Figma, Notion, Linear, PayPal, Redis, Neo4j, and ClickHouse. An `io.github` namespace qualifies only if GitHub shows the org as verified for the company's domain; a reverse-DNS namespace only if it is on the company's own domain. Elastic, ServiceNow, Okta, Splunk, and Datadog still have no server under their own namespace.

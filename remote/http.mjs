@@ -1,0 +1,270 @@
+// Stateless, read-only MCP Streamable HTTP handler for the MCP Registry tools.
+// It takes a web-standard Request and returns a Response, so the same code runs
+// on Cloudflare Workers (remote/worker.mjs) and on Node 18+ (remote/node.mjs).
+// The tools themselves come from lib/core.mjs, shared with the stdio server.
+//
+// Transport notes (MCP Streamable HTTP, protocol 2025-03-26 and later):
+// - One endpoint (/mcp). POST carries one JSON-RPC message. A request gets one
+//   JSON response (or a single-event SSE stream when the client accepts only
+//   text/event-stream). A notification or response gets 202 with no body.
+// - Stateless: no Mcp-Session-Id, no server-initiated stream, so GET and DELETE
+//   on /mcp answer 405.
+// - Public and read-only with no credentials or cookies, so CORS allows any
+//   origin. There is nothing on the endpoint that a cross-site page could misuse.
+
+import {
+  PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOLS,
+  getPackageVersion,
+  handleRequest,
+  rpcError,
+} from "../lib/core.mjs";
+
+const MCP_PATH = "/mcp";
+const MAX_REQUEST_BODY_BYTES = 65_536;
+// The whole request, including every registry fetch a search makes. Registry
+// fetches have their own 20s timeout and retries; this bounds the total so a
+// web client always gets an answer.
+const REQUEST_DEADLINE_MS = 30_000;
+// How much of an unsupported MCP-Protocol-Version value the error message echoes.
+const MAX_ECHOED_HEADER_CHARS = 40;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version",
+  "Access-Control-Max-Age": "86400",
+};
+
+class HttpError extends Error {
+  constructor(status, code, message, headers = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.headers = headers;
+  }
+}
+
+function withCors(headers = {}) {
+  return { ...CORS_HEADERS, "Cache-Control": "no-store", ...headers };
+}
+
+function jsonResponse(status, body, headers = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: withCors({ "Content-Type": "application/json", ...headers }),
+  });
+}
+
+function errorResponse(status, code, message, headers = {}) {
+  return jsonResponse(status, rpcError(null, code, message), headers);
+}
+
+function emptyResponse(status, headers = {}) {
+  return new Response(null, { status, headers: withCors(headers) });
+}
+
+// Media types the client accepts, lowercased, without parameters. A missing
+// Accept header means anything.
+function acceptedTypes(request) {
+  const header = request.headers.get("accept");
+  if (!header || !header.trim()) return new Set(["*/*"]);
+  return new Set(
+    header
+      .split(",")
+      .map((part) => part.split(";")[0].trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+function responseFormat(request) {
+  const types = acceptedTypes(request);
+  if (types.has("application/json") || types.has("application/*") || types.has("*/*")) return "json";
+  if (types.has("text/event-stream") || types.has("text/*")) return "sse";
+  return null;
+}
+
+function checkProtocolHeader(request) {
+  const version = request.headers.get("mcp-protocol-version");
+  if (version !== null && !SUPPORTED_PROTOCOLS.has(version.trim())) {
+    throw new HttpError(400, -32600, `Unsupported MCP-Protocol-Version: ${version.slice(0, MAX_ECHOED_HEADER_CHARS)}`);
+  }
+}
+
+async function readBody(request) {
+  const declared = request.headers.get("content-length");
+  if (declared !== null && Number(declared) > MAX_REQUEST_BODY_BYTES) {
+    throw new HttpError(413, -32600, `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes.`);
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_REQUEST_BODY_BYTES) {
+        throw new HttpError(413, -32600, `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes.`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Already closed.
+    }
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new HttpError(400, -32700, "Parse error: request body is not valid UTF-8.");
+  }
+}
+
+function isRequestMessage(msg) {
+  return (
+    msg !== null &&
+    typeof msg === "object" &&
+    !Array.isArray(msg) &&
+    msg.jsonrpc === "2.0" &&
+    typeof msg.method === "string" &&
+    msg.id !== undefined
+  );
+}
+
+function isNotificationOrResponse(msg) {
+  if (msg === null || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0") return false;
+  if (typeof msg.method === "string") return msg.id === undefined;
+  return msg.id !== undefined && ("result" in msg || "error" in msg);
+}
+
+function validId(id) {
+  return typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
+}
+
+// Runs work(signal) with a deadline. When the deadline passes it resolves null
+// and aborts the signal, which cancels the registry fetches still in flight
+// (lib/core.mjs registryFetch), so a 504 does not leave work running behind it.
+// AbortController and setTimeout are web-standard: this is the same on Node and
+// on Cloudflare Workers.
+function withDeadline(work, ms) {
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, ms);
+  });
+  return Promise.race([work(controller.signal), timeout]).finally(() => clearTimeout(timer));
+}
+
+async function handlePost(request, deadlineMs) {
+  checkProtocolHeader(request);
+  const format = responseFormat(request);
+  if (!format) {
+    throw new HttpError(406, -32600, "Accept must allow application/json or text/event-stream.");
+  }
+  const contentType = (request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (contentType !== "application/json") {
+    throw new HttpError(415, -32600, "Content-Type must be application/json.");
+  }
+
+  const text = await readBody(request);
+  let msg;
+  try {
+    msg = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, -32700, "Parse error");
+  }
+  if (Array.isArray(msg)) {
+    throw new HttpError(400, -32600, "Batch requests are not supported. Send one JSON-RPC message per POST.");
+  }
+  if (isNotificationOrResponse(msg)) return emptyResponse(202);
+  if (!isRequestMessage(msg)) {
+    const id = msg && typeof msg === "object" && validId(msg.id) ? msg.id : null;
+    return jsonResponse(400, rpcError(id, -32600, "Invalid Request"));
+  }
+  if (!validId(msg.id)) {
+    return jsonResponse(400, rpcError(null, -32600, "Invalid Request: id must be a string or number."));
+  }
+
+  const response = await withDeadline((signal) => handleRequest(msg, { signal }), deadlineMs);
+  if (response === null) {
+    // Only a timeout gets here: every request with an id gets an answer from the core.
+    return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms.`));
+  }
+
+  const headers = {};
+  if (msg.method === "initialize" && response.result?.protocolVersion) {
+    headers["MCP-Protocol-Version"] = response.result.protocolVersion;
+  }
+  if (format === "sse") {
+    const body = `event: message\ndata: ${JSON.stringify(response)}\n\n`;
+    return new Response(body, {
+      status: 200,
+      headers: withCors({ "Content-Type": "text/event-stream", ...headers }),
+    });
+  }
+  return jsonResponse(200, response, headers);
+}
+
+function infoResponse(request) {
+  const url = new URL(request.url);
+  return jsonResponse(200, {
+    name: "mcp-registry",
+    version: getPackageVersion(),
+    description: "Read-only MCP server for the official MCP Registry. Connect an MCP client to the endpoint below.",
+    endpoint: `${url.origin}${MCP_PATH}`,
+    transport: "streamable-http",
+    protocolVersion: PROTOCOL_VERSION,
+    source: "https://github.com/nodewright-llc/mcp-registry",
+  });
+}
+
+// options.deadlineMs overrides the whole-request deadline (tests use a short one).
+// options.onError(err) is called with an unexpected error before the generic 500
+// answer, which never includes the error's details (remote/node.mjs logs it).
+async function handleMcpHttp(request, options = {}) {
+  const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
+  try {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const method = request.method.toUpperCase();
+
+    if (method === "OPTIONS") return emptyResponse(204);
+
+    if (path === "/") {
+      if (method === "GET" || method === "HEAD") return infoResponse(request);
+      return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });
+    }
+    if (path !== MCP_PATH) return errorResponse(404, -32600, `Not found. The MCP endpoint is ${MCP_PATH}.`);
+
+    if (method === "POST") return await handlePost(request, deadlineMs);
+    // Stateless server: no server-to-client stream and no session to end.
+    return errorResponse(405, -32600, "Method not allowed. This stateless server only takes POST.", {
+      Allow: "POST, OPTIONS",
+    });
+  } catch (err) {
+    if (err instanceof HttpError) return errorResponse(err.status, err.code, err.message, err.headers);
+    try {
+      options.onError?.(err);
+    } catch {
+      // A failing logger must not change the answer.
+    }
+    return errorResponse(500, -32603, "Internal error");
+  }
+}
+
+export { MAX_REQUEST_BODY_BYTES, MCP_PATH, REQUEST_DEADLINE_MS, handleMcpHttp };
