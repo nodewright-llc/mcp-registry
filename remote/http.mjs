@@ -28,13 +28,16 @@ const MAX_REQUEST_BODY_BYTES = 65_536;
 const REQUEST_DEADLINE_MS = 30_000;
 // How much of an unsupported MCP-Protocol-Version value the error message echoes.
 const MAX_ECHOED_HEADER_CHARS = 40;
+// Retry-After for a rate-limited request when the caller does not give one: the
+// longest window the Cloudflare rate-limit binding supports.
+const DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS = 60;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
   "Access-Control-Allow-Headers":
     "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
-  "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version",
+  "Access-Control-Expose-Headers": "Mcp-Session-Id, MCP-Protocol-Version, Retry-After",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -170,7 +173,44 @@ function withDeadline(work, ms) {
   return Promise.race([work(controller.signal), timeout]).finally(() => clearTimeout(timer));
 }
 
-async function handlePost(request, deadlineMs) {
+// The rate-limit key: the client IP Cloudflare puts in CF-Connecting-IP. Every
+// request that reaches a Worker has it; clients cannot set it.
+function clientKey(request) {
+  return request.headers.get("cf-connecting-ip") || "unknown";
+}
+
+// options.rateLimit: { limiter, retryAfterSeconds?, key? }. limiter has
+// limit({ key }) resolving to { success } (Cloudflare's rate-limit binding).
+// Returns a 429 Response when the client is over the limit, otherwise null.
+// A limiter that throws lets the request through (fail open) and is reported
+// to onError: a broken limiter must not take the endpoint down.
+async function checkRateLimit(request, options) {
+  const rateLimit = options.rateLimit;
+  const limiter = rateLimit?.limiter;
+  if (!limiter || typeof limiter.limit !== "function") return null;
+  let outcome;
+  try {
+    const key = typeof rateLimit.key === "function" ? rateLimit.key(request) : clientKey(request);
+    outcome = await limiter.limit({ key });
+  } catch (err) {
+    try {
+      options.onError?.(err);
+    } catch {
+      // A failing logger must not change the answer.
+    }
+    return null;
+  }
+  if (outcome?.success !== false) return null;
+  const retryAfter =
+    Number.isInteger(rateLimit.retryAfterSeconds) && rateLimit.retryAfterSeconds > 0
+      ? rateLimit.retryAfterSeconds
+      : DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS;
+  return errorResponse(429, -32000, `Rate limit exceeded. Retry after ${retryAfter} seconds.`, {
+    "Retry-After": String(retryAfter),
+  });
+}
+
+async function handlePost(request, deadlineMs, options) {
   checkProtocolHeader(request);
   const format = responseFormat(request);
   if (!format) {
@@ -200,7 +240,11 @@ async function handlePost(request, deadlineMs) {
     return jsonResponse(400, rpcError(null, -32600, "Invalid Request: id must be a string or number."));
   }
 
-  const response = await withDeadline((signal) => handleRequest(msg, { signal }), deadlineMs);
+  const cache = options.registryCache;
+  const response = await withDeadline(
+    (signal) => handleRequest(msg, cache ? { signal, cache } : { signal }),
+    deadlineMs,
+  );
   if (response === null) {
     // Only a timeout gets here: every request with an id gets an answer from the core.
     return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms.`));
@@ -236,6 +280,11 @@ function infoResponse(request) {
 // options.deadlineMs overrides the whole-request deadline (tests use a short one).
 // options.onError(err) is called with an unexpected error before the generic 500
 // answer, which never includes the error's details (remote/node.mjs logs it).
+// options.rateLimit ({ limiter, retryAfterSeconds }) answers 429 with
+// Retry-After when the limiter refuses the client; every request but a CORS
+// preflight counts. options.registryCache (remote/registry-cache.mjs
+// forRequest()) caches registry responses for tools/call. remote/worker.mjs
+// passes both; without them nothing is limited or cached.
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
   try {
@@ -245,13 +294,16 @@ async function handleMcpHttp(request, options = {}) {
 
     if (method === "OPTIONS") return emptyResponse(204);
 
+    const limited = await checkRateLimit(request, options);
+    if (limited) return limited;
+
     if (path === "/") {
       if (method === "GET" || method === "HEAD") return infoResponse(request);
       return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });
     }
     if (path !== MCP_PATH) return errorResponse(404, -32600, `Not found. The MCP endpoint is ${MCP_PATH}.`);
 
-    if (method === "POST") return await handlePost(request, deadlineMs);
+    if (method === "POST") return await handlePost(request, deadlineMs, options);
     // Stateless server: no server-to-client stream and no session to end.
     return errorResponse(405, -32600, "Method not allowed. This stateless server only takes POST.", {
       Allow: "POST, OPTIONS",
@@ -267,4 +319,10 @@ async function handleMcpHttp(request, options = {}) {
   }
 }
 
-export { MAX_REQUEST_BODY_BYTES, MCP_PATH, REQUEST_DEADLINE_MS, handleMcpHttp };
+export {
+  DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS,
+  MAX_REQUEST_BODY_BYTES,
+  MCP_PATH,
+  REQUEST_DEADLINE_MS,
+  handleMcpHttp,
+};
