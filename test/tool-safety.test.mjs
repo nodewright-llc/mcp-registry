@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 
 import {
   DESCRIPTION_MAX_CHARS,
+  OFFICIAL_NAMESPACES,
   RegistryError,
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
   capText,
   executeToolCall,
+  namespaceSearchesFor,
   publisherOf,
   searchSpellings,
   vendorKeyOf,
@@ -707,6 +709,117 @@ const VENDOR_CASES = [
   ["aws", "io.github.aws/aws-mcp", "io.github.aws-samples/aws"],
   ["aws", "io.github.awslabs/mcp-server-for-oscal", "io.github.awslabs-evil/aws"],
   ["mongodb", "io.github.mongodb-js/mongodb-mcp-server", "io.github.mongodb/mongodb-mcp-server"],
+  ["grafana", "io.github.grafana/mcp-grafana", "io.github.grafana-labs/mcp-grafana"],
+  ["newrelic", "com.newrelic/mcp-server", "com.newrelic.evil/mcp-server"],
+  ["pagerduty", "io.github.PagerDuty/pagerduty-mcp", "io.github.pagerdutyhq/pagerduty-mcp"],
+  ["snowflake", "io.github.Snowflake-Labs/mcp", "io.github.Snowflake-Labs-official/mcp"],
+  // Added with proof links in the pull request that added them.
+  ["airtable", "com.airtable/mcp", "com.airtable.evil/mcp"],
+  ["airbyte", "io.github.airbytehq/airbyte", "io.github.airbytehq-official/airbyte"],
+  ["algolia", "io.github.algolia/algolia-docsearch", "io.github.algolia-official/algolia-docsearch"],
+  ["amplitude", "com.amplitude/mcp-server", "com.amplitude.evil/mcp-server"],
+  ["apify", "com.apify/apify-mcp-server", "com.apify.evil/apify-mcp-server"],
+  ["apolloio", "io.github.apolloio/apollo-mcp", "io.github.apolloio-official/apollo-mcp"],
+  ["appwrite", "io.github.appwrite/mcp", "io.github.appwrite-official/mcp"],
+  ["auth0", "com.auth0/mcp", "com.auth0.evil/mcp"],
+  ["autodesk", "com.autodesk.aps.api/fusion-local-mcp", "com.autodesk.aps.api.evil/fusion-local-mcp"],
+  ["automattic", "io.github.Automattic/simplenote-mcp", "io.github.Automattic-official/simplenote-mcp"],
+  ["basecamp", "com.basecamp/mcp", "com.basecamp.evil/mcp"],
+  ["brightdata", "io.github.brightdata/brightdata-mcp", "io.github.brightdata-official/brightdata-mcp"],
+  ["buildkite", "io.github.buildkite/buildkite-mcp-server", "io.github.buildkite-official/buildkite-mcp-server"],
+  ["canva", "com.canva.mcp/mcp", "com.canva.mcp.evil/mcp"],
+  ["checkmarx", "com.checkmarx/checkmarx", "com.checkmarx.evil/checkmarx"],
+  ["circleci", "com.circleci/mcp", "com.circleci.evil/mcp"],
+  ["clickhouse", "io.github.ClickHouse/loom", "io.github.ClickHouse-official/loom"],
+  ["clerk", "com.clerk/mcp", "com.clerk.evil/mcp"],
+  ["clerk", "io.github.clerk/mcp-server", "io.github.clerk-official/mcp-server"],
+  ["cloudinary", "com.cloudinary/analysis-mcp", "com.cloudinary.evil/analysis-mcp"],
+  ["coralogix", "com.coralogix/mcp-server", "com.coralogix.evil/mcp-server"],
+  ["crowdstrike", "io.github.CrowdStrike/falcon-mcp", "io.github.CrowdStrike-official/falcon-mcp"],
+  ["digitalocean", "com.digitalocean/mcp", "com.digitalocean.evil/mcp"],
+  ["dynatrace", "io.github.Dynatrace/dynatrace-for-ai", "io.github.Dynatrace-official/dynatrace-for-ai"],
+  ["exa", "ai.exa/exa", "ai.exa.evil/exa"],
+  ["figma", "com.figma.mcp/mcp", "com.figma.mcp.evil/mcp"],
+  ["firecrawl", "io.github.firecrawl/firecrawl-mcp-server", "io.github.firecrawl-official/firecrawl-mcp-server"],
+  ["flyio", "io.fly/fly-mcp", "io.fly.evil/fly-mcp"],
+  ["google", "io.github.google/aetherux", "io.github.google-official/aetherux"],
+  ["google", "com.googleapis.androidmanagement/mcp", "com.googleapis.androidmanagement.evil/mcp"],
+  ["google", "com.googleapis.bigtableadmin/mcp", "com.googleapis.bigtableadmin.evil/mcp"],
+  ["google", "com.googleapis.composer/mcp", "com.googleapis.composer.evil/mcp"],
+  ["google", "com.googleapis.compute/mcp", "com.googleapis.compute.evil/mcp"],
+  ["google", "com.googleapis.container/mcp", "com.googleapis.container.evil/mcp"],
+  ["google", "com.googleapis.datastream/mcp", "com.googleapis.datastream.evil/mcp"],
+  ["google", "com.googleapis.design/mcp", "com.googleapis.design.evil/mcp"],
+  ["google", "com.googleapis.developerknowledge/mcp", "com.googleapis.developerknowledge.evil/mcp"],
+  ["google", "com.googleapis.firestore/mcp", "com.googleapis.firestore.evil/mcp"],
+  ["google", "com.googleapis.mapstools/mcp", "com.googleapis.mapstools.evil/mcp"],
+  ["google", "com.googleapis.memorystore/mcp", "com.googleapis.memorystore.evil/mcp"],
+  ["google", "com.googleapis.monitoring/mcp", "com.googleapis.monitoring.evil/mcp"],
+  ["google", "com.googleapis.run/mcp", "com.googleapis.run.evil/mcp"],
+  ["google", "com.googleapis.sqladmin/mcp", "com.googleapis.sqladmin.evil/mcp"],
+  ["google", "com.googleapis.stitch/mcp", "com.googleapis.stitch.evil/mcp"],
+  ["honeycomb", "io.honeycomb/mcp", "io.honeycomb.evil/mcp"],
+  ["hostinger", "io.github.hostinger/hostinger-api-mcp", "io.github.hostinger-official/hostinger-api-mcp"],
+  ["huggingface", "co.huggingface/hf-mcp-server", "co.huggingface.evil/hf-mcp-server"],
+  ["ibm", "io.github.IBM/aspera-cli", "io.github.IBM-official/aspera-cli"],
+  ["influxdata", "io.github.influxdata/influxdb3-mcp-server", "io.github.influxdata-official/influxdb3-mcp-server"],
+  ["jfrog", "io.github.jfrog/jfrog-mcp-server", "io.github.jfrog-official/jfrog-mcp-server"],
+  ["linear", "app.linear/linear", "app.linear.evil/linear"],
+  ["lovable", "dev.lovable/mcp", "dev.lovable.evil/mcp"],
+  ["make", "com.make/mcp-server", "com.make.evil/mcp-server"],
+  ["mariadb", "com.mariadb/mariadb-docs", "com.mariadb.evil/mariadb-docs"],
+  ["miro", "io.github.miroapp/mcp-server", "io.github.miroapp-official/mcp-server"],
+  ["monday", "com.monday/monday.com", "com.monday.evil/monday.com"],
+  ["montecarlo", "io.github.monte-carlo-data/mcp", "io.github.monte-carlo-data-official/mcp"],
+  ["mux", "com.mux/mcp", "com.mux.evil/mcp"],
+  ["neo4j", "io.github.neo4j/mcp", "io.github.neo4j-official/mcp"],
+  ["neon", "com.neon/mcp", "com.neon.evil/mcp"],
+  ["nhost", "io.github.nhost/mcp", "io.github.nhost-official/mcp"],
+  ["notion", "com.notion/mcp", "com.notion.evil/mcp"],
+  ["nvidia", "io.github.NVIDIA/elements", "io.github.NVIDIA-official/elements"],
+  ["nvidia", "com.nvidia.ngc.nsight.copilot.api/cuda-docs", "com.nvidia.ngc.nsight.copilot.api.evil/cuda-docs"],
+  ["ovhcloud", "com.ovhcloud.eu.mcp/api", "com.ovhcloud.eu.mcp.evil/api"],
+  ["paypal", "com.paypal.mcp/mcp", "com.paypal.mcp.evil/mcp"],
+  ["perplexity", "ai.perplexity/mcp-server", "ai.perplexity.evil/mcp-server"],
+  ["perplexity", "io.github.perplexityai/mcp-server", "io.github.perplexityai-official/mcp-server"],
+  ["planetscale", "io.github.planetscale/mcp-server", "io.github.planetscale-official/mcp-server"],
+  ["posthog", "com.posthog/mcp", "com.posthog.evil/mcp"],
+  ["posthog", "io.github.PostHog/mcp", "io.github.PostHog-official/mcp"],
+  ["postman", "com.postman/postman-mcp-server", "com.postman.evil/postman-mcp-server"],
+  ["prisma", "io.prisma/mcp", "io.prisma.evil/mcp"],
+  ["railway", "com.railway/mcp", "com.railway.evil/mcp"],
+  ["railway", "io.github.railwayapp/mcp-server", "io.github.railwayapp-official/mcp-server"],
+  ["redis", "io.github.redis/mcp-redis", "io.github.redis-official/mcp-redis"],
+  ["resend", "com.resend/mcp", "com.resend.evil/mcp"],
+  ["rootly", "com.rootly/mcp-server", "com.rootly.evil/mcp-server"],
+  ["sanity", "io.sanity.www/mcp", "io.sanity.www.evil/mcp"],
+  ["sap", "io.github.SAP/fiori-mcp-server", "io.github.SAP-official/fiori-mcp-server"],
+  ["scaleway", "io.github.scaleway/scaleway-mcp", "io.github.scaleway-official/scaleway-mcp"],
+  ["snyk", "io.snyk/mcp", "io.snyk.evil/mcp"],
+  ["snyk", "io.github.snyk/saw-mcp", "io.github.snyk-official/saw-mcp"],
+  ["sonar", "io.github.SonarSource/sonarqube-mcp-server", "io.github.SonarSource-official/sonarqube-mcp-server"],
+  ["sonatype", "com.sonatype/dependency-management-mcp-server", "com.sonatype.evil/dependency-management-mcp-server"],
+  ["sourcegraph", "io.github.sourcegraph/mcp", "io.github.sourcegraph-official/mcp"],
+  ["statsig", "com.statsig/statsig-mcp-server", "com.statsig.evil/statsig-mcp-server"],
+  ["supabase", "com.supabase/mcp", "com.supabase.evil/mcp"],
+  ["unity", "com.unity.mcp.acquire/server", "com.unity.mcp.acquire.evil/server"],
+  ["uptimerobot", "com.uptimerobot/uptimerobot", "com.uptimerobot.evil/uptimerobot"],
+  ["vercel", "com.vercel/vercel-mcp", "com.vercel.evil/vercel-mcp"],
+  ["vercel", "io.github.vercel/next-devtools-mcp", "io.github.vercel-official/next-devtools-mcp"],
+  ["webflow", "com.webflow/mcp", "com.webflow.evil/mcp"],
+  ["wix", "com.wix/mcp", "com.wix.evil/mcp"],
+  ["workos", "com.workos/mcp", "com.workos.evil/mcp"],
+  ["zapier", "com.zapier/mcp", "com.zapier.evil/mcp"],
+  ["zoom", "io.github.zoom/zoom-admin", "io.github.zoom-official/zoom-admin"],
+  ["zoominfo", "io.github.Zoominfo/zoominfo-mcp", "io.github.Zoominfo-official/zoominfo-mcp"],
+  ["zscaler", "io.github.zscaler/zscaler-mcp-server", "io.github.zscaler-official/zscaler-mcp-server"],
+  ["wordpress", "io.github.Automattic/wordpress-studio", "io.github.Automattic-official/wordpress-studio"],
+  ["googlecloud", "io.github.google/aetherux", "io.github.google-official/aetherux"],
+  ["influxdb", "io.github.influxdata/influxdb3-mcp-server", "io.github.influxdata-official/influxdb3-mcp-server"],
+  ["mondaycom", "com.monday/monday.com", "com.monday.evil/monday.com"],
+  ["ovh", "com.ovhcloud.eu.mcp/api", "com.ovhcloud.eu.mcp.evil/api"],
+  ["sonarqube", "io.github.SonarSource/sonarqube-mcp-server", "io.github.SonarSource-official/sonarqube-mcp-server"],
+  ["sonarsource", "io.github.SonarSource/sonarqube-mcp-server", "io.github.SonarSource-official/sonarqube-mcp-server"],
 ];
 
 test("every allowlisted vendor namespace is official and its look-alike is not", async () => {
@@ -715,7 +828,10 @@ test("every allowlisted vendor namespace is official and its look-alike is not",
     const names = [lookalike, official];
     const mock = async (url) => {
       const search = new URL(String(url)).searchParams.get("search").toLowerCase();
-      const hits = names.filter((name) => name.toLowerCase().includes(search));
+      // A namespace fetch ends in "/" or "."; the plain search always returns the
+      // look-alike too, so every look-alike is checked even if its name lacks the query.
+      const direct = search.endsWith("/") || search.endsWith(".");
+      const hits = names.filter((name) => (!direct && name === lookalike) || name.toLowerCase().includes(search));
       // Like the real servers, each description names the product it is for.
       const servers = hits.map((name) => {
         const record = named(name);
@@ -729,11 +845,41 @@ test("every allowlisted vendor namespace is official and its look-alike is not",
       const byName = new Map(body.servers.map((server) => [server.name, server]));
       assert.equal(body.servers[0].name, official, query);
       assert.equal(byName.get(official).official, true, `${query} ${official}`);
-      if (byName.has(lookalike)) {
-        assert.equal(byName.get(lookalike).official, false, `${query} ${lookalike}`);
-      }
+      assert.equal(byName.get(lookalike)?.official, false, `${query} ${lookalike}`);
     });
   }
+});
+
+test("every allowlisted key and namespace has a vendor case with a look-alike", () => {
+  const keys = new Set(VENDOR_CASES.map(([query]) => query));
+  const namespaces = new Set(VENDOR_CASES.map(([, official]) => official.split("/")[0]));
+  for (const [key, list] of OFFICIAL_NAMESPACES) {
+    assert.ok(keys.has(key), `no vendor case for ${key}`);
+    for (const namespace of list) assert.ok(namespaces.has(namespace), `no vendor case for ${namespace}`);
+  }
+});
+
+test("sibling reverse-DNS namespaces share one direct fetch, others get their own", () => {
+  assert.deepEqual(namespaceSearchesFor(["com.stripe"]), ["com.stripe/"]);
+  assert.deepEqual(namespaceSearchesFor(["io.github.aws", "io.github.awslabs"]), ["io.github.aws/", "io.github.awslabs/"]);
+  const google = namespaceSearchesFor(OFFICIAL_NAMESPACES.get("google"));
+  assert.deepEqual(google, ["io.github.google/", "com.googleapis."]);
+});
+
+test("a name under a sibling fetch is still official only with an exact namespace", async () => {
+  const names = [
+    "com.googleapis.evil/google",
+    "com.googleapis.compute.evil/google-compute",
+    "com.googleapis.compute/google-compute",
+  ];
+  const seen = [];
+  await withMockFetch(registryOf(names, seen), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "google" })));
+    assert.ok(seen.includes("com.googleapis."));
+    assert.equal(body.servers[0].name, "com.googleapis.compute/google-compute");
+    assert.equal(body.servers[0].official, true);
+    for (const server of body.servers.slice(1)) assert.equal(server.official, false, server.name);
+  });
 });
 
 test("the official namespace is fetched directly when the plain search misses it", async () => {

@@ -69,24 +69,131 @@ const RANKED_CURSOR_PREFIX = "ranked:";
 const ATLASSIAN = ["com.atlassian"];
 const HASHICORP = ["io.github.hashicorp"];
 const MICROSOFT = ["com.microsoft", "io.github.microsoft", "io.github.Azure"];
+const AUTOMATTIC = ["io.github.Automattic"];
+const GOOGLE = [
+  "io.github.google",
+  "com.googleapis.androidmanagement",
+  "com.googleapis.bigtableadmin",
+  "com.googleapis.composer",
+  "com.googleapis.compute",
+  "com.googleapis.container",
+  "com.googleapis.datastream",
+  "com.googleapis.design",
+  "com.googleapis.developerknowledge",
+  "com.googleapis.firestore",
+  "com.googleapis.mapstools",
+  "com.googleapis.memorystore",
+  "com.googleapis.monitoring",
+  "com.googleapis.run",
+  "com.googleapis.sqladmin",
+  "com.googleapis.stitch",
+];
+const INFLUXDATA = ["io.github.influxdata"];
+const MONDAY = ["com.monday"];
+const OVHCLOUD = ["com.ovhcloud.eu.mcp"];
+const SONAR = ["io.github.SonarSource"];
 const OFFICIAL_NAMESPACES = new Map([
+  ["airbyte", ["io.github.airbytehq"]],
+  ["airtable", ["com.airtable"]],
+  ["algolia", ["io.github.algolia"]],
+  ["amplitude", ["com.amplitude"]],
+  ["apify", ["com.apify"]],
+  ["apolloio", ["io.github.apolloio"]],
+  ["appwrite", ["io.github.appwrite"]],
   ["atlassian", ATLASSIAN],
+  ["auth0", ["com.auth0"]],
+  ["autodesk", ["com.autodesk.aps.api"]],
+  ["automattic", AUTOMATTIC],
   ["aws", ["io.github.aws", "io.github.awslabs"]],
   ["azure", MICROSOFT],
+  ["basecamp", ["com.basecamp"]],
+  ["brightdata", ["io.github.brightdata"]],
+  ["buildkite", ["io.github.buildkite"]],
+  ["canva", ["com.canva.mcp"]],
+  ["checkmarx", ["com.checkmarx"]],
+  ["circleci", ["com.circleci"]],
+  ["clerk", ["com.clerk", "io.github.clerk"]],
+  ["clickhouse", ["io.github.ClickHouse"]],
   ["cloudflare", ["com.cloudflare.mcp"]],
+  ["cloudinary", ["com.cloudinary"]],
+  ["coralogix", ["com.coralogix"]],
+  ["crowdstrike", ["io.github.CrowdStrike"]],
+  ["digitalocean", ["com.digitalocean"]],
+  ["dynatrace", ["io.github.Dynatrace"]],
+  ["exa", ["ai.exa"]],
+  ["figma", ["com.figma.mcp"]],
+  ["firecrawl", ["io.github.firecrawl"]],
+  ["flyio", ["io.fly"]],
   ["github", ["io.github.github"]],
   ["gitlab", ["com.gitlab"]],
+  ["google", GOOGLE],
+  ["googlecloud", GOOGLE],
   ["grafana", ["io.github.grafana"]],
   ["hashicorp", HASHICORP],
+  ["honeycomb", ["io.honeycomb"]],
+  ["hostinger", ["io.github.hostinger"]],
+  ["huggingface", ["co.huggingface"]],
+  ["ibm", ["io.github.IBM"]],
+  ["influxdata", INFLUXDATA],
+  ["influxdb", INFLUXDATA],
+  ["jfrog", ["io.github.jfrog"]],
   ["jira", ATLASSIAN],
+  ["linear", ["app.linear"]],
+  ["lovable", ["dev.lovable"]],
+  ["make", ["com.make"]],
+  ["mariadb", ["com.mariadb"]],
   ["microsoft", MICROSOFT],
+  ["miro", ["io.github.miroapp"]],
+  ["monday", MONDAY],
+  ["mondaycom", MONDAY],
   ["mongodb", ["io.github.mongodb-js"]],
+  ["montecarlo", ["io.github.monte-carlo-data"]],
+  ["mux", ["com.mux"]],
+  ["neo4j", ["io.github.neo4j"]],
+  ["neon", ["com.neon"]],
   ["newrelic", ["com.newrelic"]],
+  ["nhost", ["io.github.nhost"]],
+  ["notion", ["com.notion"]],
+  ["nvidia", ["io.github.NVIDIA", "com.nvidia.ngc.nsight.copilot.api"]],
+  ["ovh", OVHCLOUD],
+  ["ovhcloud", OVHCLOUD],
   ["pagerduty", ["io.github.PagerDuty"]],
+  ["paypal", ["com.paypal.mcp"]],
+  ["perplexity", ["ai.perplexity", "io.github.perplexityai"]],
+  ["planetscale", ["io.github.planetscale"]],
+  ["posthog", ["com.posthog", "io.github.PostHog"]],
+  ["postman", ["com.postman"]],
+  ["prisma", ["io.prisma"]],
+  ["railway", ["com.railway", "io.github.railwayapp"]],
+  ["redis", ["io.github.redis"]],
+  ["resend", ["com.resend"]],
+  ["rootly", ["com.rootly"]],
+  ["sanity", ["io.sanity.www"]],
+  ["sap", ["io.github.SAP"]],
+  ["scaleway", ["io.github.scaleway"]],
   ["sentry", ["io.github.getsentry"]],
   ["snowflake", ["io.github.Snowflake-Labs"]],
+  ["snyk", ["io.snyk", "io.github.snyk"]],
+  ["sonar", SONAR],
+  ["sonarqube", SONAR],
+  ["sonarsource", SONAR],
+  ["sonatype", ["com.sonatype"]],
+  ["sourcegraph", ["io.github.sourcegraph"]],
+  ["statsig", ["com.statsig"]],
   ["stripe", ["com.stripe"]],
+  ["supabase", ["com.supabase"]],
   ["terraform", HASHICORP],
+  ["unity", ["com.unity.mcp.acquire"]],
+  ["uptimerobot", ["com.uptimerobot"]],
+  ["vercel", ["com.vercel", "io.github.vercel"]],
+  ["webflow", ["com.webflow"]],
+  ["wix", ["com.wix"]],
+  ["wordpress", AUTOMATTIC],
+  ["workos", ["com.workos"]],
+  ["zapier", ["com.zapier"]],
+  ["zoom", ["io.github.zoom"]],
+  ["zoominfo", ["io.github.Zoominfo"]],
+  ["zscaler", ["io.github.zscaler"]],
 ]);
 // A server whose name has one of these as a whole word is a test or template
 // entry (com.microsoft/esrp-oss-mcp-test), so it is never labeled official.
@@ -748,7 +855,7 @@ async function searchServers(args) {
   // as "github" or "aws" matches thousands of names, so the plain search may
   // never reach the official server; and "jira" does not appear in the name of
   // Atlassian's server at all.
-  const namespaceSearches = (OFFICIAL_NAMESPACES.get(vendorKey) ?? []).map((namespace) => `${namespace}/`);
+  const namespaceSearches = namespaceSearchesFor(OFFICIAL_NAMESPACES.get(vendorKey) ?? []);
   const [results, namespaceResults] = await Promise.all([
     Promise.all(spellings.map(fetchSpelling)),
     Promise.all(namespaceSearches.map(fetchSpelling)),
@@ -781,6 +888,26 @@ async function searchServers(args) {
     officialFor: vendorKey,
     nextCursor,
   };
+}
+
+// One registry search per namespace ("com.stripe/"), except that sibling
+// reverse-DNS namespaces share one search on their parent: Google's fifteen
+// com.googleapis.* namespaces are fetched with a single "com.googleapis."
+// search. This only decides what to fetch. Labeling still needs an exact
+// namespace match, so other com.googleapis.* names are not official.
+function namespaceSearchesFor(namespaces) {
+  const parentOf = (namespace) =>
+    namespace.startsWith("io.github.") ? null : namespace.slice(0, namespace.lastIndexOf("."));
+  const siblings = new Map();
+  for (const namespace of namespaces) {
+    const parent = parentOf(namespace);
+    if (parent) siblings.set(parent, (siblings.get(parent) ?? 0) + 1);
+  }
+  const searches = namespaces.map((namespace) => {
+    const parent = parentOf(namespace);
+    return parent && siblings.get(parent) > 1 ? `${parent}.` : `${namespace}/`;
+  });
+  return [...new Set(searches)];
 }
 
 async function getServer(args) {
@@ -944,6 +1071,7 @@ if (isMainModule()) {
 
 export {
   ALLOWED_REGISTRY_ORIGIN,
+  OFFICIAL_NAMESPACES,
   DESCRIPTION_MAX_CHARS,
   MAX_RESPONSE_BODY_BYTES,
   RegistryError,
@@ -952,6 +1080,7 @@ export {
   UNTRUSTED_THIRD_PARTY_LABEL,
   capText,
   executeToolCall,
+  namespaceSearchesFor,
   publisherOf,
   resolveRegistryUrl,
   searchSpellings,
