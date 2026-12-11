@@ -51,6 +51,33 @@ The search reads up to 200 matches per spelling, ranks them, and pages through t
 
 These tools only read the registry. Each result says that names, titles, descriptions, and other text were fetched from the remote registry and are untrusted third-party data. Descriptions are capped at 500 characters.
 
+## Remote endpoint (Streamable HTTP)
+
+The same tools can run as a remote MCP server, so web apps that connect by URL can use them. It is stateless and read-only, needs no API key, and has no sessions: each `POST /mcp` carries one JSON-RPC message. CORS allows any origin, because the endpoint has no credentials or cookies to protect.
+
+A public URL is not live yet. The code is here so it can be reviewed and deployed:
+
+- `lib/core.mjs`: the tools, search, and official list, shared with the stdio server.
+- `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
+- `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
+- `remote/node.mjs`: a Node runner for local testing.
+
+Run it locally with Node 18 or newer:
+
+```bash
+node remote/node.mjs
+# MCP endpoint: http://127.0.0.1:8787/mcp (PORT and HOST change it)
+```
+
+Deploy to Cloudflare Workers (free plan, after review):
+
+```bash
+npx wrangler login
+npx wrangler deploy
+```
+
+The endpoint is then `https://nodewright-mcp-registry.<your-subdomain>.workers.dev/mcp`. `GET /` returns a short JSON description with the endpoint URL.
+
 ## Cursor plugin
 
 This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). mcp.json starts the server with npx -y nodewright-mcp-registry over stdio, so no working directory is needed. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.

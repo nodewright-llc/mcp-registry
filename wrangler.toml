@@ -1,0 +1,13 @@
+# Cloudflare Workers config for the remote, read-only MCP endpoint
+# (Streamable HTTP at /mcp). Free plan only: no paid bindings, no KV, no
+# Durable Objects. Deploy with `npx wrangler deploy` after review. The npm
+# package does not ship this file.
+name = "nodewright-mcp-registry"
+main = "remote/worker.mjs"
+compatibility_date = "2025-12-01"
+# lib/core.mjs imports Buffer from node:buffer.
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true

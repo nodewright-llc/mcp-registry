@@ -11,6 +11,7 @@
   },
   "files": [
     "server.mjs",
+    "lib/",
     "bin/",
     "LICENSE",
     "README.md"
