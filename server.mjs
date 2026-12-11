@@ -195,17 +195,20 @@ const OFFICIAL_NAMESPACES = new Map([
   ["zoominfo", ["io.github.Zoominfo"]],
   ["zscaler", ["io.github.zscaler"]],
 ]);
-// Other names for the same company. A search for an alias also searches the
-// base name, fetches the same namespaces, and checks the servers found there for
-// a mention of the base name, so "google cloud" labels every Google server that
-// "google" does.
-// Product names (jira, terraform, azure, wordpress, influxdb, sonarqube) are
-// not aliases: they only keep servers that mention the product.
-const VENDOR_ALIASES = new Map([
-  ["googlecloud", "google"],
-  ["mondaycom", "monday"],
-  ["ovh", "ovhcloud"],
-  ["sonarsource", "sonar"],
+// Product names that share a company's namespaces. A search for one of these
+// keeps a server fetched from those namespaces only if it mentions the product
+// as a whole word, so "jira" does not return Confluence and "azure" does not
+// return every Microsoft server. A search for a company key ("google",
+// "atlassian", "google cloud") keeps every allowlisted server fetched from the
+// company's own namespaces, even one whose name and description never say the
+// company's name. Either way, official still needs an exact namespace match.
+const PRODUCT_KEYS = new Map([
+  ["azure", "microsoft"],
+  ["influxdb", "influxdata"],
+  ["jira", "atlassian"],
+  ["sonarqube", "sonar"],
+  ["terraform", "hashicorp"],
+  ["wordpress", "automattic"],
 ]);
 // A server whose name has one of these as a whole word is a test or template
 // entry (com.microsoft/esrp-oss-mcp-test), so it is never labeled official.
@@ -837,11 +840,7 @@ async function searchServers(args) {
   const rawCursor = args.cursor == null || args.cursor === "" ? undefined : String(args.cursor);
   const position = parseSearchCursor(rawCursor);
   const vendorKey = vendorKeyOf(query);
-  // An alias also searches its base name, so "google cloud" finds the Google
-  // servers whose names say googleapis but whose descriptions never say Google.
-  const baseKey = VENDOR_ALIASES.get(vendorKey);
   const spellings = searchSpellings(query);
-  if (baseKey && !spellings.includes(baseKey)) spellings.push(baseKey);
 
   if (position.kind === "registry") {
     // Past the ranked window of a very broad query: plain registry pages of the
@@ -872,7 +871,7 @@ async function searchServers(args) {
   // never reach the official server; and "jira" does not appear in the name of
   // Atlassian's server at all.
   const namespaceSearches = namespaceSearchesFor(OFFICIAL_NAMESPACES.get(vendorKey) ?? []);
-  const mentionKey = baseKey ?? vendorKey;
+  const isProduct = PRODUCT_KEYS.has(vendorKey);
   const [results, namespaceResults] = await Promise.all([
     Promise.all(spellings.map(fetchSpelling)),
     Promise.all(namespaceSearches.map(fetchSpelling)),
@@ -880,7 +879,7 @@ async function searchServers(args) {
   const byName = new Map();
   const add = (item, fromNamespace) => {
     const release = labelOfficial(toRelease(item), vendorKey);
-    if (fromNamespace && !(release.official && mentionsVendor(release, mentionKey))) return;
+    if (fromNamespace && !(release.official && (!isProduct || mentionsVendor(release, vendorKey)))) return;
     const key = release.name ?? JSON.stringify(release);
     if (!byName.has(key)) byName.set(key, release);
   };
@@ -1095,7 +1094,7 @@ export {
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
-  VENDOR_ALIASES,
+  PRODUCT_KEYS,
   capText,
   executeToolCall,
   namespaceSearchesFor,

@@ -11,7 +11,7 @@ import {
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
-  VENDOR_ALIASES,
+  PRODUCT_KEYS,
   capText,
   executeToolCall,
   namespaceSearchesFor,
@@ -833,11 +833,10 @@ test("every allowlisted vendor namespace is official and its look-alike is not",
       // look-alike too, so every look-alike is checked even if its name lacks the query.
       const direct = search.endsWith("/") || search.endsWith(".");
       const hits = names.filter((name) => (!direct && name === lookalike) || name.toLowerCase().includes(search));
-      // Like the real servers, each description names the product it is for. For an
-      // alias ("googlecloud") that is the company's base name ("google").
+      // Like the real servers, each description names the product it is for.
       const servers = hits.map((name) => {
         const record = named(name);
-        record.server.description = `MCP server for ${VENDOR_ALIASES.get(query) ?? query}`;
+        record.server.description = `MCP server for ${query}`;
         return record;
       });
       return jsonResponse({ servers, metadata: { count: hits.length } });
@@ -881,8 +880,13 @@ test("namespaces match case-sensitively, so io.github.Google is not official", a
 });
 
 test("an alias key fetches the same namespaces and labels the same servers as its base name", async () => {
-  for (const [alias, base] of VENDOR_ALIASES) {
+  const aliases = [["googlecloud", "google"], ["mondaycom", "monday"], ["ovh", "ovhcloud"], ["sonarsource", "sonar"]];
+  for (const [alias, base] of aliases) {
     assert.equal(OFFICIAL_NAMESPACES.get(alias), OFFICIAL_NAMESPACES.get(base), `${alias} -> ${base}`);
+    assert.ok(!PRODUCT_KEYS.has(alias), alias);
+  }
+  for (const [product, company] of PRODUCT_KEYS) {
+    assert.equal(OFFICIAL_NAMESPACES.get(product), OFFICIAL_NAMESPACES.get(company), `${product} -> ${company}`);
   }
   // Like the real ones, these Google servers never say "Google Cloud", and the
   // compute one does not say "Google" at all: only its name (googleapis) does.
@@ -920,9 +924,10 @@ test("an alias key fetches the same namespaces and labels the same servers as it
   assert.deepEqual(google, ["com.googleapis.compute/mcp", "com.googleapis.firestore/mcp", "io.github.google/agentmesh"]);
   assert.deepEqual(await officialNames("google cloud", false), google);
   assert.deepEqual(await officialNames("google-cloud", false), google);
-  const broadGoogle = await officialNames("google", true);
-  assert.deepEqual(broadGoogle, ["com.googleapis.firestore/mcp", "io.github.google/agentmesh"]);
-  assert.deepEqual(await officialNames("google cloud", true), broadGoogle);
+  // Even when the plain pages never reach them, every Google server is fetched from
+  // Google's namespaces, including compute, whose description never says Google.
+  assert.deepEqual(await officialNames("google", true), google);
+  assert.deepEqual(await officialNames("google cloud", true), google);
 });
 
 test("sibling reverse-DNS namespaces share one direct fetch, others get their own", () => {
@@ -1101,24 +1106,87 @@ test("test, sample, demo, example and template entries are never official", asyn
   });
 });
 
-test("the vendor mention filter matches whole words, so aws does not match jaws", async () => {
-  const servers = [named("io.github.aws/jaws-helper"), named("io.github.aws/aws-mcp")];
-  servers[0].server.description = "Deploy with JAWS.";
-  servers[1].server.description = "AWS tools.";
+test("a product key's mention filter matches whole words, so azure does not match jazure", async () => {
+  const microsoft = [named("com.microsoft/jazure-helper"), named("com.microsoft/azure-tools")];
+  microsoft[0].server.description = "Deploy with Jazure.";
+  microsoft[1].server.description = "Azure tools.";
+  const aws = [named("io.github.aws/jaws-helper"), named("io.github.aws/aws-mcp")];
+  aws[0].server.description = "Deploy with JAWS.";
+  aws[1].server.description = "AWS tools.";
   const newRelic = named("com.newrelic/mcp-server");
   newRelic.server.description = "Query New Relic data.";
   const mock = async (url) => {
     const search = new URL(String(url)).searchParams.get("search");
-    if (search === "io.github.aws/") return jsonResponse({ servers });
+    if (search === "com.microsoft/") return jsonResponse({ servers: microsoft });
+    if (search === "io.github.aws/") return jsonResponse({ servers: aws });
     if (search === "com.newrelic/") return jsonResponse({ servers: [newRelic] });
     return jsonResponse({ servers: [] });
   };
   await withMockFetch(mock, async () => {
     // The plain search finds nothing here, so only the namespace fetch can add servers.
-    const aws = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "aws" })));
-    assert.deepEqual(aws.servers.map((server) => server.name), ["io.github.aws/aws-mcp"]);
-    // A vendor name of two words still matches across them.
+    const azure = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "azure" })));
+    assert.deepEqual(azure.servers.map((server) => server.name), ["com.microsoft/azure-tools"]);
+    // A company key keeps every server from its own namespace, jaws-helper included.
+    const awsBody = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "aws" })));
+    assert.deepEqual(awsBody.servers.map((server) => [server.name, server.official]), [
+      ["io.github.aws/aws-mcp", true],
+      ["io.github.aws/jaws-helper", true],
+    ]);
     const nr = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "new relic" })));
     assert.deepEqual(nr.servers.map((server) => server.name), ["com.newrelic/mcp-server"]);
   });
 });
+
+test("a company search shows its own servers past the plain search window; a product search still filters", async () => {
+  // Like the real "google" search: the plain pages are full of other servers and
+  // never reach Google's own, which say nothing about Google.
+  const google = ["io.github.google/aetherux", "io.github.google/agentmesh", "io.github.google/three-live"].map(named);
+  for (const record of google) record.server.description = "Headless preview and 3D tools";
+  const nearby = [named("io.github.google-official/aetherux"), named("com.googleapis.evil/mcp"), named("com.googleapis.run/test-mcp")];
+  const atlassian = [named("com.atlassian/atlassian-mcp-server"), named("com.atlassian/confluence-mcp")];
+  atlassian[0].server.description = "Connect to Atlassian Jira, Confluence, and more.";
+  atlassian[1].server.description = "Confluence pages.";
+  const calls = [];
+  const mock = async (url) => {
+    const params = new URL(String(url)).searchParams;
+    const search = params.get("search");
+    calls.push(search);
+    if (search === "io.github.google/") return jsonResponse({ servers: google });
+    if (search === "com.googleapis.") return jsonResponse({ servers: nearby.slice(1) });
+    if (search === "com.atlassian/") return jsonResponse({ servers: atlassian });
+    if (search === "google") {
+      const page = Number(params.get("cursor") || 0);
+      const servers = Array.from({ length: 100 }, (_, i) => named(`zz.other${page}x${i}/google-tool`));
+      if (page === 0) servers[0] = nearby[0];
+      return jsonResponse({ servers, metadata: { nextCursor: String(page + 1) } });
+    }
+    return jsonResponse({ servers: [] });
+  };
+  await withMockFetch(mock, async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "google", limit: 100 })));
+    const byName = new Map(body.servers.map((server) => [server.name, server]));
+    assert.deepEqual(
+      body.servers.slice(0, 3).map((server) => [server.name, server.official]),
+      google.map((record) => [record.server.name, true]),
+    );
+    // Look-alikes stay unofficial: one from the plain search, and two from the
+    // shared com.googleapis. fetch that are not allowlisted or are test entries.
+    assert.equal(byName.get("io.github.google-official/aetherux").official, false);
+    assert.ok(!byName.has("com.googleapis.evil/mcp"));
+    assert.ok(!byName.has("com.googleapis.run/test-mcp"));
+    for (const server of body.servers.slice(3)) assert.equal(server.official, false, server.name);
+    // The same number of registry requests as before: 2 plain pages + 2 namespace fetches.
+    assert.equal(calls.length, 4);
+
+    const jira = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "jira" })));
+    assert.deepEqual(jira.servers.map((server) => [server.name, server.official]), [
+      ["com.atlassian/atlassian-mcp-server", true],
+    ]);
+    const all = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "atlassian" })));
+    assert.deepEqual(all.servers.map((server) => server.name), [
+      "com.atlassian/atlassian-mcp-server",
+      "com.atlassian/confluence-mcp",
+    ]);
+  });
+});
+
