@@ -59,6 +59,10 @@ const SEARCH_PAGE_SIZE = 100;
 const MAX_PAGES_PER_SPELLING = 2;
 const MAX_SPELLINGS = 4;
 const RANKED_CURSOR_PREFIX = "ranked:";
+// A registry cursor plus the names the ranked window already returned from
+// other searches, so the plain registry pages after it do not repeat them.
+const SEEN_CURSOR_PREFIX = "seen:";
+const MAX_SEEN_NAMES = 2000;
 // Namespaces known to belong to each vendor, keyed by the vendor name with
 // spaces and dashes removed. A result is official only when its namespace (the
 // part of the name before the slash) equals one of these exactly. No prefix,
@@ -69,24 +73,146 @@ const RANKED_CURSOR_PREFIX = "ranked:";
 const ATLASSIAN = ["com.atlassian"];
 const HASHICORP = ["io.github.hashicorp"];
 const MICROSOFT = ["com.microsoft", "io.github.microsoft", "io.github.Azure"];
+const AUTOMATTIC = ["io.github.Automattic"];
+const GOOGLE = [
+  "io.github.google",
+  "com.googleapis.androidmanagement",
+  "com.googleapis.bigtableadmin",
+  "com.googleapis.composer",
+  "com.googleapis.compute",
+  "com.googleapis.container",
+  "com.googleapis.datastream",
+  "com.googleapis.design",
+  "com.googleapis.developerknowledge",
+  "com.googleapis.firestore",
+  "com.googleapis.mapstools",
+  "com.googleapis.memorystore",
+  "com.googleapis.monitoring",
+  "com.googleapis.run",
+  "com.googleapis.sqladmin",
+  "com.googleapis.stitch",
+];
+const INFLUXDATA = ["io.github.influxdata"];
+const MONDAY = ["com.monday"];
+const OVHCLOUD = ["com.ovhcloud.eu.mcp"];
+const SONAR = ["io.github.SonarSource"];
 const OFFICIAL_NAMESPACES = new Map([
+  ["airbyte", ["io.github.airbytehq"]],
+  ["airtable", ["com.airtable"]],
+  ["algolia", ["io.github.algolia"]],
+  ["amplitude", ["com.amplitude"]],
+  ["apify", ["com.apify"]],
+  ["apolloio", ["io.github.apolloio"]],
+  ["appwrite", ["io.github.appwrite"]],
   ["atlassian", ATLASSIAN],
+  ["auth0", ["com.auth0"]],
+  ["autodesk", ["com.autodesk.aps.api"]],
+  ["automattic", AUTOMATTIC],
   ["aws", ["io.github.aws", "io.github.awslabs"]],
   ["azure", MICROSOFT],
+  ["basecamp", ["com.basecamp"]],
+  ["brightdata", ["io.github.brightdata"]],
+  ["buildkite", ["io.github.buildkite"]],
+  ["canva", ["com.canva.mcp"]],
+  ["checkmarx", ["com.checkmarx"]],
+  ["circleci", ["com.circleci"]],
+  ["clerk", ["com.clerk", "io.github.clerk"]],
+  ["clickhouse", ["io.github.ClickHouse"]],
   ["cloudflare", ["com.cloudflare.mcp"]],
+  ["cloudinary", ["com.cloudinary"]],
+  ["coralogix", ["com.coralogix"]],
+  ["crowdstrike", ["io.github.CrowdStrike"]],
+  ["digitalocean", ["com.digitalocean"]],
+  ["dynatrace", ["io.github.Dynatrace"]],
+  ["exa", ["ai.exa"]],
+  ["figma", ["com.figma.mcp"]],
+  ["firecrawl", ["io.github.firecrawl"]],
+  ["flyio", ["io.fly"]],
   ["github", ["io.github.github"]],
   ["gitlab", ["com.gitlab"]],
+  ["google", GOOGLE],
+  ["googlecloud", GOOGLE],
   ["grafana", ["io.github.grafana"]],
   ["hashicorp", HASHICORP],
+  ["honeycomb", ["io.honeycomb"]],
+  ["hostinger", ["io.github.hostinger"]],
+  ["huggingface", ["co.huggingface"]],
+  ["ibm", ["io.github.IBM"]],
+  ["influxdata", INFLUXDATA],
+  ["influxdb", INFLUXDATA],
+  ["jfrog", ["io.github.jfrog"]],
   ["jira", ATLASSIAN],
+  ["linear", ["app.linear"]],
+  ["lovable", ["dev.lovable"]],
+  ["make", ["com.make"]],
+  ["mariadb", ["com.mariadb"]],
   ["microsoft", MICROSOFT],
+  ["miro", ["io.github.miroapp"]],
+  ["monday", MONDAY],
+  ["mondaycom", MONDAY],
   ["mongodb", ["io.github.mongodb-js"]],
+  ["montecarlo", ["io.github.monte-carlo-data"]],
+  ["mux", ["com.mux"]],
+  ["neo4j", ["io.github.neo4j"]],
+  ["neon", ["com.neon"]],
   ["newrelic", ["com.newrelic"]],
+  ["nhost", ["io.github.nhost"]],
+  ["notion", ["com.notion"]],
+  ["nvidia", ["io.github.NVIDIA", "com.nvidia.ngc.nsight.copilot.api"]],
+  ["ovh", OVHCLOUD],
+  ["ovhcloud", OVHCLOUD],
   ["pagerduty", ["io.github.PagerDuty"]],
+  ["paypal", ["com.paypal.mcp"]],
+  ["perplexity", ["ai.perplexity", "io.github.perplexityai"]],
+  ["planetscale", ["io.github.planetscale"]],
+  ["posthog", ["com.posthog", "io.github.PostHog"]],
+  ["postman", ["com.postman"]],
+  ["prisma", ["io.prisma"]],
+  ["railway", ["com.railway", "io.github.railwayapp"]],
+  ["redis", ["io.github.redis"]],
+  ["resend", ["com.resend"]],
+  ["rootly", ["com.rootly"]],
+  ["sanity", ["io.sanity.www"]],
+  ["sap", ["io.github.SAP"]],
+  ["scaleway", ["io.github.scaleway"]],
   ["sentry", ["io.github.getsentry"]],
   ["snowflake", ["io.github.Snowflake-Labs"]],
+  ["snyk", ["io.snyk", "io.github.snyk"]],
+  ["sonar", SONAR],
+  ["sonarqube", SONAR],
+  ["sonarsource", SONAR],
+  ["sonatype", ["com.sonatype"]],
+  ["sourcegraph", ["io.github.sourcegraph"]],
+  ["statsig", ["com.statsig"]],
   ["stripe", ["com.stripe"]],
+  ["supabase", ["com.supabase"]],
   ["terraform", HASHICORP],
+  ["unity", ["com.unity.mcp.acquire"]],
+  ["uptimerobot", ["com.uptimerobot"]],
+  ["vercel", ["com.vercel", "io.github.vercel"]],
+  ["webflow", ["com.webflow"]],
+  ["wix", ["com.wix"]],
+  ["wordpress", AUTOMATTIC],
+  ["workos", ["com.workos"]],
+  ["zapier", ["com.zapier"]],
+  ["zoom", ["io.github.zoom"]],
+  ["zoominfo", ["io.github.Zoominfo"]],
+  ["zscaler", ["io.github.zscaler"]],
+]);
+// Product names that share a company's namespaces. A search for one of these
+// keeps a server fetched from those namespaces only if it mentions the product
+// as a whole word, so "jira" does not return Confluence and "azure" does not
+// return every Microsoft server. A search for a company key ("google",
+// "atlassian", "google cloud") keeps every allowlisted server fetched from the
+// company's own namespaces, even one whose name and description never say the
+// company's name. Either way, official still needs an exact namespace match.
+const PRODUCT_KEYS = new Map([
+  ["azure", "microsoft"],
+  ["influxdb", "influxdata"],
+  ["jira", "atlassian"],
+  ["sonarqube", "sonar"],
+  ["terraform", "hashicorp"],
+  ["wordpress", "automattic"],
 ]);
 // A server whose name has one of these as a whole word is a test or template
 // entry (com.microsoft/esrp-oss-mcp-test), so it is never labeled official.
@@ -679,9 +805,36 @@ function parseSearchCursor(cursor) {
     }
     return { kind: "ranked", offset };
   }
+  if (cursor.startsWith(SEEN_CURSOR_PREFIX)) {
+    let decoded;
+    try {
+      decoded = JSON.parse(Buffer.from(cursor.slice(SEEN_CURSOR_PREFIX.length), "base64url").toString("utf8"));
+    } catch {
+      decoded = null;
+    }
+    const valid =
+      isRecord(decoded) &&
+      typeof decoded.c === "string" &&
+      decoded.c !== "" &&
+      Array.isArray(decoded.s) &&
+      decoded.s.length <= MAX_SEEN_NAMES &&
+      decoded.s.every((name) => typeof name === "string");
+    if (!valid) throw new ToolInputError('"cursor" is not a valid search_servers nextCursor value.');
+    return { kind: "registry", cursor: decoded.c, seen: decoded.s };
+  }
   // Anything else is a registry cursor, passed through as before. Registry
-  // cursors are server names, which never start with "ranked:".
-  return { kind: "registry", cursor };
+  // cursors are server names, which never start with "ranked:" or "seen:".
+  return { kind: "registry", cursor, seen: [] };
+}
+
+// The cursor for the plain registry pages: bare when nothing needs skipping,
+// as before, otherwise with the names to skip.
+function registryCursor(cursor, seen) {
+  const capped = capText(cursor);
+  if (capped == null) return null;
+  if (seen.length === 0) return capped;
+  const encoded = Buffer.from(JSON.stringify({ c: capped, s: seen }), "utf8").toString("base64url");
+  return `${SEEN_CURSOR_PREFIX}${encoded}`;
 }
 
 async function fetchSpelling(search) {
@@ -717,8 +870,8 @@ async function searchServers(args) {
   const limit = parseLimit(args, { defaultValue: DEFAULT_SEARCH_LIMIT, max: MAX_SEARCH_LIMIT });
   const rawCursor = args.cursor == null || args.cursor === "" ? undefined : String(args.cursor);
   const position = parseSearchCursor(rawCursor);
-  const spellings = searchSpellings(query);
   const vendorKey = vendorKeyOf(query);
+  const spellings = searchSpellings(query);
 
   if (position.kind === "registry") {
     // Past the ranked window of a very broad query: plain registry pages of the
@@ -729,8 +882,10 @@ async function searchServers(args) {
       limit,
       cursor: position.cursor,
     });
+    const seen = new Set(position.seen);
     const servers = (Array.isArray(body?.servers) ? body.servers : [])
       .map((item) => labelOfficial(toRelease(item), vendorKey))
+      .filter((release) => !seen.has(release.name))
       .sort(compareOfficialFirst);
     const next = body?.metadata?.nextCursor;
     return {
@@ -740,7 +895,7 @@ async function searchServers(args) {
       complete: false,
       searched: spellings,
       officialFor: vendorKey,
-      nextCursor: next === "" ? null : capText(next ?? null),
+      nextCursor: next === "" || next == null ? null : registryCursor(next, position.seen),
     };
   }
 
@@ -748,7 +903,8 @@ async function searchServers(args) {
   // as "github" or "aws" matches thousands of names, so the plain search may
   // never reach the official server; and "jira" does not appear in the name of
   // Atlassian's server at all.
-  const namespaceSearches = (OFFICIAL_NAMESPACES.get(vendorKey) ?? []).map((namespace) => `${namespace}/`);
+  const namespaceSearches = namespaceSearchesFor(OFFICIAL_NAMESPACES.get(vendorKey) ?? []);
+  const isProduct = PRODUCT_KEYS.has(vendorKey);
   const [results, namespaceResults] = await Promise.all([
     Promise.all(spellings.map(fetchSpelling)),
     Promise.all(namespaceSearches.map(fetchSpelling)),
@@ -756,7 +912,7 @@ async function searchServers(args) {
   const byName = new Map();
   const add = (item, fromNamespace) => {
     const release = labelOfficial(toRelease(item), vendorKey);
-    if (fromNamespace && !(release.official && mentionsVendor(release, vendorKey))) return;
+    if (fromNamespace && !(release.official && (!isProduct || mentionsVendor(release, vendorKey)))) return;
     const key = release.name ?? JSON.stringify(release);
     if (!byName.has(key)) byName.set(key, release);
   };
@@ -770,7 +926,12 @@ async function searchServers(args) {
   if (end < ranked.length) {
     nextCursor = `${RANKED_CURSOR_PREFIX}${end}`;
   } else if (leftover) {
-    nextCursor = capText(leftover);
+    // The later plain pages of the first spelling never repeat its first pages,
+    // but they can repeat what the other spellings and the namespace fetches
+    // found (Google's io.github.google servers on "google"). Skip those.
+    const firstSpelling = new Set(results[0].items.map((item) => toRelease(item).name));
+    const seen = ranked.map((release) => release.name).filter((name) => typeof name === "string" && !firstSpelling.has(name));
+    nextCursor = registryCursor(leftover, seen.slice(0, MAX_SEEN_NAMES));
   }
   return {
     servers,
@@ -781,6 +942,26 @@ async function searchServers(args) {
     officialFor: vendorKey,
     nextCursor,
   };
+}
+
+// One registry search per namespace ("com.stripe/"), except that sibling
+// reverse-DNS namespaces share one search on their parent: Google's fifteen
+// com.googleapis.* namespaces are fetched with a single "com.googleapis."
+// search. This only decides what to fetch. Labeling still needs an exact
+// namespace match, so other com.googleapis.* names are not official.
+function namespaceSearchesFor(namespaces) {
+  const parentOf = (namespace) =>
+    namespace.startsWith("io.github.") ? null : namespace.slice(0, namespace.lastIndexOf("."));
+  const siblings = new Map();
+  for (const namespace of namespaces) {
+    const parent = parentOf(namespace);
+    if (parent) siblings.set(parent, (siblings.get(parent) ?? 0) + 1);
+  }
+  const searches = namespaces.map((namespace) => {
+    const parent = parentOf(namespace);
+    return parent && siblings.get(parent) > 1 ? `${parent}.` : `${namespace}/`;
+  });
+  return [...new Set(searches)];
 }
 
 async function getServer(args) {
@@ -944,14 +1125,17 @@ if (isMainModule()) {
 
 export {
   ALLOWED_REGISTRY_ORIGIN,
+  OFFICIAL_NAMESPACES,
   DESCRIPTION_MAX_CHARS,
   MAX_RESPONSE_BODY_BYTES,
   RegistryError,
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
+  PRODUCT_KEYS,
   capText,
   executeToolCall,
+  namespaceSearchesFor,
   publisherOf,
   resolveRegistryUrl,
   searchSpellings,
