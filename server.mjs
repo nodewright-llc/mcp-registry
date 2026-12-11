@@ -59,6 +59,10 @@ const SEARCH_PAGE_SIZE = 100;
 const MAX_PAGES_PER_SPELLING = 2;
 const MAX_SPELLINGS = 4;
 const RANKED_CURSOR_PREFIX = "ranked:";
+// A registry cursor plus the names the ranked window already returned from
+// other searches, so the plain registry pages after it do not repeat them.
+const SEEN_CURSOR_PREFIX = "seen:";
+const MAX_SEEN_NAMES = 2000;
 // Namespaces known to belong to each vendor, keyed by the vendor name with
 // spaces and dashes removed. A result is official only when its namespace (the
 // part of the name before the slash) equals one of these exactly. No prefix,
@@ -801,9 +805,36 @@ function parseSearchCursor(cursor) {
     }
     return { kind: "ranked", offset };
   }
+  if (cursor.startsWith(SEEN_CURSOR_PREFIX)) {
+    let decoded;
+    try {
+      decoded = JSON.parse(Buffer.from(cursor.slice(SEEN_CURSOR_PREFIX.length), "base64url").toString("utf8"));
+    } catch {
+      decoded = null;
+    }
+    const valid =
+      isRecord(decoded) &&
+      typeof decoded.c === "string" &&
+      decoded.c !== "" &&
+      Array.isArray(decoded.s) &&
+      decoded.s.length <= MAX_SEEN_NAMES &&
+      decoded.s.every((name) => typeof name === "string");
+    if (!valid) throw new ToolInputError('"cursor" is not a valid search_servers nextCursor value.');
+    return { kind: "registry", cursor: decoded.c, seen: decoded.s };
+  }
   // Anything else is a registry cursor, passed through as before. Registry
-  // cursors are server names, which never start with "ranked:".
-  return { kind: "registry", cursor };
+  // cursors are server names, which never start with "ranked:" or "seen:".
+  return { kind: "registry", cursor, seen: [] };
+}
+
+// The cursor for the plain registry pages: bare when nothing needs skipping,
+// as before, otherwise with the names to skip.
+function registryCursor(cursor, seen) {
+  const capped = capText(cursor);
+  if (capped == null) return null;
+  if (seen.length === 0) return capped;
+  const encoded = Buffer.from(JSON.stringify({ c: capped, s: seen }), "utf8").toString("base64url");
+  return `${SEEN_CURSOR_PREFIX}${encoded}`;
 }
 
 async function fetchSpelling(search) {
@@ -851,8 +882,10 @@ async function searchServers(args) {
       limit,
       cursor: position.cursor,
     });
+    const seen = new Set(position.seen);
     const servers = (Array.isArray(body?.servers) ? body.servers : [])
       .map((item) => labelOfficial(toRelease(item), vendorKey))
+      .filter((release) => !seen.has(release.name))
       .sort(compareOfficialFirst);
     const next = body?.metadata?.nextCursor;
     return {
@@ -862,7 +895,7 @@ async function searchServers(args) {
       complete: false,
       searched: spellings,
       officialFor: vendorKey,
-      nextCursor: next === "" ? null : capText(next ?? null),
+      nextCursor: next === "" || next == null ? null : registryCursor(next, position.seen),
     };
   }
 
@@ -893,7 +926,12 @@ async function searchServers(args) {
   if (end < ranked.length) {
     nextCursor = `${RANKED_CURSOR_PREFIX}${end}`;
   } else if (leftover) {
-    nextCursor = capText(leftover);
+    // The later plain pages of the first spelling never repeat its first pages,
+    // but they can repeat what the other spellings and the namespace fetches
+    // found (Google's io.github.google servers on "google"). Skip those.
+    const firstSpelling = new Set(results[0].items.map((item) => toRelease(item).name));
+    const seen = ranked.map((release) => release.name).filter((name) => typeof name === "string" && !firstSpelling.has(name));
+    nextCursor = registryCursor(leftover, seen.slice(0, MAX_SEEN_NAMES));
   }
   return {
     servers,

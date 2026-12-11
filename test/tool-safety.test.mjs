@@ -666,6 +666,60 @@ test("ranked results page with a ranked cursor and keep official ones on page on
   assert.equal(bad.result.isError, true);
 });
 
+test("paging a search to the end never repeats a name, with the same labels and requests", async () => {
+  // Like the real "google" search: five plain pages sorted by name, with Google's
+  // io.github.google servers on page 4, past the two pages the ranked window reads.
+  const plain = [];
+  for (let i = 0; i < 450; i++) plain.push(`ai.other${String(i).padStart(3, "0")}/google-tool`);
+  const google = ["io.github.google/aetherux", "io.github.google/agentmesh", "io.github.google/three-live"];
+  plain.splice(320, 0, ...google);
+  const calls = [];
+  const mock = async (url) => {
+    const params = new URL(String(url)).searchParams;
+    const search = params.get("search");
+    const limit = Number(params.get("limit"));
+    calls.push(search);
+    if (search === "io.github.google/") return jsonResponse({ servers: google.map(named) });
+    if (search === "com.googleapis.") return jsonResponse({ servers: [] });
+    const start = Number(params.get("cursor") || 0);
+    const next = start + limit < plain.length ? String(start + limit) : null;
+    return jsonResponse({ servers: plain.slice(start, start + limit).map(named), metadata: { nextCursor: next } });
+  };
+  await withMockFetch(mock, async () => {
+    const names = [];
+    const official = new Set();
+    const callsPerPage = [];
+    let cursor;
+    do {
+      const before = calls.length;
+      const args = { query: "google", limit: 100, ...(cursor ? { cursor } : {}) };
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", args)));
+      callsPerPage.push(calls.length - before);
+      for (const server of body.servers) {
+        names.push(server.name);
+        if (server.official) official.add(server.name);
+      }
+      cursor = body.nextCursor;
+    } while (cursor);
+    const repeated = names.filter((name, index) => names.indexOf(name) !== index);
+    assert.deepEqual(repeated, []);
+    assert.equal(names.length, plain.length);
+    assert.deepEqual([...official].sort(), google);
+    // Ranked pages read 2 plain pages + 2 namespace fetches; each later page is one request.
+    assert.deepEqual(callsPerPage, [4, 4, 4, 1, 1, 1]);
+  });
+});
+
+test("a seen cursor is checked before use", async () => {
+  await withMockFetch(registryOf([]), async () => {
+    for (const cursor of ["seen:not-base64-json", `seen:${Buffer.from('{"c":1,"s":[]}').toString("base64url")}`]) {
+      const result = await executeToolCall("search_servers", { query: "google", cursor });
+      assert.equal(result.result.isError, true, cursor);
+      assert.match(textOf(result), /not a valid search_servers nextCursor/, cursor);
+    }
+  });
+});
+
 test("a broad query reports complete false and continues with the registry cursor", async () => {
   let calls = 0;
   const mock = async (url) => {
