@@ -11,6 +11,7 @@ import {
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
+  VENDOR_ALIASES,
   capText,
   executeToolCall,
   namespaceSearchesFor,
@@ -832,10 +833,11 @@ test("every allowlisted vendor namespace is official and its look-alike is not",
       // look-alike too, so every look-alike is checked even if its name lacks the query.
       const direct = search.endsWith("/") || search.endsWith(".");
       const hits = names.filter((name) => (!direct && name === lookalike) || name.toLowerCase().includes(search));
-      // Like the real servers, each description names the product it is for.
+      // Like the real servers, each description names the product it is for. For an
+      // alias ("googlecloud") that is the company's base name ("google").
       const servers = hits.map((name) => {
         const record = named(name);
-        record.server.description = `MCP server for ${query}`;
+        record.server.description = `MCP server for ${VENDOR_ALIASES.get(query) ?? query}`;
         return record;
       });
       return jsonResponse({ servers, metadata: { count: hits.length } });
@@ -857,6 +859,70 @@ test("every allowlisted key and namespace has a vendor case with a look-alike", 
     assert.ok(keys.has(key), `no vendor case for ${key}`);
     for (const namespace of list) assert.ok(namespaces.has(namespace), `no vendor case for ${namespace}`);
   }
+});
+
+test("each vendor case's look-alike differs from its official name", () => {
+  for (const [query, official, lookalike] of VENDOR_CASES) {
+    assert.notEqual(lookalike, official, query);
+    assert.notEqual(lookalike.toLowerCase(), official.toLowerCase(), query);
+    assert.notEqual(lookalike.split("/")[0], official.split("/")[0], `${query}: same namespace`);
+  }
+});
+
+test("namespaces match case-sensitively, so io.github.Google is not official", async () => {
+  const names = ["io.github.Google/google-mcp", "io.github.google/google-mcp"];
+  await withMockFetch(registryOf(names), async () => {
+    const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query: "google" })));
+    const byName = new Map(body.servers.map((server) => [server.name, server]));
+    assert.equal(byName.get("io.github.google/google-mcp").official, true);
+    assert.equal(byName.get("io.github.Google/google-mcp").official, false);
+    assert.equal(body.servers[0].name, "io.github.google/google-mcp");
+  });
+});
+
+test("an alias key fetches the same namespaces and labels the same servers as its base name", async () => {
+  for (const [alias, base] of VENDOR_ALIASES) {
+    assert.equal(OFFICIAL_NAMESPACES.get(alias), OFFICIAL_NAMESPACES.get(base), `${alias} -> ${base}`);
+  }
+  // Like the real ones, these Google servers never say "Google Cloud", and the
+  // compute one does not say "Google" at all: only its name (googleapis) does.
+  const descriptions = new Map([
+    ["io.github.google/agentmesh", "Google Agent Mesh"],
+    ["com.googleapis.compute/mcp", "Infrastructure management tasks"],
+    ["com.googleapis.firestore/mcp", "Interact with your Google Firestore resources"],
+    ["io.github.someone/google-cloud-helper", "Helper for Google Cloud"],
+  ]);
+  const names = [...descriptions.keys()];
+  // broad: like the real "google" search, the plain pages run out before they reach
+  // Google's own servers, so those come only from the namespace fetch.
+  const mockFor = (broad) => async (url) => {
+    const search = new URL(String(url)).searchParams.get("search").toLowerCase();
+    const direct = search.endsWith("/") || search.endsWith(".");
+    const hits = names.filter(
+      (name) => name.toLowerCase().includes(search) && (direct || !broad || name.startsWith("io.github.someone/")),
+    );
+    const servers = hits.map((name) => {
+      const record = named(name);
+      record.server.description = descriptions.get(name);
+      return record;
+    });
+    return jsonResponse({ servers, metadata: { count: hits.length } });
+  };
+  const officialNames = async (query, broad) => {
+    let found = [];
+    await withMockFetch(mockFor(broad), async () => {
+      const body = payloadAfterLabel(textOf(await executeToolCall("search_servers", { query })));
+      found = body.servers.filter((server) => server.official).map((server) => server.name).sort();
+    });
+    return found;
+  };
+  const google = await officialNames("google", false);
+  assert.deepEqual(google, ["com.googleapis.compute/mcp", "com.googleapis.firestore/mcp", "io.github.google/agentmesh"]);
+  assert.deepEqual(await officialNames("google cloud", false), google);
+  assert.deepEqual(await officialNames("google-cloud", false), google);
+  const broadGoogle = await officialNames("google", true);
+  assert.deepEqual(broadGoogle, ["com.googleapis.firestore/mcp", "io.github.google/agentmesh"]);
+  assert.deepEqual(await officialNames("google cloud", true), broadGoogle);
 });
 
 test("sibling reverse-DNS namespaces share one direct fetch, others get their own", () => {

@@ -195,6 +195,18 @@ const OFFICIAL_NAMESPACES = new Map([
   ["zoominfo", ["io.github.Zoominfo"]],
   ["zscaler", ["io.github.zscaler"]],
 ]);
+// Other names for the same company. A search for an alias also searches the
+// base name, fetches the same namespaces, and checks the servers found there for
+// a mention of the base name, so "google cloud" labels every Google server that
+// "google" does.
+// Product names (jira, terraform, azure, wordpress, influxdb, sonarqube) are
+// not aliases: they only keep servers that mention the product.
+const VENDOR_ALIASES = new Map([
+  ["googlecloud", "google"],
+  ["mondaycom", "monday"],
+  ["ovh", "ovhcloud"],
+  ["sonarsource", "sonar"],
+]);
 // A server whose name has one of these as a whole word is a test or template
 // entry (com.microsoft/esrp-oss-mcp-test), so it is never labeled official.
 const NON_OFFICIAL_NAME_WORDS = new Set(["test", "sample", "demo", "example", "template"]);
@@ -824,8 +836,12 @@ async function searchServers(args) {
   const limit = parseLimit(args, { defaultValue: DEFAULT_SEARCH_LIMIT, max: MAX_SEARCH_LIMIT });
   const rawCursor = args.cursor == null || args.cursor === "" ? undefined : String(args.cursor);
   const position = parseSearchCursor(rawCursor);
-  const spellings = searchSpellings(query);
   const vendorKey = vendorKeyOf(query);
+  // An alias also searches its base name, so "google cloud" finds the Google
+  // servers whose names say googleapis but whose descriptions never say Google.
+  const baseKey = VENDOR_ALIASES.get(vendorKey);
+  const spellings = searchSpellings(query);
+  if (baseKey && !spellings.includes(baseKey)) spellings.push(baseKey);
 
   if (position.kind === "registry") {
     // Past the ranked window of a very broad query: plain registry pages of the
@@ -856,6 +872,7 @@ async function searchServers(args) {
   // never reach the official server; and "jira" does not appear in the name of
   // Atlassian's server at all.
   const namespaceSearches = namespaceSearchesFor(OFFICIAL_NAMESPACES.get(vendorKey) ?? []);
+  const mentionKey = baseKey ?? vendorKey;
   const [results, namespaceResults] = await Promise.all([
     Promise.all(spellings.map(fetchSpelling)),
     Promise.all(namespaceSearches.map(fetchSpelling)),
@@ -863,7 +880,7 @@ async function searchServers(args) {
   const byName = new Map();
   const add = (item, fromNamespace) => {
     const release = labelOfficial(toRelease(item), vendorKey);
-    if (fromNamespace && !(release.official && mentionsVendor(release, vendorKey))) return;
+    if (fromNamespace && !(release.official && mentionsVendor(release, mentionKey))) return;
     const key = release.name ?? JSON.stringify(release);
     if (!byName.has(key)) byName.set(key, release);
   };
@@ -1078,6 +1095,7 @@ export {
   SERVER_INFO,
   TOOLS,
   UNTRUSTED_THIRD_PARTY_LABEL,
+  VENDOR_ALIASES,
   capText,
   executeToolCall,
   namespaceSearchesFor,
