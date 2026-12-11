@@ -11,3 +11,18 @@ workers_dev = true
 
 [observability]
 enabled = true
+
+# Free rate limiting (Workers Rate Limiting binding, wrangler 4.36.0+): at most
+# 60 requests per 60 seconds per client IP (CF-Connecting-IP), counted in each
+# Cloudflare location. Over the limit gets HTTP 429 with Retry-After: 60.
+# Applies on workers.dev and on any custom domain the Worker serves. The limit
+# is approximate: Cloudflare may let a burst through while counts sync.
+# namespace_id is any integer unique within the Cloudflare account.
+# remote/worker.mjs RATE_LIMIT_PERIOD_SECONDS must match period.
+[[ratelimits]]
+name = "MCP_RATE_LIMITER"
+namespace_id = "4201"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60

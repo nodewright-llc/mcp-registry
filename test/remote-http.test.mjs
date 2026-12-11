@@ -537,7 +537,9 @@ test("worker config deploys the shared handler on the free plan only", () => {
   assert.match(toml, /^compatibility_flags = \["nodejs_compat"\]$/m);
   // No bindings that need a paid plan or extra setup.
   assert.doesNotMatch(toml, /\[\[?(kv_namespaces|d1_databases|durable_objects|r2_buckets|queues|services|routes)/);
-  assert.doesNotMatch(toml, /usage_model|limits/);
+  // No paid usage model and no [limits] block (cpu_ms needs a paid plan). The
+  // free [[ratelimits]] binding is allowed.
+  assert.doesNotMatch(toml, /usage_model|^\s*\[limits\]|cpu_ms/m);
   assert.match(worker, /from "\.\/http\.mjs"/);
   assert.match(worker, /setPackageVersion\(pkg\.version\)/);
   // The npm package still declares only the stdio transport.

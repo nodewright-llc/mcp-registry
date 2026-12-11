@@ -60,6 +60,7 @@ A public URL is not live yet. The code is here so it can be reviewed and deploye
 - `lib/core.mjs`: the tools, search, and official list, shared with the stdio server.
 - `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
+- `remote/registry-cache.mjs`: the Worker's 5-minute cache of registry responses.
 - `remote/node.mjs`: a Node runner for local testing.
 
 Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry` only runs the stdio server.
@@ -79,6 +80,11 @@ npx wrangler deploy
 ```
 
 The endpoint is then `https://nodewright-mcp-registry.<your-subdomain>.workers.dev/mcp`. `GET /` returns a short JSON description with the endpoint URL.
+
+On Cloudflare the Worker also has two free-plan protections. The Node runner and the stdio server have neither.
+
+- Rate limit: 60 requests per 60 seconds per client IP, counted in each Cloudflare location (the `MCP_RATE_LIMITER` binding in `wrangler.toml`). Over the limit, the answer is HTTP 429 with `Retry-After: 60` and a JSON-RPC error. The limit is approximate: Cloudflare can let a short burst through.
+- Cache: registry responses are kept for 5 minutes, so a repeated search does not fetch or parse them again. The cache is in memory in each Worker instance, and also in Cloudflare's cache (`caches.default`) when the Worker serves a custom domain. On `workers.dev` the Cloudflare cache has no effect. Only successful responses are cached, so results can be up to 5 minutes old.
 
 ## Cursor plugin
 
