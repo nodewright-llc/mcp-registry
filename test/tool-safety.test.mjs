@@ -84,7 +84,7 @@ function withMockFetch(mock, fn) {
 test("every read-only registry tool advertises readOnlyHint and openWorldHint", () => {
   assert.deepEqual(
     TOOLS.map((tool) => tool.name).sort(),
-    ["get_server", "list_server_versions", "search_servers"],
+    ["get_server", "list_server_versions", "list_servers", "search_servers"],
   );
   for (const tool of TOOLS) {
     assert.equal(tool.annotations.readOnlyHint, true, tool.name);
@@ -392,7 +392,7 @@ test("stdio server answers initialize and tools/list", async () => {
   assert.equal(lines[0].result.protocolVersion, "2025-06-18");
   assert.deepEqual(
     lines[1].result.tools.map((tool) => tool.name),
-    ["search_servers", "get_server", "list_server_versions"],
+    ["search_servers", "get_server", "list_server_versions", "list_servers"],
   );
   for (const tool of lines[1].result.tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
