@@ -1,0 +1,324 @@
+// Status Worker, rendering: HTML escaping and XSS, JSON-LD safety, the SEO
+// noindex gate, titles and canonicals, install buttons on every page, robots,
+// sitemap and badge, and a render size/time budget. Pure functions only.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { MCP_ENDPOINT, ORIGIN } from "../status/src/config.mjs";
+import { isIndexable } from "../status/src/db.mjs";
+import { esc, jsonLd, layout, safeHref } from "../status/src/html.mjs";
+import { NODEWRIGHT_INSTALL, installLinks, installableUrl } from "../status/src/install.mjs";
+import { renderAbout, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
+import { badgeSvg, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
+
+const NOW = Date.parse("2026-12-12T12:00:00Z");
+const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
+const XSS = `"><script>alert(1)</script><img src=x onerror=alert(2)>'\`</title></script>`;
+
+function server(extra = {}) {
+  return {
+    name: "com.example/mcp",
+    slug: "com-example--mcp",
+    title: "Example",
+    description: "An example MCP server with a long enough description for indexing.",
+    publisher: "example.com",
+    official: 0,
+    vendor_keys: "",
+    tier: 1,
+    opted_out: 0,
+    version: "1.2.3",
+    repository_url: "https://github.com/example/mcp",
+    registry_updated_at: ago(48),
+    ...extra,
+  };
+}
+
+function remote(extra = {}) {
+  return {
+    id: 1,
+    url: "https://mcp.example.com/mcp",
+    transport: "streamable-http",
+    host: "mcp.example.com",
+    effective: "up",
+    state: "up",
+    last_auth_hint: "oauth",
+    last_http_status: 401,
+    last_checked_at: ago(0.1),
+    first_checked_at: ago(48),
+    consecutive_failures: 0,
+    ...extra,
+  };
+}
+
+function page(serverExtra = {}, remoteExtra = {}, extra = {}) {
+  const s = server(serverExtra);
+  const remotes = [remote(remoteExtra)];
+  return renderServerPage({
+    server: s,
+    remotes,
+    stats: new Map([[1, { checks24: 48, ok24: 47, checks7: 336, ok7: 330, p50: 120 }]]),
+    daily: [{ day: "2026-12-11", checks: 48, ok: 48 }],
+    related: [],
+    state: extra.state ?? remotes[0].effective,
+    indexable: extra.indexable ?? isIndexable(s, remotes, NOW),
+    nowMs: NOW,
+    ...extra,
+  }).html;
+}
+
+// --- escaping ------------------------------------------------------------------
+
+test("esc escapes every HTML-significant character", () => {
+  assert.equal(esc(`<a href="x" onclick='y'>&\``), "&lt;a href=&quot;x&quot; onclick=&#39;y&#39;&gt;&amp;&#96;");
+  assert.equal(esc(null), "");
+  assert.equal(esc(5), "5");
+});
+
+test("safeHref allows only https, site-relative, cursor, vscode:mcp and mailto", () => {
+  assert.equal(safeHref("javascript:alert(1)"), "#");
+  assert.equal(safeHref("JaVaScRiPt:alert(1)"), "#");
+  assert.equal(safeHref("data:text/html,x"), "#");
+  assert.equal(safeHref("//evil.example"), "#");
+  assert.equal(safeHref("http://plain.example"), "#");
+  assert.equal(safeHref("https://ok.example/?a=1&b=2"), "https://ok.example/?a=1&amp;b=2");
+  assert.equal(safeHref("/status"), "/status");
+});
+
+test("JSON-LD can't be closed by registry text", () => {
+  const out = jsonLd({ name: "</script><script>alert(1)</script>", d: "a b&c" });
+  assert.equal(out.match(/<\/script>/g).length, 1, "only the real closing tag");
+  assert.doesNotMatch(out, /<script>alert/);
+  const json = out.replace(/^<script type="application\/ld\+json">/, "").replace(/<\/script>$/, "");
+  assert.equal(JSON.parse(json).name, "</script><script>alert(1)</script>");
+});
+
+test("a server page escapes hostile registry text everywhere it appears", () => {
+  const html = page(
+    { title: XSS, description: XSS, publisher: XSS, version: XSS, name: `com.evil/${XSS}`, repository_url: `https://x.example/"onmouseover="alert(1)` },
+    { url: `https://mcp.example.com/mcp?q=${XSS}` },
+  );
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.doesNotMatch(html, /<img src=x/);
+  // No real tag carries an event handler: drop quoted attribute values (where
+  // escaped registry text lives) and look at what is left of each tag.
+  for (const tag of html.match(/<[a-z][^>]*>/gi) ?? []) {
+    assert.doesNotMatch(tag.replace(/"[^"]*"/g, '""'), /\son[a-z]+\s*=/i, tag);
+  }
+  // Only the JSON-LD scripts exist.
+  const scripts = html.match(/<script[^>]*>/g) ?? [];
+  assert.ok(scripts.every((tag) => tag === '<script type="application/ld+json">'), scripts.join(","));
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+
+test("a javascript: repository URL is never linked", () => {
+  const html = page({ repository_url: "javascript:alert(1)" });
+  assert.doesNotMatch(html, /href="javascript:/i);
+});
+
+test("overview and vendor pages escape names too", () => {
+  const s = { ...server({ title: XSS, vendor_keys: ",stripe," }), state: "down", authHint: null, lastChange: ago(1), lastChecked: ago(0.1), indexable: true, remotes: [] };
+  const overview = renderOverview({ servers: [s], nowMs: NOW, lastRun: null }).html;
+  const vendor = renderVendorPage({ key: "stripe", servers: [s], nowMs: NOW }).html;
+  for (const html of [overview, vendor]) {
+    assert.doesNotMatch(html, /<script>alert/);
+    assert.doesNotMatch(html, /<img src=x/);
+  }
+});
+
+// --- SEO gate ------------------------------------------------------------------------
+
+test("indexable needs tier 1-2, a 40+ character description, 24 h of history, and no opt-out", () => {
+  const ok = server();
+  const remotes = [remote()];
+  assert.equal(isIndexable(ok, remotes, NOW), true);
+  assert.equal(isIndexable(server({ tier: 3 }), remotes, NOW), false, "tier 3");
+  assert.equal(isIndexable(server({ description: "Too short." }), remotes, NOW), false, "thin description");
+  assert.equal(isIndexable(server({ description: null }), remotes, NOW), false, "no description");
+  assert.equal(isIndexable(ok, [remote({ first_checked_at: ago(23) })], NOW), false, "under 24 h of history");
+  assert.equal(isIndexable(ok, [remote({ first_checked_at: null })], NOW), false, "never checked");
+  assert.equal(isIndexable(server({ opted_out: 1 }), remotes, NOW), false, "opted out");
+  assert.equal(isIndexable(ok, remotes, NOW, { hostOptedOut: true }), false, "host opted out");
+  assert.equal(isIndexable(server({ removed_at: ago(1) }), remotes, NOW), false, "removed");
+});
+
+test("non-indexable server pages say noindex,follow; indexable ones index,follow", () => {
+  assert.match(page(), /<meta name="robots" content="index,follow">/);
+  assert.match(page({ description: "short" }), /<meta name="robots" content="noindex,follow">/);
+  assert.match(page({}, { first_checked_at: ago(2) }), /content="noindex,follow"/);
+  assert.match(renderNotFound(), /content="noindex,follow"/);
+});
+
+test("server page has a clean title, meta description, canonical and JSON-LD", () => {
+  const html = page({ title: "Stripe", official: 1, vendor_keys: ",stripe,", publisher: "stripe.com" });
+  assert.match(html, /<title>Stripe MCP server status: up \(sign-in required\) \| NodeWright<\/title>/);
+  assert.match(html, /<meta name="description" content="Live status, uptime and latency for the Stripe remote MCP server \(mcp\.example\.com\)\. Checked every 30 minutes\. One-click install for Cursor, VS Code and Claude\.">/);
+  assert.match(html, new RegExp(`<link rel="canonical" href="${ORIGIN}/status/com-example--mcp">`));
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const app = blocks.find((b) => b["@type"] === "SoftwareApplication");
+  assert.equal(app.applicationCategory, "DeveloperApplication");
+  assert.deepEqual(app.publisher, { "@type": "Organization", name: "stripe.com" });
+  assert.equal(app.softwareVersion, "1.2.3");
+  assert.equal("aggregateRating" in app || "review" in app, false);
+  assert.equal(JSON.stringify(blocks).includes('"up"'), false, "no live status in structured data");
+  const crumbs = blocks.find((b) => b["@type"] === "BreadcrumbList");
+  assert.deepEqual(crumbs.itemListElement.map((i) => i.name), ["Status", "Stripe", "Stripe"]);
+});
+
+test("a non-official server's JSON-LD has no publisher Organization", () => {
+  const html = page();
+  const app = [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1])).find((b) => b["@type"] === "SoftwareApplication");
+  assert.equal(app.publisher, undefined);
+});
+
+// --- wording -------------------------------------------------------------------------
+
+test("down wording never says outage and explains the N failures", () => {
+  const html = page({}, { effective: "down", state: "down", consecutive_failures: 4, first_failure_at: ago(1), last_auth_hint: "timeout" }, { state: "down" });
+  assert.match(html, /Not reachable from our checker: it could not reach this server 4 times in a row since/);
+  assert.doesNotMatch(html, /outage/i);
+  assert.doesNotMatch(renderAbout().html, /outage/i);
+  assert.match(html, /Last checked 6 min ago from Cloudflare's network/);
+  assert.match(html, /Report a wrong status/);
+});
+
+test("stale unknown says our checker has not run recently", () => {
+  const html = page({}, { effective: "unknown" }, { state: "unknown" });
+  assert.match(html, /Status unknown: our checker has not run recently/);
+});
+
+test("opted-out servers show the owner's request and no data", () => {
+  const html = page({ opted_out: 1 });
+  assert.match(html, /The owner asked us not to monitor this server/);
+  assert.doesNotMatch(html, /Remote endpoints/);
+  assert.match(html, /noindex,follow/);
+});
+
+test("every page carries the footer disclaimer", () => {
+  for (const html of [page(), renderAbout().html, renderNotFound(), renderOverview({ servers: [], nowMs: NOW }).html]) {
+    assert.match(html, /Status reflects automated checks from Cloudflare&#39;s network and may be wrong\./);
+    assert.match(html, /This is not an official MCP project\./);
+    assert.match(html, /The MCP Registry is a preview service with no SLA\./);
+  }
+});
+
+// --- install buttons ------------------------------------------------------------------
+
+test("NodeWright install links point at the hosted /mcp endpoint for every client", () => {
+  const i = NODEWRIGHT_INSTALL;
+  assert.equal(i.url, MCP_ENDPOINT);
+  const cursor = new URL(i.cursor);
+  assert.equal(cursor.origin, "https://cursor.com");
+  assert.equal(cursor.searchParams.get("name"), "nodewright-mcp-registry");
+  assert.deepEqual(JSON.parse(atob(cursor.searchParams.get("config"))), { url: "https://mcp.nodewright.com/mcp" });
+  assert.ok(i.vscode.startsWith("vscode:mcp/install?"));
+  assert.deepEqual(JSON.parse(decodeURIComponent(i.vscode.slice("vscode:mcp/install?".length))), {
+    name: "nodewright-mcp-registry",
+    type: "http",
+    url: "https://mcp.nodewright.com/mcp",
+  });
+  assert.deepEqual(JSON.parse(i.claudeDesktopConfig).mcpServers["nodewright-mcp-registry"], {
+    command: "npx",
+    args: ["-y", "mcp-remote", "https://mcp.nodewright.com/mcp"],
+  });
+  assert.equal(i.claudeCode, "claude mcp add --transport http nodewright-mcp-registry 'https://mcp.nodewright.com/mcp'");
+});
+
+test("every HTML page has the one-click install box for mcp.nodewright.com/mcp", () => {
+  const pages = [
+    page(),
+    page({ opted_out: 1 }),
+    renderAbout().html,
+    renderNotFound(),
+    renderOverview({ servers: [], nowMs: NOW }).html,
+    renderVendorPage({ key: "stripe", servers: [], nowMs: NOW }).html,
+  ];
+  for (const html of pages) {
+    assert.match(html, /Add to Cursor/);
+    assert.match(html, /Install in VS Code/);
+    assert.match(html, /mcp-remote/);
+    assert.ok(html.includes(esc(NODEWRIGHT_INSTALL.cursor)));
+  }
+});
+
+test("'Connect to this server' only for up servers with open/oauth/auth_required, using its own URL", () => {
+  assert.match(page(), /Connect to Example/);
+  assert.match(page(), /NodeWright does not operate or vouch for it/);
+  assert.doesNotMatch(page({}, { effective: "down", last_auth_hint: "timeout" }, { state: "down" }), /Connect to Example/);
+  assert.doesNotMatch(page({}, { last_auth_hint: "http_error", last_http_status: 404 }), /Connect to Example/);
+  const links = installLinks("x", "https://mcp.example.com/mcp", { transport: "sse" });
+  assert.match(links.claudeCode, /--transport sse/);
+  assert.equal(JSON.parse(decodeURIComponent(links.vscode.slice(19))).type, "sse");
+});
+
+test("install links refuse unsafe URLs, including shell metacharacters", () => {
+  assert.equal(installableUrl("http://plain.example.com/mcp"), null);
+  assert.equal(installableUrl("https://127.0.0.1/mcp"), null);
+  assert.equal(installableUrl("https://a.example.com/mcp'$(rm -rf ~)'"), null);
+  assert.equal(installLinks("x", "https://localhost/mcp"), null);
+  assert.equal(installLinks("<b>", "https://ok.example.com/mcp").name, "b");
+});
+
+// --- robots, sitemap, badge -------------------------------------------------------------
+
+test("robots.txt allows /status, disallows the API and /mcp, and lists the sitemap", () => {
+  const txt = robotsTxt();
+  assert.match(txt, /User-agent: Googlebot\nAllow: \/status\nDisallow: \/status\/api\/\nDisallow: \/mcp/);
+  assert.match(txt, /User-agent: \*\nCrawl-delay: 10\nAllow: \/status\nDisallow: \/status\/api\/\nDisallow: \/mcp/);
+  assert.match(txt, /Sitemap: https:\/\/mcp\.nodewright\.com\/sitemap\.xml/);
+});
+
+test("sitemap lists only indexable servers, with lastmod from the last meaningful change", () => {
+  const servers = [
+    { ...server({ slug: "good", vendor_keys: ",stripe," }), indexable: true, lastChange: "2026-12-10T05:00:00Z", meta_updated_at: "2026-12-11T01:00:00Z" },
+    { ...server({ slug: "thin" }), indexable: false },
+    { ...server({ slug: "optedout", opted_out: 1 }), indexable: true },
+  ];
+  const xml = sitemapStatus(servers);
+  assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/good<\/loc><lastmod>2026-12-11<\/lastmod>/);
+  assert.doesNotMatch(xml, /thin|optedout/);
+  assert.match(xml, /status\/vendor\/stripe/);
+  assert.doesNotMatch(xml, /changefreq/);
+  assert.match(sitemapIndex("2026-12-12T00:00:00Z"), /<loc>https:\/\/mcp\.nodewright\.com\/sitemap-status\.xml<\/loc>/);
+});
+
+test("badge SVG is static text only", () => {
+  const svg = badgeSvg("down");
+  assert.match(svg, /not reachable/);
+  assert.doesNotMatch(svg, /<script/);
+  assert.match(badgeSvg("nonsense"), /unknown/);
+});
+
+// --- budget --------------------------------------------------------------------------------
+
+test("the largest pages stay under 30 KB and render quickly", () => {
+  const servers = Array.from({ length: 1000 }, (_, i) => ({
+    ...server({ name: `com.v${i}/mcp`, slug: `com-v${i}--mcp`, title: `Vendor ${i}`, vendor_keys: i % 3 ? "" : ",stripe," }),
+    state: i % 7 ? "up" : "down",
+    authHint: "oauth",
+    lastChange: ago(i % 50),
+    indexable: true,
+    remotes: [],
+  }));
+  const started = performance.now();
+  const overview = renderOverview({ servers, nowMs: NOW }).html;
+  const serverPage = page();
+  const elapsed = performance.now() - started;
+  assert.ok(overview.length < 30_000, `overview ${overview.length} bytes`);
+  assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
+  assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
+});
+
+test("layout writes the canonical URL on the production origin", () => {
+  const html = layout({ title: "t", description: "d", canonical: "/status/x", indexable: true }, "");
+  assert.match(html, /<link rel="canonical" href="https:\/\/mcp\.nodewright\.com\/status\/x">/);
+});
+
+test("titles don't repeat 'MCP server' when the registry title already ends with it", async () => {
+  const { headingName } = await import("../status/src/pages.mjs");
+  assert.equal(headingName({ title: "Figma MCP Server", name: "x/y" }), "Figma");
+  assert.equal(headingName({ title: "PayPal remote MCP server", name: "x/y" }), "PayPal");
+  assert.equal(headingName({ title: "Sitemcp", name: "x/y" }), "Sitemcp", "only a whole word");
+  assert.equal(headingName({ title: "MCP", name: "x/y" }), "MCP", "never empty");
+  assert.match(page({ title: "Figma MCP Server" }), /<title>Figma MCP server status: /);
+});

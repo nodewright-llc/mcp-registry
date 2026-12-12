@@ -1,0 +1,72 @@
+// Limits and constants for the status Worker. Every number here is chosen to
+// stay inside Cloudflare Workers Free (checked 2026-12-12 against
+// developers.cloudflare.com/workers/platform/limits and /d1/platform/limits):
+// - 50 external subrequests per invocation (fetch to the Internet)
+// - 50 D1 queries per invocation, 100 bound parameters per query
+// - 100k D1 rows written per day, 5M rows read per day
+// - 10 ms CPU per invocation (fetch wait time does not count)
+
+export const ORIGIN = "https://mcp.nodewright.com";
+export const MCP_ENDPOINT = `${ORIGIN}/mcp`;
+export const ABOUT_URL = `${ORIGIN}/status/about`;
+export const STATUS_USER_AGENT = `NodeWright-MCP-Status/1.0 (+${ABOUT_URL})`;
+export const REPO_URL = "https://github.com/nodewright-llc/mcp-registry";
+
+// Probes per scheduled run, canaries included. 40 of the 50 external
+// subrequests, leaving headroom; D1 calls are internal and counted separately.
+export const MAX_PROBES_PER_RUN = 40;
+export const MAX_PER_HOST_PER_RUN = 2;
+// Due rows read per run before the per-host cap and opt-outs are applied.
+export const CANDIDATE_POOL = 200;
+export const PROBE_CONCURRENCY = 6;
+export const PROBE_TIMEOUT_MS = 4000;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+export const TIER_INTERVAL_MS = { 1: 30 * MINUTE, 2: 2 * HOUR, 3: 12 * HOUR };
+export const TIER_LABEL = { 1: "30 minutes", 2: "2 hours", 3: "12 hours" };
+export const JITTER = 0.1; // next_check_at = interval * (1 +/- 10%)
+
+// Honest status (spec §5).
+export const DOWN_MIN_FAILURES = 3;
+export const DOWN_MIN_SPAN_MS = 15 * MINUTE;
+export const CONFIRM_MIN_MS = 5 * MINUTE;
+export const CONFIRM_MAX_MS = 10 * MINUTE;
+export const RECOVER_MIN_SUCCESSES = 2;
+export const UNEXPECTED_DEGRADED_AFTER = 3;
+export const SLOW_P50_MS = 3000;
+export const RECENT_LATENCIES = 6;
+export const STALE_FACTOR = 3; // unknown when not checked for 3x the tier interval
+export const RATE_LIMIT_MIN_BACKOFF_MS = HOUR;
+export const FORBIDDEN_BACKOFF_MS = 24 * HOUR;
+export const BLOCKED_RECHECK_MS = 24 * HOUR;
+export const OPTOUT_RECHECK_MS = 24 * HOUR;
+
+// Circuit breaker: when at least this share of one run's probes fail (and the
+// run probed at least BREAKER_MIN_SAMPLE remotes), or a majority of canaries
+// fail, the run is treated as our own network problem.
+export const BREAKER_FAILURE_RATIO = 0.3;
+export const BREAKER_MIN_SAMPLE = 5;
+
+// Retention.
+export const CHECKS_RETENTION_DAYS = 8;
+export const DAILY_RETENTION_DAYS = 90;
+export const RUNS_RETENTION_DAYS = 8;
+
+// Daily registry sync: pages of 100 per day, each registryFetch retries at
+// most 3 times, so <= 15 external subrequests.
+export const SYNC_MAX_PAGES = 5;
+
+// SEO quality bar (spec §6.4).
+export const INDEX_MIN_DESCRIPTION_CHARS = 40;
+export const INDEX_MIN_HISTORY_MS = 24 * HOUR;
+export const MAX_INDEXABLE = 1000;
+
+export const CACHE_TTL = {
+  page: 300,
+  vendor: 600,
+  about: 86400,
+  api: 300,
+  sitemap: 3600,
+  robots: 86400,
+};

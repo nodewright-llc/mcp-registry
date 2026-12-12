@@ -1,0 +1,630 @@
+// Status Worker against a real SQL engine: the D1 migrations on an in-memory
+// SQLite (node:sqlite, Node 22.13+), the cron with the real probeRemotes() and
+// a mocked fetch (subrequest cap, per-host cap, 3 strikes over simulated
+// time, circuit breaker, 429 backoff, 404/405, opt-outs), the daily job, and
+// every HTTP route. Skipped where node:sqlite is missing (Node 18/20).
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { STATUS_USER_AGENT } from "../status/src/config.mjs";
+import { DAILY_CRON, scheduled } from "../status/src/cron.mjs";
+import { runDaily, syncRegistry } from "../status/src/daily.mjs";
+import { isIndexable } from "../status/src/db.mjs";
+import { handleStatusRequest } from "../status/src/routes.mjs";
+import { runProbeCycle } from "../status/src/scheduler.mjs";
+import { createFakeD1, loadSqlite, migrationFiles } from "../status/testing/fake-d1.mjs";
+
+const sqlite = await loadSqlite();
+const skip = sqlite ? false : "node:sqlite is not available in this Node version";
+const T0 = Date.parse("2026-12-12T00:00:00Z");
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const iso = (ms) => new Date(ms).toISOString();
+const rng = () => 0.5;
+
+function db() {
+  return createFakeD1(sqlite);
+}
+
+function addServer(d, { name, slug, tier = 1, title = null, description = null, vendorKeys = "", official = 0, optedOut = 0, removedAt = null, remotes = [] }) {
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at, removed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '1.0.0', 'https://github.com/x/y', ?, ?, ?, ?, ?)`,
+    )
+    .run(name, slug, title, description, name.split("/")[0], official, vendorKeys, iso(T0 - 48 * HOUR), tier, optedOut, iso(T0 - 72 * HOUR), removedAt);
+  for (const r of remotes) {
+    const url = typeof r === "string" ? r : r.url;
+    d.raw
+      .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, ?, ?, ?)")
+      .run(name, url, (typeof r === "object" && r.transport) || "streamable-http", new URL(url).hostname, iso(T0 - MIN));
+  }
+}
+
+function remotesOf(d, name) {
+  return d.raw.prepare("SELECT * FROM remotes WHERE server_name = ? ORDER BY id").all(name).map((r) => ({ ...r }));
+}
+
+// Mock fetch: handler(url) -> Response or throws. Records every call.
+async function withFetch(handler, fn) {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), init, headers: new Headers(init.headers) });
+    return handler(String(url), init);
+  };
+  try {
+    await fn(calls);
+  } finally {
+    globalThis.fetch = original;
+  }
+  return calls;
+}
+
+const oauth = () => new Response(null, { status: 401, headers: { "www-authenticate": 'Bearer resource_metadata="https://x/.well-known"' } });
+const status = (code, headers = {}) => () => new Response(null, { status: code, headers });
+const unreachable = () => {
+  throw new TypeError("fetch failed");
+};
+
+// --- migrations --------------------------------------------------------------
+
+test("migrations create every table and index", { skip }, () => {
+  const d = db();
+  const names = d.raw.prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => `${r.type}:${r.name}`);
+  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "index:remotes_due", "index:remotes_server", "index:runs_started"]) {
+    assert.ok(names.includes(want), want);
+  }
+  assert.ok(migrationFiles().every((f) => /^\d{4}_/.test(f.name)));
+});
+
+test("schema constraints: unique slug, unique (server, url), tier 1-3", { skip }, () => {
+  const d = db();
+  addServer(d, { name: "a/x", slug: "a--x", remotes: ["https://a.example.com/mcp"] });
+  assert.throws(() => addServer(d, { name: "b/x", slug: "a--x" }), /UNIQUE/);
+  assert.throws(() => d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('a/x', 'https://a.example.com/mcp', 'sse', 'a', 'x')").run(), /UNIQUE/);
+  assert.throws(() => addServer(d, { name: "c/x", slug: "c--x", tier: 4 }), /CHECK/);
+});
+
+// --- cron: budgets -----------------------------------------------------------------
+
+test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 footprint", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < 100; i++) {
+    const host = i < 30 ? "shared.example.com" : `h${i}.example.com`;
+    addServer(d, { name: `com.v${i}/mcp`, slug: `com-v${i}--mcp`, tier: i % 2 ? 1 : 2, remotes: [`https://${host}/mcp/${i}`] });
+  }
+  d.resetStats();
+  let summary;
+  const calls = await withFetch(oauth, async () => {
+    summary = await runProbeCycle(d, { now: () => T0, rng });
+  });
+  assert.equal(calls.length, 40);
+  assert.equal(summary.fetches, 40);
+  const perHost = new Map();
+  for (const c of calls) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
+  assert.equal(perHost.get("shared.example.com"), 2);
+  assert.ok([...perHost.values()].every((n) => n <= 2));
+  for (const c of calls) {
+    assert.equal(c.headers.get("user-agent"), STATUS_USER_AGENT);
+    assert.equal(c.headers.get("authorization"), null);
+    assert.equal(c.headers.get("cookie"), null);
+    assert.equal(c.init.redirect, "manual");
+  }
+  // 2 selects + 1 batch of 3 statements; one bound JSON parameter per write.
+  assert.ok(d.stats.queries <= 5, `${d.stats.queries} D1 queries`);
+  assert.equal(d.stats.batches, 1);
+  assert.ok(d.stats.maxParams <= 9);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 40);
+  const run = d.raw.prepare("SELECT * FROM runs").get();
+  assert.equal(run.selected, 40);
+  assert.equal(run.breaker, 0);
+  // Tier 1 goes first.
+  const firstTier = d.raw.prepare("SELECT s.tier FROM remotes r JOIN servers s ON s.name = r.server_name WHERE r.last_checked_at IS NOT NULL GROUP BY s.tier").all().map((r) => r.tier);
+  assert.ok(firstTier.includes(1));
+});
+
+test("canaries count toward the 40-fetch budget", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < 60; i++) addServer(d, { name: `x.v${i}/m`, slug: `x-v${i}--m`, remotes: [`https://c${i}.example.com/mcp`] });
+  const calls = await withFetch(oauth, async () => {
+    const s = await runProbeCycle(d, { now: () => T0, rng, canaries: ["https://canary1.example.net/mcp", "https://canary2.example.net/mcp"] });
+    assert.equal(s.selected, 38);
+  });
+  assert.equal(calls.length, 40);
+});
+
+test("a full simulated day stays inside D1 free write limits", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < 150; i++) addServer(d, { name: `t1.v${i}/m`, slug: `t1-v${i}--m`, tier: 1, remotes: [`https://t1-${i}.example.com/mcp`] });
+  for (let i = 0; i < 350; i++) addServer(d, { name: `t2.v${i}/m`, slug: `t2-v${i}--m`, tier: 2, remotes: [`https://t2-${i}.example.com/mcp`] });
+  let fetches = 0;
+  let maxPerRun = 0;
+  await withFetch(oauth, async (calls) => {
+    for (let run = 0; run < 288; run++) {
+      const before = calls.length;
+      await runProbeCycle(d, { now: () => T0 + run * 5 * MIN, rng: Math.random });
+      maxPerRun = Math.max(maxPerRun, calls.length - before);
+    }
+    fetches = calls.length;
+  });
+  const checks = d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n;
+  assert.ok(maxPerRun <= 40);
+  assert.ok(fetches <= 288 * 40);
+  // Rows written per day: checks + remote updates + runs, far under 100k.
+  const rowsWritten = checks * 2 + 288;
+  assert.ok(rowsWritten < 100_000, `${rowsWritten} rows written`);
+  // Every tracked remote was checked.
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE last_checked_at IS NULL").get().n, 0);
+});
+
+// --- cron: honest status over time -----------------------------------------------
+
+test("a dead server goes down only after 3 failures over >= 15 minutes, via a confirmation re-check", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "dead/x", slug: "dead--x", remotes: ["https://dead.example.com/mcp"] });
+  const history = [];
+  await withFetch(unreachable, async (calls) => {
+    for (let t = 0; t <= 120; t += 5) {
+      const before = calls.length;
+      await runProbeCycle(d, { now: () => T0 + t * MIN, rng });
+      if (calls.length > before) history.push({ t, state: remotesOf(d, "dead/x")[0].state });
+    }
+  });
+  // t=0 fail (degraded), next in 30 min; t=30 fail (degraded) + confirm in 7.5 min;
+  // t=40 (first run after 37.5) fail #3, span 40 min -> down.
+  assert.deepEqual(history.slice(0, 3), [
+    { t: 0, state: "degraded" },
+    { t: 30, state: "degraded" },
+    { t: 40, state: "down" },
+  ]);
+  const [r] = remotesOf(d, "dead/x");
+  assert.ok(r.consecutive_failures >= 3);
+  assert.equal(r.first_failure_at, iso(T0));
+});
+
+test("404 and 405 answers never produce down, however long they last", { skip }, async () => {
+  for (const code of [404, 405]) {
+    const d = db();
+    addServer(d, { name: "nf/x", slug: "nf--x", remotes: ["https://nf.example.com/mcp"] });
+    await withFetch(status(code), async () => {
+      for (let t = 0; t <= 6 * 60; t += 5) await runProbeCycle(d, { now: () => T0 + t * MIN, rng });
+    });
+    const [r] = remotesOf(d, "nf/x");
+    assert.equal(r.state, "degraded", `${code}`);
+    assert.equal(r.consecutive_failures, 0);
+    assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 0").get().n, 0);
+  }
+});
+
+test("429 backs off per Retry-After (min 1 h), is not logged, and is skipped until then", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "rl/x", slug: "rl--x", remotes: ["https://rl.example.com/mcp"] });
+  const calls = await withFetch(status(429, { "retry-after": "7200" }), async () => {
+    await runProbeCycle(d, { now: () => T0, rng });
+    for (let t = 5; t < 120; t += 5) await runProbeCycle(d, { now: () => T0 + t * MIN, rng });
+  });
+  assert.equal(calls.length, 1, "no probe during the backoff");
+  const [r] = remotesOf(d, "rl/x");
+  assert.equal(r.backoff_until, iso(T0 + 2 * HOUR));
+  assert.equal(r.state, "unknown");
+  assert.equal(r.consecutive_failures, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT rate_limited FROM runs ORDER BY id LIMIT 1").get().rate_limited, 1);
+  // After the backoff it is probed again.
+  const after = await withFetch(oauth, async () => runProbeCycle(d, { now: () => T0 + 2 * HOUR + MIN, rng }));
+  assert.equal(after.length, 1);
+});
+
+test("circuit breaker: >= 30% failures in a run records no failures and advances no counters", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < 10; i++) addServer(d, { name: `cb.v${i}/m`, slug: `cb-v${i}--m`, remotes: [`https://cb${i}.example.com/mcp`] });
+  // Put one remote mid-streak to prove its counter does not move.
+  d.raw.prepare("UPDATE remotes SET state = 'degraded', consecutive_failures = 2, first_failure_at = ? WHERE url = 'https://cb0.example.com/mcp'").run(iso(T0 - 20 * MIN));
+  let summary;
+  await withFetch(
+    (url) => (/cb[0-3]\./.test(url) ? unreachable() : oauth()),
+    async () => {
+      summary = await runProbeCycle(d, { now: () => T0, rng });
+    },
+  );
+  assert.equal(summary.breaker.tripped, true);
+  assert.match(summary.breaker.reason, /4 of 10/);
+  const [cb0] = remotesOf(d, "cb.v0/m");
+  assert.equal(cb0.consecutive_failures, 2, "not advanced to 3");
+  assert.equal(cb0.state, "degraded", "not marked down");
+  assert.equal(cb0.last_checked_at, null);
+  const wait = Date.parse(cb0.next_check_at) - T0;
+  assert.ok(wait >= 5 * MIN && wait <= 10 * MIN, "retried soon");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 0").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 1").get().n, 6, "real successes are kept");
+  assert.equal(d.raw.prepare("SELECT breaker FROM runs").get().breaker, 1);
+});
+
+test("below 30% failures, failures are recorded normally", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < 10; i++) addServer(d, { name: `nb.v${i}/m`, slug: `nb-v${i}--m`, remotes: [`https://nb${i}.example.com/mcp`] });
+  let summary;
+  await withFetch((url) => (/nb[0-1]\./.test(url) ? unreachable() : oauth()), async () => {
+    summary = await runProbeCycle(d, { now: () => T0, rng });
+  });
+  assert.equal(summary.breaker.tripped, false);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 0").get().n, 2);
+});
+
+test("opted-out hosts and opted-out servers are never fetched", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "oo/x", slug: "oo--x", remotes: ["https://api.optedout.example.com/mcp"] });
+  addServer(d, { name: "os/x", slug: "os--x", optedOut: 1, remotes: ["https://server-optout.example.com/mcp"] });
+  addServer(d, { name: "ok/x", slug: "ok--x", remotes: ["https://fine.example.com/mcp"] });
+  d.raw.prepare("INSERT INTO optouts (host, added_at, note) VALUES ('optedout.example.com', ?, 'asked by email')").run(iso(T0));
+  const calls = await withFetch(oauth, async () => runProbeCycle(d, { now: () => T0, rng }));
+  assert.deepEqual(calls.map((c) => c.url), ["https://fine.example.com/mcp"]);
+  assert.equal(Date.parse(remotesOf(d, "oo/x")[0].next_check_at) - T0, 24 * HOUR);
+});
+
+test("a failed D1 write leaves every remote due and marks nothing down", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "w/x", slug: "w--x", remotes: ["https://w.example.com/mcp"] });
+  const broken = { ...d, prepare: d.prepare, batch: async () => { throw new Error("D1 is down"); } };
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    await withFetch(unreachable, async () => {
+      assert.equal(await scheduled({ cron: "*/5 * * * *" }, { STATUS_DB: broken }, { now: () => T0, rng }), null);
+    });
+  } finally {
+    console.error = original;
+  }
+  const [r] = remotesOf(d, "w/x");
+  assert.equal(r.state, "unknown");
+  assert.equal(r.next_check_at, iso(T0 - MIN), "still due");
+  assert.match(errors.join("\n"), /D1 is down/);
+});
+
+test("scheduled() dispatches the daily cron and the probe cron", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "s/x", slug: "s--x", remotes: ["https://s.example.com/mcp"] });
+  await withFetch(oauth, async () => {
+    const probe = await scheduled({ cron: "*/5 * * * *" }, { STATUS_DB: d }, { now: () => T0, rng });
+    assert.equal(probe.selected, 1);
+  });
+  const daily = await scheduled({ cron: DAILY_CRON }, { STATUS_DB: d }, { now: () => T0 + 25 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.ok(daily.statements >= 5);
+  assert.equal(await scheduled({ cron: DAILY_CRON }, {}), null, "no binding: no crash");
+});
+
+// --- daily job ---------------------------------------------------------------------
+
+test("daily rollup computes checks, ok and p50 per remote per day, and prunes old rows", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "r/x", slug: "r--x", remotes: ["https://r.example.com/mcp"] });
+  const day = Date.parse("2026-12-11T00:00:00Z");
+  const ins = d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, ?, ?, ?, ?)");
+  [100, 300, 200, 900].forEach((lat, i) => ins.run(iso(day + i * HOUR), "oauth", 401, lat, 1));
+  ins.run(iso(day + 5 * HOUR), "timeout", null, 4000, 0);
+  ins.run(iso(T0 - 10 * 24 * HOUR), "oauth", 401, 50, 1); // older than 8 days
+  d.raw.prepare("INSERT INTO daily (remote_id, day, checks, ok) VALUES (1, '2026-08-01', 1, 1)").run();
+  d.raw.prepare("INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited) VALUES (?, ?, 0, 0, 0, 0, 0)").run(iso(T0 - 9 * 24 * HOUR), iso(T0 - 9 * 24 * HOUR));
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }) });
+  const row = d.raw.prepare("SELECT * FROM daily WHERE day = '2026-12-11'").get();
+  assert.deepEqual({ ...row }, { remote_id: 1, day: "2026-12-11", checks: 5, ok: 4, p50_latency_ms: 200 });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * HOUR)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM daily WHERE day = '2026-08-01'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 0);
+});
+
+test("the daily indexable recompute matches isIndexable()", { skip }, async () => {
+  const d = db();
+  const good = "A thorough description of what this MCP server does for users.";
+  addServer(d, { name: "i/good", slug: "i--good", description: good, remotes: ["https://g.example.com/mcp"] });
+  addServer(d, { name: "i/thin", slug: "i--thin", description: "short", remotes: ["https://t.example.com/mcp"] });
+  addServer(d, { name: "i/new", slug: "i--new", description: good, remotes: ["https://n.example.com/mcp"] });
+  addServer(d, { name: "i/t3", slug: "i--t3", tier: 3, description: good, remotes: ["https://t3.example.com/mcp"] });
+  addServer(d, { name: "i/oo", slug: "i--oo", optedOut: 1, description: good, remotes: ["https://oo.example.com/mcp"] });
+  const now = T0 + 30 * HOUR;
+  d.raw.prepare("UPDATE remotes SET first_checked_at = ?").run(iso(T0));
+  d.raw.prepare("UPDATE remotes SET first_checked_at = ? WHERE server_name = 'i/new'").run(iso(now - 2 * HOUR));
+  await runDaily(d, { now: () => now, fetchPage: async () => ({ servers: [] }) });
+  const servers = d.raw.prepare("SELECT * FROM servers ORDER BY name").all();
+  for (const s of servers) {
+    const expected = isIndexable({ ...s }, remotesOf(d, s.name), now) ? 1 : 0;
+    assert.equal(s.indexable, expected, s.name);
+  }
+  assert.deepEqual(servers.filter((s) => s.indexable).map((s) => s.name), ["i/good"]);
+});
+
+function registryItem(name, { title = "T", description = "D", status = "active", remotes = [], updatedAt = "2026-12-11T00:00:00Z" } = {}) {
+  return {
+    server: { name, title, description, version: "2.0.0", repository: { url: "https://github.com/o/r", source: "github" }, remotes },
+    _meta: { "io.modelcontextprotocol.registry/official": { status, isLatest: true, updatedAt } },
+  };
+}
+
+test("registry sync refreshes tracked servers only, marks deleted ones removed, adds new remotes", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Old", remotes: ["https://mcp.stripe.com"] });
+  addServer(d, { name: "gone/x", slug: "gone--x", remotes: ["https://gone.example.com/mcp"] });
+  const queries = [];
+  const page = async (q) => {
+    queries.push(q);
+    return {
+      servers: [
+        registryItem("com.stripe/mcp", { title: "Stripe <b>", remotes: [{ type: "streamable-http", url: "https://mcp.stripe.com" }, { type: "sse", url: "https://mcp.stripe.com/sse" }] }),
+        registryItem("gone/x", { status: "deleted" }),
+        registryItem("untracked/x"),
+      ],
+      metadata: {},
+    };
+  };
+  const out = await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.equal(out.sync.updated, 2);
+  const stripe = d.raw.prepare("SELECT * FROM servers WHERE name = 'com.stripe/mcp'").get();
+  assert.equal(stripe.title, "Stripe <b>", "stored raw, escaped on render");
+  assert.equal(stripe.official, 1);
+  assert.equal(stripe.vendor_keys, ",stripe,");
+  assert.equal(stripe.meta_updated_at, iso(T0));
+  assert.equal(d.raw.prepare("SELECT removed_at FROM servers WHERE name = 'gone/x'").get().removed_at, iso(T0));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'untracked/x'").get().n, 0);
+  assert.deepEqual(remotesOf(d, "com.stripe/mcp").map((r) => [r.url, r.transport]), [["https://mcp.stripe.com", "streamable-http"], ["https://mcp.stripe.com/sse", "sse"]]);
+  assert.equal(queries[0].version, "latest");
+  assert.match(queries[0].updated_since, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'sync_updated_since'").get().value, "2026-12-12T00:00:00Z");
+});
+
+test("registry sync stops at 5 pages and resumes from the saved cursor", { skip }, async () => {
+  const d = db();
+  let n = 0;
+  const page = async (q) => {
+    n++;
+    return { servers: [], metadata: { nextCursor: `c${n}`, seenCursor: q.cursor } };
+  };
+  const first = await syncRegistry(d, T0, { fetchPage: page });
+  await d.batch(first.statements);
+  assert.equal(first.pages, 5);
+  assert.equal(first.done, false);
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'sync_cursor'").get().value, "c5");
+  const seen = [];
+  await syncRegistry(d, T0 + 24 * HOUR, { fetchPage: async (q) => (seen.push(q), { servers: [], metadata: {} }) });
+  assert.equal(seen[0].cursor, "c5");
+  assert.equal(seen[0].updated_since, "2026-12-10T00:00:00Z", "same window until the pages run out");
+});
+
+test("the real registry client is used by default and stays under 15 fetches", { skip }, async () => {
+  const d = db();
+  const calls = await withFetch(
+    () => new Response(JSON.stringify({ servers: [], metadata: { nextCursor: "more" } }), { status: 200, headers: { "content-type": "application/json" } }),
+    async () => {
+      const out = await syncRegistry(d, T0);
+      assert.equal(out.pages, 5);
+    },
+  );
+  assert.equal(calls.length, 5);
+  assert.ok(calls.every((c) => c.url.startsWith("https://registry.modelcontextprotocol.io/v0.1/servers?")));
+});
+
+test("a registry outage does not stop the rollup and prune", { skip }, async () => {
+  const d = db();
+  const out = await runDaily(d, { now: () => T0, fetchPage: async () => { throw new Error("registry 503"); } });
+  assert.match(out.syncError, /registry 503/);
+  assert.ok(out.statements >= 5);
+});
+
+// --- HTTP routes ----------------------------------------------------------------------
+
+const GOOD = "An official MCP server with a useful, long description for people.";
+
+function siteDb() {
+  const d = db();
+  addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Stripe", description: GOOD, official: 1, vendorKeys: ",stripe,", remotes: ["https://mcp.stripe.com"] });
+  addServer(d, { name: "com.stripe/agent", slug: "com-stripe--agent", title: "Stripe Agent", description: GOOD, official: 1, vendorKeys: ",stripe,", remotes: ["https://agent.stripe.com/mcp"] });
+  addServer(d, { name: "io.github.x/thin", slug: "io-github-x--thin", title: "Thin", description: "short", tier: 2, remotes: ["https://thin.example.com/mcp"] });
+  addServer(d, { name: "io.github.x/evil", slug: "io-github-x--evil", title: "<script>alert(1)</script>", description: `<img src=x onerror=alert(1)> ${GOOD}`, remotes: ["https://evil.example.com/mcp"] });
+  addServer(d, { name: "io.github.x/oo", slug: "io-github-x--oo", title: "Opted", description: GOOD, optedOut: 1, remotes: ["https://oo.example.com/mcp"] });
+  addServer(d, { name: "io.github.x/gone", slug: "io-github-x--gone", title: "Gone", removedAt: iso(T0), remotes: ["https://gone.example.com/mcp"] });
+  d.raw.prepare("INSERT INTO slug_aliases (old_slug, name) VALUES ('com-stripe--old', 'com.stripe/mcp')").run();
+  // Checked for 2 days, except the thin one; one check row per remote.
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_http_status = 401, last_checked_at = ?, first_checked_at = ?, last_state_change_at = ?, next_check_at = ?").run(iso(T0 - 5 * MIN), iso(T0 - 48 * HOUR), iso(T0 - 48 * HOUR), iso(T0 + 25 * MIN));
+  d.raw.prepare("UPDATE remotes SET first_checked_at = ? WHERE host = 'thin.example.com'").run(iso(T0 - HOUR));
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) SELECT id, ?, 'oauth', 401, 150, 1 FROM remotes").run(iso(T0 - 5 * MIN));
+  d.raw.prepare("INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited) VALUES (?, ?, 6, 6, 6, 0, 0)").run(iso(T0 - 5 * MIN), iso(T0 - 5 * MIN));
+  return d;
+}
+
+async function get(d, path, { method = "GET", cache = null, env } = {}) {
+  const res = await handleStatusRequest(new Request(`https://mcp.nodewright.com${path}`, { method }), env ?? { STATUS_DB: d }, null, { now: () => T0, cache });
+  const body = method === "HEAD" ? "" : await res.text();
+  return { res, body, status: res.status, type: res.headers.get("content-type") ?? "" };
+}
+
+test("GET /status renders the overview with counts, vendors and install box", { skip }, async () => {
+  const d = siteDb();
+  const { status: code, body, res, type } = await get(d, "/status");
+  assert.equal(code, 200);
+  assert.match(type, /text\/html/);
+  assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+  assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(body, /<title>Live MCP server status: 4 remote MCP servers/);
+  assert.match(body, /href="\/status\/vendor\/stripe"/);
+  assert.match(body, /Add to Cursor/);
+  assert.match(body, /content="index,follow"/);
+  assert.doesNotMatch(body, /<script>alert/);
+  assert.doesNotMatch(body, /Opted|Gone/, "opted-out and removed servers are not listed");
+});
+
+test("GET /status/<slug> renders an indexable server page with uptime", { skip }, async () => {
+  const { status: code, body } = await get(siteDb(), "/status/com-stripe--mcp");
+  assert.equal(code, 200);
+  assert.match(body, /<title>Stripe MCP server status: up \(sign-in required\) \| NodeWright<\/title>/);
+  assert.match(body, /content="index,follow"/);
+  assert.match(body, /100%/);
+  assert.match(body, /150 ms/);
+  assert.match(body, /More Stripe MCP servers/);
+  assert.match(body, /href="\/status\/com-stripe--agent"/);
+  assert.match(body, /Connect to Stripe/);
+});
+
+test("thin or new servers are noindex; hostile registry text is escaped end to end", { skip }, async () => {
+  const d = siteDb();
+  assert.match((await get(d, "/status/io-github-x--thin")).body, /content="noindex,follow"/);
+  const evil = await get(d, "/status/io-github-x--evil");
+  assert.equal(evil.status, 200);
+  assert.doesNotMatch(evil.body, /<script>alert/);
+  assert.doesNotMatch(evil.body, /<img src=x/);
+  assert.match(evil.body, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+
+test("opted-out, removed, unknown and renamed slugs", { skip }, async () => {
+  const d = siteDb();
+  const oo = await get(d, "/status/io-github-x--oo");
+  assert.equal(oo.status, 200);
+  assert.match(oo.body, /The owner asked us not to monitor this server/);
+  assert.match(oo.body, /noindex/);
+  assert.equal((await get(d, "/status/io-github-x--gone")).status, 410);
+  const missing = await get(d, "/status/nope--nope");
+  assert.equal(missing.status, 404);
+  assert.match(missing.body, /noindex/);
+  const alias = await get(d, "/status/com-stripe--old");
+  assert.equal(alias.status, 301);
+  assert.equal(alias.res.headers.get("location"), "https://mcp.nodewright.com/status/com-stripe--mcp");
+});
+
+test("non-canonical URLs 301 to lowercase without a trailing slash", { skip }, async () => {
+  const d = siteDb();
+  for (const [from, to] of [
+    ["/status/", "/status"],
+    ["/Status/Com-Stripe--MCP", "/status/com-stripe--mcp"],
+    ["/status/com-stripe--mcp/", "/status/com-stripe--mcp"],
+  ]) {
+    const { status: code, res } = await get(d, from);
+    assert.equal(code, 301, from);
+    assert.equal(res.headers.get("location"), `https://mcp.nodewright.com${to}`);
+  }
+});
+
+test("GET /status/vendor/<key> lists a vendor's servers; unknown vendors 404", { skip }, async () => {
+  const d = siteDb();
+  const v = await get(d, "/status/vendor/stripe");
+  assert.equal(v.status, 200);
+  assert.equal(v.res.headers.get("cache-control"), "public, max-age=600");
+  assert.match(v.body, /<title>Stripe MCP server status \| NodeWright<\/title>/);
+  assert.match(v.body, /com-stripe--mcp/);
+  assert.match(v.body, /com-stripe--agent/);
+  assert.doesNotMatch(v.body, /thin/);
+  assert.equal((await get(d, "/status/vendor/notavendor")).status, 404);
+  assert.equal((await get(d, "/status/vendor/github")).status, 200, "an allowlisted vendor with no servers");
+  assert.match((await get(d, "/status/vendor/github")).body, /noindex/);
+});
+
+test("GET /status/about works without D1 and is cached for a day", { skip }, async () => {
+  const { status: code, body, res } = await get(null, "/status/about", { env: {} });
+  assert.equal(code, 200);
+  assert.equal(res.headers.get("cache-control"), "public, max-age=86400");
+  assert.match(body, /NodeWright-MCP-Status\/1\.0/);
+  assert.match(body, /opt-out issue/);
+});
+
+test("JSON API: summary and per-server, with CORS and the untrusted notice", { skip }, async () => {
+  const d = siteDb();
+  const sum = await get(d, "/status/api/summary.json");
+  assert.equal(sum.status, 200);
+  assert.match(sum.type, /application\/json/);
+  assert.equal(sum.res.headers.get("access-control-allow-origin"), "*");
+  const data = JSON.parse(sum.body);
+  assert.match(data.notice, /UNTRUSTED THIRD-PARTY DATA/);
+  assert.equal(data.servers.length, 4);
+  assert.equal(data.counts.up, 4);
+  const one = JSON.parse((await get(d, "/status/api/com-stripe--mcp.json")).body);
+  assert.equal(one.name, "com.stripe/mcp");
+  assert.equal(one.state, "up");
+  assert.equal(one.remotes[0].uptime24h, 1);
+  assert.equal(one.remotes[0].p50LatencyMs24h, 150);
+  assert.equal((await get(d, "/status/api/nope.json")).status, 404);
+  assert.deepEqual(JSON.parse((await get(d, "/status/api/io-github-x--oo.json")).body).optedOut, true);
+  const pre = await get(d, "/status/api/summary.json", { method: "OPTIONS" });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.res.headers.get("access-control-allow-origin"), "*");
+});
+
+test("badge SVG per server", { skip }, async () => {
+  const d = siteDb();
+  const b = await get(d, "/status/badge/com-stripe--mcp.svg");
+  assert.equal(b.status, 200);
+  assert.match(b.type, /image\/svg\+xml/);
+  assert.match(b.body, />up</);
+  assert.equal((await get(d, "/status/badge/nope.svg")).status, 404);
+});
+
+test("sitemap index, sitemap-status (indexable only) and robots.txt", { skip }, async () => {
+  const d = siteDb();
+  const idx = await get(d, "/sitemap.xml");
+  assert.equal(idx.status, 200);
+  assert.match(idx.type, /application\/xml/);
+  assert.match(idx.body, /sitemap-status\.xml/);
+  const sm = await get(d, "/sitemap-status.xml");
+  assert.equal(sm.res.headers.get("cache-control"), "public, max-age=3600");
+  for (const yes of ["com-stripe--mcp", "com-stripe--agent", "io-github-x--evil", "vendor/stripe", "/status/about"]) assert.match(sm.body, new RegExp(yes));
+  for (const no of ["thin", "io-github-x--oo", "gone"]) assert.doesNotMatch(sm.body, new RegExp(no));
+  const robots = await get(d, "/robots.txt");
+  assert.match(robots.type, /text\/plain/);
+  assert.match(robots.body, /Disallow: \/status\/api\//);
+  assert.match(robots.body, /Sitemap: https:\/\/mcp\.nodewright\.com\/sitemap\.xml/);
+});
+
+test("methods: POST is 405, HEAD has no body", { skip }, async () => {
+  const d = siteDb();
+  const post = await get(d, "/status", { method: "POST" });
+  assert.equal(post.status, 405);
+  assert.equal(post.res.headers.get("allow"), "GET, HEAD");
+  const head = await handleStatusRequest(new Request("https://mcp.nodewright.com/status", { method: "HEAD" }), { STATUS_DB: d }, null, { now: () => T0, cache: null });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+});
+
+test("no D1 binding is a 503; a D1 error is a generic 500 with no details", { skip }, async () => {
+  assert.equal((await get(null, "/status", { env: {} })).status, 503);
+  const broken = { prepare() { throw new Error("SECRET internal detail"); } };
+  const errors = [];
+  const res = await handleStatusRequest(new Request("https://mcp.nodewright.com/status"), { STATUS_DB: broken }, null, { now: () => T0, cache: null, onError: (e) => errors.push(e) });
+  assert.equal(res.status, 500);
+  const body = await res.text();
+  assert.doesNotMatch(body, /SECRET/);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(errors.length, 1);
+});
+
+test("responses are cached by canonical URL, and query strings can't bust the cache", { skip }, async () => {
+  const d = siteDb();
+  const store = new Map();
+  const cache = {
+    async match(req) {
+      return store.get(req.url)?.clone();
+    },
+    async put(req, res) {
+      store.set(req.url, res);
+    },
+  };
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  const first = await handleStatusRequest(new Request("https://mcp.nodewright.com/status?x=1"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
+  await Promise.all(waits);
+  assert.equal(first.status, 200);
+  assert.deepEqual([...store.keys()], ["https://mcp.nodewright.com/status"]);
+  d.resetStats();
+  const second = await handleStatusRequest(new Request("https://mcp.nodewright.com/status?bust=2"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
+  assert.equal(second.status, 200);
+  assert.equal(d.stats.queries, 0, "served from cache without D1");
+  // 404s are not cached.
+  await handleStatusRequest(new Request("https://mcp.nodewright.com/status/nope"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
+  await Promise.all(waits);
+  assert.equal(store.has("https://mcp.nodewright.com/status/nope"), false);
+});
+
+test("an uncached server page reads few D1 rows", { skip }, async () => {
+  const d = siteDb();
+  d.resetStats();
+  await get(d, "/status/com-stripe--mcp");
+  assert.ok(d.stats.queries <= 7, `${d.stats.queries} queries`);
+});

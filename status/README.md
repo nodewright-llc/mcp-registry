@@ -1,0 +1,190 @@
+# Live MCP Server Status & Directory (status Worker)
+
+A second Cloudflare Worker, `nodewright-mcp-status`, that serves
+`https://mcp.nodewright.com/status*`, `/sitemap.xml`, `/sitemap-status.xml` and
+`/robots.txt`. It checks a curated set of remote MCP servers from the official
+MCP Registry every few minutes and publishes honest, crawlable status pages
+with one-click installs for `https://mcp.nodewright.com/mcp`.
+
+It is **separate from the `/mcp` Worker** (`remote/worker.mjs`, root
+`wrangler.toml`). That Worker and the npm package are unchanged. A bug or CPU
+spike here can't take `/mcp` down, and each Worker deploys and rolls back on
+its own. Design: the spec this implements (§ numbers below), plus
+[docs/status.md](../docs/status.md) for methodology.
+
+**Status: not deployed.** Everything below under "Deploy" is for Ryan to run
+after review. Nothing in this branch touches Cloudflare.
+
+## What's here
+
+| Path | What |
+| --- | --- |
+| `worker.mjs` | Worker entry: `fetch` (pages) and `scheduled` (crons) |
+| `src/cron.mjs` | Cron dispatch: `*/5 * * * *` probes, `17 3 * * *` daily job |
+| `src/scheduler.mjs` | Due query, ≤40 probes/run, ≤2 per host, opt-outs, circuit breaker, one batched D1 write |
+| `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
+| `src/daily.mjs` | Daily rollup (SQL window functions), pruning, indexable recompute, registry metadata sync |
+| `src/routes.mjs` | HTTP routes, canonical 301s, JSON API, sitemap, robots, badge, `caches.default` |
+| `src/pages.mjs`, `src/html.mjs` | Plain string templates; every value escaped; JSON-LD |
+| `src/install.mjs` | `installLinks(name, url)` for Cursor, VS Code, Claude Desktop (`mcp-remote`), Claude Code |
+| `src/db.mjs` | Read queries for pages, and the SEO `isIndexable` rule |
+| `migrations/0001_init.sql` | D1 schema: `servers`, `remotes`, `checks`, `daily`, `runs`, `optouts`, `meta`, `slug_aliases` |
+| `tracked.json` | The curated list of tracked servers (reviewed in PRs) |
+| `testing/fake-d1.mjs` | Test-only D1 look-alike over `node:sqlite` |
+| `../scripts/seed-tracked.mjs` | Builds `tracked.json` from the registry (read-only) and `seed.sql` from it |
+
+Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
+`lib/core.mjs` (official-vendor allowlist, registry client, 500-char cap).
+
+## Routes
+
+| URL | Content | Cache |
+| --- | --- | --- |
+| `/status` | Overview: counts, needs-attention, official vendors, recently changed | 300 s |
+| `/status/<slug>` | One server: state, per-remote uptime 24 h / 7 d, p50, auth, registry data, install + connect | 300 s |
+| `/status/vendor/<key>` | One allowlisted vendor's servers | 600 s |
+| `/status/about` | Methodology, User-Agent, opt-out | 1 day |
+| `/status/api/summary.json`, `/status/api/<slug>.json` | JSON, CORS `*`, untrusted-data notice | 300 s |
+| `/status/badge/<slug>.svg` | Status badge | 300 s |
+| `/sitemap.xml` → `/sitemap-status.xml` | Indexable pages only, `lastmod` = last meaningful change | 1 h |
+| `/robots.txt` | Allows `/status`, disallows `/status/api/` and `/mcp`, crawl-delay for non-Google bots | 1 day |
+
+Slug: `io.github.owner/repo` → `io-github-owner--repo` (collisions get `-2`).
+Uppercase or trailing-slash URLs 301 to the canonical form. Old slugs in
+`slug_aliases` 301 to the new one.
+
+## Free-plan budget (checked against Cloudflare docs, 2026-12-12)
+
+| Limit (Workers Free) | Value | This Worker |
+| --- | --- | --- |
+| External subrequests / invocation | 50 | ≤ 40 probes per `*/5` run (canaries included); ≤ 5 registry pages (≤ 15 fetches with retries) per daily run |
+| D1 queries / invocation | 50 | Probe run: 2 selects + 1 batch of 3 statements. Writes use `json_each(?)`, one bound parameter each |
+| D1 bound parameters / query | 100 | Max 9 in practice |
+| D1 rows written / day | 100,000 | ≈ 2 per check + 1 per run: ≤ 288 × 40 × 2 + 288 ≈ 23,300 |
+| D1 rows read / day | 5,000,000 | Pages cached 300 s; overview reads ≤ ~1,000 rows uncached |
+| CPU / invocation | 10 ms | No HTML in cron; probe bodies never read; rollups in SQL |
+| Cron Triggers / account | 5 | Uses 2 |
+| Requests / day (account-wide) | 100,000 | Shared with `/mcp`. Cron = 289/day. Set a usage alert (below) |
+
+At launch, `tracked.json` has the 59 Tier 1 servers (69 remotes) whose namespace
+exactly matches the official-vendor allowlist. That's well under the ~11,500
+probes/day the `*/5` cron can do. Tier 2 can grow to ~500 remotes total.
+
+## Test locally (no Cloudflare account needed)
+
+From the repo root:
+
+```sh
+npm test                                   # whole suite, incl. test/status-*.test.mjs
+node --test test/status-*.test.mjs         # status Worker tests only
+```
+
+The D1-backed tests need Node 22.13+ (`node:sqlite`); on older Node they are
+skipped and the pure-logic tests still run.
+
+Optional, a local Worker with a local D1 (Miniflare, nothing remote). From `status/`:
+
+```sh
+node ../scripts/seed-tracked.mjs sql                                   # writes status/seed.sql
+npx wrangler d1 migrations apply nodewright-mcp-status --local
+npx wrangler d1 execute nodewright-mcp-status --local --file=seed.sql
+npx wrangler dev --test-scheduled
+# another terminal:
+curl "http://localhost:8787/__scheduled?cron=*/5+*+*+*+*"              # one probe run (real probes!)
+curl "http://localhost:8787/__scheduled?cron=17+3+*+*+*"               # the daily job
+open http://localhost:8787/status
+```
+
+`/__scheduled` sends real `initialize` probes to the tracked servers, exactly as
+production would. Run it a few times only.
+
+## Updating the tracked list
+
+```sh
+node scripts/seed-tracked.mjs crawl --tier1-only     # official namespaces only (~65 registry requests)
+node scripts/seed-tracked.mjs crawl --max-pages 20   # also Tier 2 candidates (more requests)
+# review status/tracked.json by hand: remove placeholders, demote or promote tiers ("tier": 1|2|3)
+node scripts/seed-tracked.mjs sql                    # writes status/seed.sql (git-ignored)
+```
+
+Then apply `seed.sql` (locally or remotely, see below). Re-applying is safe:
+metadata and tier are updated, slugs and check history are kept. The daily
+cron also refreshes metadata of tracked servers from the registry
+(`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
+servers. It never adds new servers by itself.
+
+## Deploy (Ryan, after review)
+
+Run these from the `status/` folder. They touch your Cloudflare account.
+
+1. **Log in** (if needed): `npx wrangler login`
+2. **Create the D1 database** (free tier):
+   ```sh
+   npx wrangler d1 create nodewright-mcp-status
+   ```
+   Copy the printed `database_id` into `status/wrangler.toml`, replacing
+   `00000000-0000-0000-0000-000000000000`.
+3. **Apply the schema**:
+   ```sh
+   npx wrangler d1 migrations apply nodewright-mcp-status --remote
+   ```
+4. **Load the tracked servers**:
+   ```sh
+   node ../scripts/seed-tracked.mjs sql
+   npx wrangler d1 execute nodewright-mcp-status --remote --file=seed.sql
+   npx wrangler d1 execute nodewright-mcp-status --remote --command "SELECT COUNT(*) FROM servers; SELECT COUNT(*) FROM remotes;"
+   ```
+5. **(Optional) Canaries**: put up to 3 known-good public MCP URLs in
+   `STATUS_CANARY_URLS` in `wrangler.toml` (comma-separated). Leave it empty
+   to rely on the 30% breaker only.
+6. **Deploy** (creates the Worker, its two crons, and its routes):
+   ```sh
+   npx wrangler deploy
+   ```
+   The routes are `mcp.nodewright.com/status*`, `/sitemap.xml`,
+   `/sitemap-status.xml` and `/robots.txt` in zone `nodewright.com`. Cloudflare
+   gives Worker routes precedence over a Custom Domain on the same hostname, so
+   these paths go to this Worker while `/mcp` (and everything else) keeps going
+   to `nodewright-mcp-registry`. If the zone name differs, edit `zone_name`.
+7. **Verify**:
+   ```sh
+   curl -sI https://mcp.nodewright.com/status/about     # 200, from the status Worker
+   curl -s https://mcp.nodewright.com/robots.txt
+   curl -s -X POST https://mcp.nodewright.com/mcp -H 'content-type: application/json' \
+     -H 'accept: application/json, text/event-stream' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -c 200   # /mcp unchanged
+   npx wrangler tail nodewright-mcp-status               # watch a cron run (every 5 min)
+   ```
+   `/status` shows "Unknown" until the first runs finish; with 69 remotes,
+   all are checked within ~15 minutes.
+8. **Usage alert** (free): in the Cloudflare dashboard, set a notification for
+   Workers usage at about 60% of the daily request limit, because the status
+   pages and `/mcp` share the 100,000 requests/day.
+9. **Search Console**: after 1-2 weeks of history (pages only become
+   indexable after 24 h, and uptime % gets meaningful after ~7 days), submit
+   `https://mcp.nodewright.com/sitemap.xml` in Google Search Console and Bing
+   Webmaster Tools.
+10. **robots.txt**: if the zone uses Cloudflare's managed robots.txt (content
+    signals), check that `https://mcp.nodewright.com/robots.txt` still shows
+    that block after deploy.
+
+### Opt-outs
+
+When someone opens a `status-optout` issue (template in
+`.github/ISSUE_TEMPLATE/`), within 48 hours:
+
+```sh
+npx wrangler d1 execute nodewright-mcp-status --remote --command \
+  "INSERT INTO optouts (host, added_at, note) VALUES ('mcp.example.com', datetime('now'), 'issue #123')"
+```
+
+The host and all its subdomains are never probed again, and their pages say
+the owner asked us not to monitor them (noindex). To opt out one server instead
+of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
+
+### Roll back
+
+`npx wrangler rollback` (from `status/`) returns to the previous version. To
+take the status pages down completely, `npx wrangler delete` (from `status/`)
+removes this Worker, its routes and crons; `/mcp` is unaffected. The D1
+database stays until `npx wrangler d1 delete nodewright-mcp-status`.

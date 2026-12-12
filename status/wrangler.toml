@@ -1,0 +1,50 @@
+# Cloudflare Workers config for the Live MCP Server Status & Directory
+# (status/README.md). A separate Worker from the /mcp endpoint, whose
+# wrangler.toml at the repo root stays unchanged. Free plan only: D1 (free
+# tier), Cron Triggers (2 of the 5 free), optional Analytics Engine. No KV,
+# R2 or Durable Objects. Run every wrangler command from this status/ folder.
+# Do not deploy until reviewed; see status/README.md for the exact steps.
+name = "nodewright-mcp-status"
+main = "worker.mjs"
+compatibility_date = "2025-12-01"
+# lib/core.mjs imports Buffer from node:buffer.
+compatibility_flags = ["nodejs_compat"]
+# Serve only on the custom-domain routes below, not on workers.dev.
+workers_dev = false
+
+# Next to the MCP Worker on the same hostname. Only these paths go to this
+# Worker; /mcp and everything else keep going to nodewright-mcp-registry.
+routes = [
+  { pattern = "mcp.nodewright.com/status*", zone_name = "nodewright.com" },
+  { pattern = "mcp.nodewright.com/sitemap.xml", zone_name = "nodewright.com" },
+  { pattern = "mcp.nodewright.com/sitemap-status.xml", zone_name = "nodewright.com" },
+  { pattern = "mcp.nodewright.com/robots.txt", zone_name = "nodewright.com" },
+]
+
+[observability]
+enabled = true
+
+[triggers]
+# */5: probe due remotes (<= 40 fetches per run). 17 3: daily rollup, prune,
+# indexable recompute, registry metadata sync (<= 15 registry fetches).
+crons = ["*/5 * * * *", "17 3 * * *"]
+
+[[d1_databases]]
+binding = "STATUS_DB"
+database_name = "nodewright-mcp-status"
+# Placeholder. `npx wrangler d1 create nodewright-mcp-status` prints the real
+# id; paste it here before applying migrations remotely or deploying.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Optional, free: one aggregate data point per cron run (probed, ok, failed,
+# rate-limited, wall ms). No URLs, IPs or headers. Remove to turn it off.
+[[analytics_engine_datasets]]
+binding = "STATUS_METRICS"
+dataset = "mcp_status_runs"
+
+[vars]
+# Up to 3 known-good public MCP URLs (comma-separated) probed each run as a
+# canary for our own network. Empty = no canary; the 30% breaker still works.
+# Pick URLs that reliably answer (e.g. a large vendor's OAuth-gated /mcp).
+STATUS_CANARY_URLS = ""
