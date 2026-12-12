@@ -243,8 +243,32 @@ async function handlePost(request, deadlineMs, options) {
   const coreOptions = {};
   if (options.registryCache) coreOptions.cache = options.registryCache;
   if (options.resultCache) coreOptions.resultCache = options.resultCache;
+  if (typeof options.resolveHost === "function") coreOptions.resolveHost = options.resolveHost;
+  // At most one analytics event per tools/call. The event is built from the
+  // tool name, its arguments, the result and the timing only, never from the
+  // Request (remote/analytics.mjs).
+  const analytics = msg.method === "tools/call" ? options.analytics : null;
+  let recorded = false;
+  const record = (info) => {
+    if (recorded || !analytics || typeof analytics.record !== "function") return;
+    recorded = true;
+    try {
+      analytics.record(info);
+    } catch {
+      // Analytics can never change the answer.
+    }
+  };
+  if (analytics) coreOptions.onToolResult = record;
+  const started = Date.now();
   const response = await withDeadline((signal) => handleRequest(msg, { signal, ...coreOptions }), deadlineMs);
   if (response === null) {
+    record({
+      tool: msg.params?.name,
+      args: msg.params?.arguments,
+      payload: null,
+      status: "deadline",
+      latencyMs: Date.now() - started,
+    });
     // Only a timeout gets here: every request with an id gets an answer from the core.
     return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms.`));
   }
@@ -285,7 +309,11 @@ function infoResponse(request) {
 // createRegistryCache().forRequest()) caches registry responses for tools/call,
 // and options.resultCache (createSearchResultCache().forRequest()) caches
 // finished search_servers results. remote/worker.mjs passes all three; without
-// them nothing is limited or cached.
+// them nothing is limited or cached. options.analytics ({ record(info) }, from
+// remote/analytics.mjs createAnalytics) gets one event per tools/call; only the
+// Worker passes it, and only when its MCP_ANALYTICS binding exists.
+// options.resolveHost(hostname) lets check_server_health refuse hostnames that
+// resolve to private addresses (remote/node.mjs passes one).
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
   try {

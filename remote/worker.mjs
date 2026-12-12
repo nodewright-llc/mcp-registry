@@ -8,9 +8,16 @@
 // - 5-minute caches (remote/registry-cache.mjs) of registry GET responses and
 //   of finished search_servers results: in memory per isolate, plus
 //   caches.default once on a custom domain.
+//
+// Optional, also free: env.MCP_ANALYTICS (Workers Analytics Engine dataset).
+// When bound, each tools/call writes one aggregate data point (tool, normalized
+// query, result count, latency, status class; no IP, headers, tokens or
+// session ids). See remote/analytics.mjs and docs/analytics.md. Without the
+// binding nothing is recorded.
 
 import pkg from "../package.json";
 import { setPackageVersion } from "../lib/core.mjs";
+import { createAnalytics } from "./analytics.mjs";
 import { handleMcpHttp } from "./http.mjs";
 import { createRegistryCache, createSearchResultCache } from "./registry-cache.mjs";
 
@@ -37,6 +44,7 @@ export default {
         : undefined,
       registryCache: registryCache.forRequest(waitUntil),
       resultCache: resultCache.forRequest(waitUntil),
+      analytics: createAnalytics(env?.MCP_ANALYTICS, { waitUntil, version: pkg.version, onError: logError }),
     });
   },
 };
