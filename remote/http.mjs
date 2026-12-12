@@ -19,8 +19,15 @@ import {
   handleRequest,
   rpcError,
 } from "../lib/core.mjs";
+import { installLinks, landingHtml } from "./landing.mjs";
 
 const MCP_PATH = "/mcp";
+const HEALTH_PATH = "/health";
+// GET / and GET /health are static: no registry fetch, no tool call. A short
+// public max-age lets browsers and any cache in front reuse them. (On Workers
+// each request that reaches the Worker still counts as one invocation.)
+const INFO_CACHE_CONTROL = "public, max-age=300";
+const HEALTH_CACHE_CONTROL = "public, max-age=60";
 const MAX_REQUEST_BODY_BYTES = 65_536;
 // The whole request, including every registry fetch a search makes. Registry
 // fetches have their own 20s timeout and retries; this bounds the total so a
@@ -287,16 +294,58 @@ async function handlePost(request, deadlineMs, options) {
   return jsonResponse(200, response, headers);
 }
 
-function infoResponse(request) {
+// Browsers (Accept prefers text/html) get a small HTML page with install
+// buttons; everything else gets JSON, as before, now with the same links in
+// `install`.
+function wantsHtml(request) {
+  const types = acceptedTypes(request);
+  return types.has("text/html") && !types.has("application/json");
+}
+
+function infoResponse(request, method) {
   const url = new URL(request.url);
-  return jsonResponse(200, {
-    name: "mcp-registry",
-    version: getPackageVersion(),
-    description: "Read-only MCP server for the official MCP Registry. Connect an MCP client to the endpoint below.",
-    endpoint: `${url.origin}${MCP_PATH}`,
-    transport: "streamable-http",
-    protocolVersion: PROTOCOL_VERSION,
-    source: "https://github.com/nodewright-llc/mcp-registry",
+  const endpoint = `${url.origin}${MCP_PATH}`;
+  const vary = { Vary: "Accept", "Cache-Control": INFO_CACHE_CONTROL };
+  if (wantsHtml(request)) {
+    const html = landingHtml({ endpoint, version: getPackageVersion() });
+    return new Response(method === "HEAD" ? null : html, {
+      status: 200,
+      headers: withCors({ "Content-Type": "text/html; charset=utf-8", ...vary }),
+    });
+  }
+  const links = installLinks(endpoint);
+  return jsonResponse(
+    200,
+    {
+      name: "mcp-registry",
+      version: getPackageVersion(),
+      description: "Read-only MCP server for the official MCP Registry. Connect an MCP client to the endpoint below.",
+      endpoint,
+      transport: "streamable-http",
+      protocolVersion: PROTOCOL_VERSION,
+      source: "https://github.com/nodewright-llc/mcp-registry",
+      install: {
+        cursor: links.cursor,
+        cursorWeb: links.cursorWeb,
+        vscode: links.vscode,
+        vscodeWeb: links.vscodeWeb,
+        claudeCode: links.claudeCode,
+        claudeDesktop: links.claudeDesktop,
+        stdioBridge: links.mcpRemote,
+      },
+    },
+    vary,
+  );
+}
+
+// Liveness for uptime checks and directory probes: static JSON, no registry
+// fetch and no tool call, so a probe costs one cheap invocation. It says the
+// Worker is serving, not that the upstream registry is up.
+function healthResponse(method) {
+  const body = JSON.stringify({ status: "ok", name: "mcp-registry", version: getPackageVersion() });
+  return new Response(method === "HEAD" ? null : body, {
+    status: 200,
+    headers: withCors({ "Content-Type": "application/json", "Cache-Control": HEALTH_CACHE_CONTROL }),
   });
 }
 
@@ -327,7 +376,11 @@ async function handleMcpHttp(request, options = {}) {
     if (limited) return limited;
 
     if (path === "/") {
-      if (method === "GET" || method === "HEAD") return infoResponse(request);
+      if (method === "GET" || method === "HEAD") return infoResponse(request, method);
+      return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });
+    }
+    if (path === HEALTH_PATH) {
+      if (method === "GET" || method === "HEAD") return healthResponse(method);
       return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });
     }
     if (path !== MCP_PATH) return errorResponse(404, -32600, `Not found. The MCP endpoint is ${MCP_PATH}.`);
@@ -350,6 +403,7 @@ async function handleMcpHttp(request, options = {}) {
 
 export {
   DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS,
+  HEALTH_PATH,
   MAX_REQUEST_BODY_BYTES,
   MCP_PATH,
   REQUEST_DEADLINE_MS,
