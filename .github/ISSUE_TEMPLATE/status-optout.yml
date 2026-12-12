@@ -1,0 +1,26 @@
+name: Stop status checks for my MCP server
+description: Ask NodeWright's MCP status checker (mcp.nodewright.com/status) to stop probing a host you operate.
+title: "Status opt-out: "
+labels: ["status-optout"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We check only the public `remotes[]` URLs listed in the official MCP Registry, with one unauthenticated MCP `initialize` request per check and the User-Agent `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`. We honor opt-outs within 48 hours: all checks to the host and its subdomains stop, and the status page says the owner asked us not to monitor it. Please don't post secrets here; this issue is public.
+  - type: input
+    id: host
+    attributes:
+      label: Host to stop checking
+      description: The hostname only, for example mcp.example.com. Subdomains are included.
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Registry server name (optional)
+      description: For example com.example/mcp.
+  - type: textarea
+    id: proof
+    attributes:
+      label: How you're connected to this host (optional)
+      description: For example, the registry namespace you publish under, or a link from your site.

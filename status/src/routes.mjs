@@ -1,0 +1,319 @@
+// HTTP routes of the status Worker (served on mcp.nodewright.com/status*,
+// /sitemap*.xml and /robots.txt). GET and HEAD only (plus OPTIONS for the JSON
+// API). Lowercase, no-trailing-slash URLs are canonical; anything else 301s.
+// Rendered responses are cached in caches.default (when available) keyed by
+// the canonical URL without the query string, so query strings can't bust it.
+
+import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
+import { CACHE_TTL, MAX_INDEXABLE, ORIGIN, TIER_LABEL } from "./config.mjs";
+import {
+  getDaily,
+  getLastRun,
+  getOptouts,
+  getRelated,
+  getRemoteStats,
+  getRemotes,
+  getServerBySlug,
+  groupServers,
+  isIndexable,
+  listTracked,
+} from "./db.mjs";
+import { esc } from "./html.mjs";
+import { displayName, renderAbout, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { isOptedOut } from "./scheduler.mjs";
+import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
+import { isValidSlug } from "./slug.mjs";
+
+const SECURITY_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+};
+
+function respond(body, { status = 200, type = "text/html; charset=utf-8", maxAge = 0, cors = false, extra = {} } = {}) {
+  const headers = new Headers({ "content-type": type, ...SECURITY_HEADERS, ...extra });
+  headers.set("cache-control", maxAge > 0 ? `public, max-age=${maxAge}` : "no-store");
+  if (cors) {
+    headers.set("access-control-allow-origin", "*");
+    headers.set("access-control-allow-methods", "GET, HEAD, OPTIONS");
+  }
+  return new Response(body, { status, headers });
+}
+
+const html = (body, maxAge, extra = {}) => respond(body, { maxAge, extra });
+const json = (data, { status = 200, maxAge = CACHE_TTL.api } = {}) =>
+  respond(JSON.stringify(data, null, 2), { status, type: "application/json; charset=utf-8", maxAge, cors: true });
+
+function redirect(path, status = 301) {
+  return new Response(null, { status, headers: { location: `${ORIGIN}${path}`, "cache-control": "public, max-age=86400" } });
+}
+
+// Loads every tracked server with display state. One D1 query plus optouts.
+async function loadServers(db, nowMs) {
+  const [rows, optouts] = await Promise.all([listTracked(db), getOptouts(db)]);
+  return groupServers(rows).map((s) => decorate(s, nowMs, optouts));
+}
+
+function decorate(server, nowMs, optouts) {
+  const remotes = server.remotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
+  const hostOptedOut = remotes.length > 0 && remotes.every((r) => isOptedOut(r.host, optouts));
+  const state = serverState(remotes.map((r) => r.effective));
+  const changes = remotes.map((r) => r.last_state_change_at).filter(Boolean).sort();
+  const checked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort();
+  return {
+    ...server,
+    remotes,
+    opted_out: server.opted_out || hostOptedOut ? 1 : 0,
+    state,
+    authHint: remotes.find((r) => r.effective === "up")?.last_auth_hint ?? null,
+    lastChange: changes.pop() ?? null,
+    lastChecked: checked.pop() ?? null,
+    indexable: isIndexable(server, remotes, nowMs, { hostOptedOut }),
+  };
+}
+
+// --- robots / sitemap ------------------------------------------------------------
+
+export function robotsTxt() {
+  const rules = ["Allow: /status", "Disallow: /status/api/", "Disallow: /mcp"].join("\n");
+  return `# NodeWright MCP status. If Cloudflare's managed robots.txt (content signals)
+# is enabled on the zone, Cloudflare adds its block to this file.
+User-agent: Googlebot
+${rules}
+
+User-agent: *
+Crawl-delay: 10
+${rules}
+
+Sitemap: ${ORIGIN}/sitemap.xml
+`;
+}
+
+export function sitemapIndex(nowIso) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<sitemap><loc>${ORIGIN}/sitemap-status.xml</loc><lastmod>${esc(nowIso.slice(0, 10))}</lastmod></sitemap>
+</sitemapindex>
+`;
+}
+
+// Only indexable server pages, with lastmod = last meaningful change (a state
+// change or a metadata update), never the last check.
+export function sitemapStatus(servers) {
+  const urls = [
+    { loc: `${ORIGIN}/status`, lastmod: null },
+    { loc: `${ORIGIN}/status/about`, lastmod: null },
+  ];
+  const vendorKeys = new Set();
+  for (const s of servers.filter((x) => x.indexable && !x.opted_out).slice(0, MAX_INDEXABLE)) {
+    const lastmod = [s.lastChange, s.meta_updated_at, s.registry_updated_at].filter(Boolean).sort().pop() ?? null;
+    urls.push({ loc: `${ORIGIN}/status/${s.slug}`, lastmod });
+    for (const k of String(s.vendor_keys || "").split(",").filter(Boolean)) vendorKeys.add(k);
+  }
+  for (const k of [...vendorKeys].sort()) urls.push({ loc: `${ORIGIN}/status/vendor/${k}`, lastmod: null });
+  const body = urls
+    .map((u) => `<url><loc>${esc(u.loc)}</loc>${u.lastmod ? `<lastmod>${esc(String(u.lastmod).slice(0, 10))}</lastmod>` : ""}</url>`)
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${body}
+</urlset>
+`;
+}
+
+// --- badge -----------------------------------------------------------------------
+
+const BADGE_COLOR = { up: "#2e9b4f", degraded: "#d9a400", down: "#c83737", unknown: "#888", blocked: "#888" };
+
+export function badgeSvg(state) {
+  const label = (STATE_LABEL[state] ?? "Unknown").toLowerCase();
+  const left = "MCP status";
+  const lw = 74;
+  const rw = 8 + label.length * 7;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${lw + rw}" height="20" role="img" aria-label="${esc(left)}: ${esc(label)}"><title>${esc(left)}: ${esc(label)}</title><rect width="${lw}" height="20" fill="#555"/><rect x="${lw}" width="${rw}" height="20" fill="${BADGE_COLOR[state] ?? "#888"}"/><g fill="#fff" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11"><text x="6" y="14">${esc(left)}</text><text x="${lw + 4}" y="14">${esc(label)}</text></g></svg>`;
+}
+
+// --- JSON ------------------------------------------------------------------------
+
+function publicRemote(r, stats) {
+  const s = stats?.get(r.id);
+  return {
+    url: r.url,
+    transport: r.transport,
+    state: r.effective,
+    authHint: r.last_auth_hint ?? null,
+    httpStatus: r.last_http_status ?? null,
+    latencyMs: r.last_latency_ms ?? null,
+    lastCheckedAt: r.last_checked_at ?? null,
+    lastStateChangeAt: r.last_state_change_at ?? null,
+    ...(s ? { uptime24h: s.checks24 ? s.ok24 / s.checks24 : null, uptime7d: s.checks7 ? s.ok7 / s.checks7 : null, p50LatencyMs24h: s.p50 } : {}),
+  };
+}
+
+// --- server page data ------------------------------------------------------------
+
+async function loadServerPage(db, slug, nowMs) {
+  const { server, redirectTo } = await getServerBySlug(db, slug);
+  if (!server) return { redirectTo };
+  if (server.removed_at) return { removed: true };
+  const [remoteRows, optouts] = await Promise.all([getRemotes(db, server.name), getOptouts(db)]);
+  const d = decorate({ ...server, remotes: remoteRows }, nowMs, optouts);
+  // decorate() keeps the full remote rows (consecutive_failures etc.).
+  const ids = d.remotes.map((r) => r.id);
+  const [stats, daily, related] = await Promise.all([
+    getRemoteStats(db, ids, nowMs),
+    getDaily(db, ids, nowMs),
+    getRelated(db, server.vendor_keys, server.name),
+  ]);
+  return { server: d, stats, daily, related };
+}
+
+// --- router ------------------------------------------------------------------------
+
+export async function route(request, env, { now = () => Date.now() } = {}) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+  const isApi = path.startsWith("/status/api/");
+
+  if (method === "OPTIONS" && isApi) return respond(null, { status: 204, cors: true, maxAge: 86400 });
+  if (method !== "GET" && method !== "HEAD") {
+    return respond("Method not allowed", { status: 405, type: "text/plain; charset=utf-8", extra: { allow: "GET, HEAD" } });
+  }
+
+  // Canonical form: lowercase, no trailing slash.
+  let canonical = path.toLowerCase();
+  if (canonical.length > 1 && canonical.endsWith("/")) canonical = canonical.replace(/\/+$/, "");
+  if (canonical !== path) return redirect(canonical || "/status");
+
+  if (path === "/robots.txt") return respond(robotsTxt(), { type: "text/plain; charset=utf-8", maxAge: CACHE_TTL.robots });
+  if (path === "/status/about") return html(renderAbout().html, CACHE_TTL.about);
+
+  const db = env?.STATUS_DB;
+  if (!db) return respond(renderError(), { status: 503, extra: { "retry-after": "300" } });
+  const nowMs = now();
+
+  if (path === "/sitemap.xml") {
+    return respond(sitemapIndex(new Date(nowMs).toISOString()), { type: "application/xml; charset=utf-8", maxAge: CACHE_TTL.sitemap });
+  }
+  if (path === "/sitemap-status.xml") {
+    const servers = await loadServers(db, nowMs);
+    return respond(sitemapStatus(servers), { type: "application/xml; charset=utf-8", maxAge: CACHE_TTL.sitemap });
+  }
+  if (path === "/status") {
+    const [servers, lastRun] = await Promise.all([loadServers(db, nowMs), getLastRun(db)]);
+    return html(renderOverview({ servers, nowMs, lastRun }).html, CACHE_TTL.page);
+  }
+  if (path === "/status/api/summary.json") {
+    const [servers, lastRun] = await Promise.all([loadServers(db, nowMs), getLastRun(db)]);
+    const visible = servers.filter((s) => !s.opted_out);
+    const counts = {};
+    for (const s of visible) counts[s.state] = (counts[s.state] ?? 0) + 1;
+    return json({
+      notice: UNTRUSTED_THIRD_PARTY_LABEL,
+      generatedAt: new Date(nowMs).toISOString(),
+      lastRunAt: lastRun?.finished_at ?? null,
+      counts,
+      servers: visible.map((s) => ({
+        slug: s.slug,
+        name: s.name,
+        title: s.title ?? null,
+        official: !!s.official,
+        state: s.state,
+        lastCheckedAt: s.lastChecked,
+        lastStateChangeAt: s.lastChange,
+        url: `${ORIGIN}/status/${s.slug}`,
+      })),
+    });
+  }
+  let m = /^\/status\/api\/([a-z0-9-]+)\.json$/.exec(path);
+  if (m) {
+    if (!isValidSlug(m[1])) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
+    const data = await loadServerPage(db, m[1], nowMs);
+    if (data.redirectTo) return redirect(`/status/api/${data.redirectTo}.json`);
+    if (!data.server) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
+    const s = data.server;
+    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked us not to monitor this server." });
+    return json({
+      notice: UNTRUSTED_THIRD_PARTY_LABEL,
+      name: s.name,
+      slug: s.slug,
+      title: s.title ?? null,
+      description: s.description ?? null,
+      publisher: s.publisher ?? null,
+      official: !!s.official,
+      version: s.version ?? null,
+      repositoryUrl: s.repository_url ?? null,
+      checkInterval: TIER_LABEL[s.tier] ?? TIER_LABEL[3],
+      state: s.state,
+      remotes: s.remotes.map((r) => publicRemote(r, data.stats)),
+      url: `${ORIGIN}/status/${s.slug}`,
+    });
+  }
+  m = /^\/status\/badge\/([a-z0-9-]+)\.svg$/.exec(path);
+  if (m) {
+    const data = isValidSlug(m[1]) ? await loadServerPage(db, m[1], nowMs) : {};
+    if (data.redirectTo) return redirect(`/status/badge/${data.redirectTo}.svg`);
+    const state = data.server && !data.server.opted_out ? data.server.state : "unknown";
+    return respond(badgeSvg(state), { type: "image/svg+xml; charset=utf-8", maxAge: CACHE_TTL.page, status: data.server ? 200 : 404 });
+  }
+  m = /^\/status\/vendor\/([a-z0-9]+)$/.exec(path);
+  if (m) {
+    if (!OFFICIAL_NAMESPACES.has(m[1])) return respond(renderNotFound(), { status: 404, maxAge: 60 });
+    const key = m[1];
+    const servers = (await loadServers(db, nowMs)).filter((s) => String(s.vendor_keys || "").includes(`,${key},`));
+    return html(renderVendorPage({ key, servers, nowMs }).html, CACHE_TTL.vendor);
+  }
+  m = /^\/status\/([a-z0-9-]+)$/.exec(path);
+  if (m && isValidSlug(m[1])) {
+    const data = await loadServerPage(db, m[1], nowMs);
+    if (data.redirectTo) return redirect(`/status/${data.redirectTo}`);
+    if (data.removed) return respond(renderNotFound(), { status: 410, maxAge: CACHE_TTL.page });
+    if (!data.server) return respond(renderNotFound(), { status: 404, maxAge: 60 });
+    const s = data.server;
+    const { html: page } = renderServerPage({
+      server: s,
+      remotes: s.remotes,
+      stats: data.stats,
+      daily: data.daily,
+      related: data.related,
+      state: s.state,
+      indexable: s.indexable,
+      hostOptedOut: !!s.opted_out,
+      nowMs,
+    });
+    return html(page, CACHE_TTL.page);
+  }
+  return respond(renderNotFound(), { status: 404, maxAge: 60 });
+}
+
+// Wraps route() with caches.default and HEAD handling. Errors never leak.
+export async function handleStatusRequest(request, env, ctx, options = {}) {
+  const cache = options.cache !== undefined ? options.cache : globalThis.caches?.default;
+  const method = request.method.toUpperCase();
+  const url = new URL(request.url);
+  const cacheKey = `${ORIGIN}${url.pathname}`;
+  const cacheable = cache && (method === "GET" || method === "HEAD");
+  try {
+    if (cacheable) {
+      const hit = await cache.match(new Request(cacheKey));
+      if (hit) return method === "HEAD" ? new Response(null, hit) : hit;
+    }
+    const response = await route(request, env, options);
+    // 404s (for example unknown /status/<slug> pages) are cached too, for their
+    // short max-age, so repeated hits on a missing slug don't each read D1.
+    if (cacheable && (response.status === 200 || response.status === 404) && /public/.test(response.headers.get("cache-control") ?? "")) {
+      const put = cache.put(new Request(cacheKey), response.clone());
+      if (ctx?.waitUntil) ctx.waitUntil(put.catch(() => {}));
+      else await put.catch(() => {});
+    }
+    return method === "HEAD" ? new Response(null, response) : response;
+  } catch (err) {
+    options.onError?.(err);
+    return respond(method === "HEAD" ? null : renderError(), { status: 500 });
+  }
+}
+
+export { displayName };

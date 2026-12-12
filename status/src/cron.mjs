@@ -1,0 +1,49 @@
+// Cron dispatch for the status Worker, separate from worker.mjs so tests can
+// import it (worker.mjs imports package.json, which only wrangler bundles).
+
+import { runDaily } from "./daily.mjs";
+import { parseCanaries, runProbeCycle } from "./scheduler.mjs";
+
+export const DAILY_CRON = "17 3 * * *";
+
+export function logError(err) {
+  console.error("mcp-status: error:", err instanceof Error ? err.stack || err.message : String(err));
+}
+
+function recordRun(env, kind, summary, wallMs) {
+  try {
+    env?.STATUS_METRICS?.writeDataPoint({
+      blobs: [kind, summary?.breaker?.tripped ? "breaker" : "ok"],
+      doubles: [summary?.probed ?? 0, summary?.ok ?? 0, summary?.failed ?? 0, summary?.rateLimited ?? 0, wallMs],
+      indexes: [kind],
+    });
+  } catch {
+    // Metrics are best effort.
+  }
+}
+
+export async function scheduled(event, env, options = {}) {
+  const db = env?.STATUS_DB;
+  if (!db) {
+    console.error("mcp-status: STATUS_DB binding is missing; nothing to do.");
+    return null;
+  }
+  const started = Date.now();
+  try {
+    if (event?.cron === DAILY_CRON) {
+      const summary = await runDaily(db, options);
+      recordRun(env, "daily", null, Date.now() - started);
+      console.log("mcp-status: daily", JSON.stringify(summary));
+      return summary;
+    }
+    const summary = await runProbeCycle(db, { canaries: parseCanaries(env?.STATUS_CANARY_URLS), ...options });
+    recordRun(env, "probe", summary, Date.now() - started);
+    if (summary.breaker.tripped) console.warn("mcp-status: circuit breaker:", summary.breaker.reason);
+    return summary;
+  } catch (err) {
+    // next_check_at is only advanced by a successful batch write, so every
+    // remote stays due and the next run retries. Never marks anything down.
+    logError(err);
+    return null;
+  }
+}

@@ -176,6 +176,7 @@ The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Wor
 - `remote/registry-cache.mjs`: the Worker's 5-minute caches of registry responses and finished search results.
 - `remote/analytics.mjs`: the Worker's optional aggregate query analytics (see [Privacy](#privacy)).
 - `lib/health.mjs`: the `check_server_health` probes and SSRF guard, shared by every mode.
+- `status/`: the Live MCP Server Status & Directory, a separate Cloudflare Worker for `https://mcp.nodewright.com/status` (not deployed yet). Methodology and opt-out: [docs/status.md](docs/status.md); setup: [status/README.md](status/README.md).
 - `remote/node.mjs`: a Node runner for local testing.
 
 Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry` only runs the stdio server.
