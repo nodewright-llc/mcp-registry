@@ -1,0 +1,113 @@
+// Install links for the remote endpoint, and the small HTML page GET / serves
+// to browsers. Everything here is built from the endpoint URL only: no registry
+// fetch, no state. JSON clients of GET / get the same links in an `install`
+// object (remote/http.mjs infoResponse).
+//
+// Link formats:
+// - Cursor: cursor://anysphere.cursor-deeplink/mcp/install?name=<name>&config=<base64 of the
+//   server's JSON config>, here {"url": "<endpoint>"}. https://cursor.com/install-mcp takes the
+//   same query and opens the deep link, so it also works where custom schemes are stripped
+//   (GitHub READMEs).
+// - VS Code: vscode:mcp/install?<URL-encoded JSON {name, type: "http", url}>. Web pages link
+//   to it through https://vscode.dev/redirect?url=<URL-encoded vscode: link>.
+
+const SERVER_NAME = "nodewright-mcp-registry";
+
+function base64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function installLinks(endpoint) {
+  const cursorQuery = `name=${encodeURIComponent(SERVER_NAME)}&config=${encodeURIComponent(
+    base64(JSON.stringify({ url: endpoint })),
+  )}`;
+  const vscodeConfig = encodeURIComponent(JSON.stringify({ name: SERVER_NAME, type: "http", url: endpoint }));
+  const vscode = `vscode:mcp/install?${vscodeConfig}`;
+  const vscodeInsiders = `vscode-insiders:mcp/install?${vscodeConfig}`;
+  return {
+    cursor: `cursor://anysphere.cursor-deeplink/mcp/install?${cursorQuery}`,
+    cursorWeb: `https://cursor.com/install-mcp?${cursorQuery}`,
+    vscode,
+    vscodeWeb: `https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}`,
+    vscodeInsidersWeb: `https://vscode.dev/redirect?url=${encodeURIComponent(vscodeInsiders)}`,
+    claudeCode: `claude mcp add --transport http ${SERVER_NAME} ${endpoint}`,
+    claudeDesktop: `Settings > Connectors > Add custom connector, then paste ${endpoint}`,
+    mcpRemote: `npx -y mcp-remote ${endpoint}`,
+  };
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function landingHtml({ endpoint, version }) {
+  const links = installLinks(endpoint);
+  const e = escapeHtml;
+  const cursorJson = JSON.stringify({ mcpServers: { [SERVER_NAME]: { url: endpoint } } }, null, 2);
+  const vscodeJson = JSON.stringify({ servers: { [SERVER_NAME]: { type: "http", url: endpoint } } }, null, 2);
+  const bridgeJson = JSON.stringify(
+    { mcpServers: { [SERVER_NAME]: { command: "npx", args: ["-y", "mcp-remote", endpoint] } } },
+    null,
+    2,
+  );
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Registry: remote MCP server by NodeWright</title>
+<meta name="description" content="Read-only remote MCP server for the official MCP Registry: search, browse, and inspect servers, and live-check their remote endpoints. No install, no API key.">
+<style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
+body{max-width:46rem;margin:2rem auto;padding:0 1rem}
+code,pre{font-family:ui-monospace,monospace;font-size:.9em}
+pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
+.buttons{display:flex;flex-wrap:wrap;gap:.5rem}
+.buttons a{display:inline-block;padding:.5rem .9rem;border-radius:6px;border:1px solid #8888;text-decoration:none;font-weight:600}
+</style>
+</head>
+<body>
+<h1>MCP Registry</h1>
+<p>Read-only MCP server for the official MCP Registry: search, browse, and inspect servers, and live-check their remote endpoints. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
+<p>Endpoint (Streamable HTTP):</p>
+<pre><code>${e(endpoint)}</code></pre>
+<p>Rate limit: 60 requests per minute per client IP. Anonymous aggregate query analytics are recorded; see <a href="https://github.com/nodewright-llc/mcp-registry#privacy">Privacy</a>.</p>
+
+<h2>One-click install</h2>
+<div class="buttons">
+<a href="${e(links.cursor)}">Add to Cursor</a>
+<a href="${e(links.vscode)}">Install in VS Code</a>
+<a href="${e(links.vscodeInsidersWeb)}">Install in VS Code Insiders</a>
+</div>
+<p>Each client shows the server and asks you to confirm before it is added.</p>
+
+<h2>Claude Desktop and Claude.ai</h2>
+<p>Settings &gt; Connectors &gt; Add custom connector, then paste <code>${e(endpoint)}</code>.</p>
+
+<h2>Claude Code</h2>
+<pre><code>${e(links.claudeCode)}</code></pre>
+
+<h2>Config files</h2>
+<p>Cursor (<code>~/.cursor/mcp.json</code> or <code>.cursor/mcp.json</code>):</p>
+<pre><code>${e(cursorJson)}</code></pre>
+<p>VS Code (<code>.vscode/mcp.json</code>):</p>
+<pre><code>${e(vscodeJson)}</code></pre>
+<p>A client that only speaks stdio can bridge with <a href="https://www.npmjs.com/package/mcp-remote">mcp-remote</a> (needs Node.js):</p>
+<pre><code>${e(bridgeJson)}</code></pre>
+
+<p>Source, docs, and the local stdio version: <a href="https://github.com/nodewright-llc/mcp-registry">github.com/nodewright-llc/mcp-registry</a>. Machine-readable info: send this page's URL with <code>Accept: application/json</code>. Health: <a href="/health"><code>/health</code></a>.</p>
+<p>Not an official MCP project. The MCP Registry is a preview service with no SLA.</p>
+</body>
+</html>
+`;
+}
+
+export { SERVER_NAME, installLinks, landingHtml };

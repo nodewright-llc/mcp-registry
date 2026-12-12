@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- README: one-click install buttons for the hosted endpoint https://mcp.nodewright.com/mcp (Cursor, VS Code, VS Code Insiders), the direct `cursor://` and `vscode:` deep links, a VS Code `mcp.json` config, and an `mcp-remote` fallback for Claude Desktop without custom connectors. No local Node.js needed for the buttons.
+- Hosted endpoint: `GET /` now includes the install links in an `install` object, and browsers (Accept asks for `text/html`, not JSON) get a small HTML page with the same buttons and configs. `Cache-Control: public, max-age=300`, `Vary: Accept`.
+- Hosted endpoint: new `GET /health` returns static JSON (`status`, `name`, `version`) with `Cache-Control: public, max-age=60`. It makes no registry fetch and runs no tool, so uptime checks and directory probes stay cheap. It still counts against the per-IP rate limit.
+- Not part of the npm package: `remote/landing.mjs` is new, and `package.json` `files` is unchanged.
+
 ## 0.3.0 - 2026-12-11
 - New read-only tool `check_server_health`: give it an exact server name (and optionally a version, default latest) and it live-checks the remote endpoints that registry entry lists. Per remote it returns `reachable`, `httpStatus`, `latencyMs`, `authHint` (`open`, `oauth`, `auth_required`, `redirect`, `http_error`, `timeout`, `unreachable`, `blocked`), `checkedAt`, and `cached`; per server, `publisher`, `official`, and `officialVendors` (the same exact-namespace rule as `search_servers`). A server with no remotes gets an empty list and a note, not an error.
 - `check_server_health` only probes URLs from the registry entry, never a URL from the caller. SSRF guard: https on port 443 or 8443 only, no credentials in the URL, no localhost, `.local`, `.internal`, metadata, or single-label hostnames, and no loopback, private, CGNAT, link-local (including 169.254.169.254), multicast, reserved, IPv6 ULA/link-local, or IPv4-mapped addresses. Redirects are reported, not followed. One unauthenticated request per remote (MCP `initialize` POST, or GET for `sse`), body unread, 4 second timeout, at most 5 remotes per call and 3 at a time, results cached per URL for 5 minutes. The stdio server and Node runner also refuse hostnames that resolve to private addresses. The npm package now also ships `lib/health.mjs`.

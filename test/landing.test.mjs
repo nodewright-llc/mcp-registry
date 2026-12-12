@@ -1,0 +1,161 @@
+// GET / install links and HTML landing page, and GET /health. Both are static:
+// they must never call the registry (remote/http.mjs, remote/landing.mjs).
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { setPackageVersion } from "../lib/core.mjs";
+import { HEALTH_PATH, handleMcpHttp } from "../remote/http.mjs";
+import { SERVER_NAME, installLinks, landingHtml } from "../remote/landing.mjs";
+
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+setPackageVersion(pkg.version);
+const ENDPOINT = "https://mcp.nodewright.com/mcp";
+const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+// Fails the test if anything tries to reach the network.
+async function withNoFetch(fn) {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    throw new Error("unexpected fetch");
+  };
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(calls, 0, "no network fetch");
+}
+
+test("Cursor links carry the base64 {url} config", () => {
+  const links = installLinks(ENDPOINT);
+  for (const link of [links.cursor, links.cursorWeb]) {
+    const query = new URL(link).searchParams;
+    assert.equal(query.get("name"), SERVER_NAME);
+    assert.deepEqual(JSON.parse(Buffer.from(query.get("config"), "base64").toString("utf8")), { url: ENDPOINT });
+  }
+  assert.ok(links.cursor.startsWith("cursor://anysphere.cursor-deeplink/mcp/install?"));
+  assert.ok(links.cursorWeb.startsWith("https://cursor.com/install-mcp?"));
+  assert.equal(
+    links.cursor,
+    "cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ%3D%3D",
+  );
+});
+
+test("VS Code links carry the URL-encoded {name, type, url} config", () => {
+  const links = installLinks(ENDPOINT);
+  const prefix = "vscode:mcp/install?";
+  assert.ok(links.vscode.startsWith(prefix));
+  assert.deepEqual(JSON.parse(decodeURIComponent(links.vscode.slice(prefix.length))), {
+    name: SERVER_NAME,
+    type: "http",
+    url: ENDPOINT,
+  });
+  const redirect = new URL(links.vscodeWeb);
+  assert.equal(redirect.origin + redirect.pathname, "https://vscode.dev/redirect");
+  assert.equal(redirect.searchParams.get("url"), links.vscode);
+  assert.equal(new URL(links.vscodeInsidersWeb).searchParams.get("url"), `vscode-insiders${links.vscode.slice(6)}`);
+  assert.equal(links.claudeCode, `claude mcp add --transport http ${SERVER_NAME} ${ENDPOINT}`);
+});
+
+test("GET / for JSON clients keeps the info fields and adds install links", async () => {
+  await withNoFetch(async () => {
+    const res = await handleMcpHttp(new Request("https://mcp.nodewright.com/"));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+    assert.equal(res.headers.get("vary"), "Accept");
+    const body = await res.json();
+    assert.equal(body.endpoint, ENDPOINT);
+    assert.equal(body.version, pkg.version);
+    assert.equal(body.transport, "streamable-http");
+    const links = installLinks(ENDPOINT);
+    assert.equal(body.install.cursor, links.cursor);
+    assert.equal(body.install.vscode, links.vscode);
+    assert.equal(body.install.claudeCode, links.claudeCode);
+  });
+});
+
+test("GET / for a browser returns the HTML landing page with install buttons", async () => {
+  await withNoFetch(async () => {
+    const res = await handleMcpHttp(new Request("https://mcp.nodewright.com/", { headers: { accept: BROWSER_ACCEPT } }));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+    const html = await res.text();
+    assert.match(html, /^<!doctype html>/);
+    const links = installLinks(ENDPOINT);
+    assert.ok(html.includes(`href="${links.cursor.replaceAll("&", "&amp;")}"`));
+    assert.ok(html.includes(`href="${links.vscode}"`));
+    assert.ok(html.includes("Add custom connector"));
+    assert.ok(html.includes(links.claudeCode));
+  });
+  const head = await handleMcpHttp(
+    new Request("https://mcp.nodewright.com/", { method: "HEAD", headers: { accept: "text/html" } }),
+  );
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+});
+
+test("the landing page escapes the endpoint", () => {
+  const html = landingHtml({ endpoint: 'https://x.example/"><script>alert(1)</script>', version: "1" });
+  assert.ok(!html.includes("<script>"));
+});
+
+test("GET /health is static JSON with a short public cache", async () => {
+  assert.equal(HEALTH_PATH, "/health");
+  await withNoFetch(async () => {
+    const res = await handleMcpHttp(new Request("https://mcp.nodewright.com/health"));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+    assert.deepEqual(await res.json(), { status: "ok", name: "mcp-registry", version: pkg.version });
+  });
+  const head = await handleMcpHttp(new Request("https://mcp.nodewright.com/health", { method: "HEAD" }));
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  const post = await handleMcpHttp(new Request("https://mcp.nodewright.com/health", { method: "POST" }));
+  assert.equal(post.status, 405);
+  assert.equal(post.headers.get("allow"), "GET, HEAD, OPTIONS");
+});
+
+test("GET /health still counts against the rate limit", async () => {
+  const keys = [];
+  const limiter = {
+    async limit({ key }) {
+      keys.push(key);
+      return { success: false };
+    },
+  };
+  const res = await handleMcpHttp(new Request("https://mcp.nodewright.com/health"), { rateLimit: { limiter } });
+  assert.equal(res.status, 429);
+  assert.equal(keys.length, 1);
+});
+
+test("MCP probes (initialize, tools/list) answer without a registry fetch", async () => {
+  await withNoFetch(async () => {
+    for (const msg of [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "probe", version: "1" } },
+      },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    ]) {
+      const res = await handleMcpHttp(
+        new Request("https://mcp.nodewright.com/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+          body: JSON.stringify(msg),
+        }),
+      );
+      assert.equal(res.status, 200);
+      assert.ok((await res.json()).result);
+    }
+  });
+});
