@@ -11,6 +11,7 @@ import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 
 import { setPackageVersion } from "../lib/core.mjs";
+import { resolveHostAddresses } from "../server.mjs";
 import { handleMcpHttp } from "./http.mjs";
 
 function readPackageVersion() {
@@ -67,9 +68,11 @@ async function sendResponse(res, response, method, closeConnection) {
 
 function createNodeServer(options = {}) {
   const onError = options.onError ?? logError;
+  // No analytics here: only the hosted Worker records anything.
+  const resolveHost = options.resolveHost ?? resolveHostAddresses;
   return http.createServer(async (req, res) => {
     try {
-      const response = await handleMcpHttp(toRequest(req), { ...options, onError });
+      const response = await handleMcpHttp(toRequest(req), { ...options, onError, resolveHost });
       await sendResponse(res, response, req.method, !req.complete);
     } catch (err) {
       onError(err);

@@ -2,23 +2,21 @@
 
 [![nodewright-llc/mcp-registry MCP server](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry/badges/score.svg)](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry) [![mcptry](https://mcptry.com/badge/io.github.nodewright-llc/mcp-registry)](https://mcptry.com/servers/io.github.nodewright-llc/mcp-registry)
 
-Read-only MCP server for the official MCP Registry at https://registry.modelcontextprotocol.io. The registry is in preview and has no SLA. This server does not publish anything, and it needs no API key.
+Read-only MCP server for the official MCP Registry at https://registry.modelcontextprotocol.io: search, browse, and inspect servers, and live-check their remote endpoints. The registry is in preview and has no SLA. This server does not publish anything, and it needs no API key.
 
 Author: NodeWright LLC. License: MIT.
 
 ## Quick start
 
-There are two ways to connect. Both serve the same four read-only tools.
-
-### Hosted (remote MCP URL)
+The fastest way is the hosted endpoint: nothing to install, no API key, no sign-in.
 
 ```text
 https://mcp.nodewright.com/mcp
 ```
 
-Add this URL wherever your client accepts a remote MCP server or custom connector: Gemini custom apps, Claude.ai, ChatGPT, and other remote MCP clients. It uses Streamable HTTP, needs no API key or sign-in, and is rate-limited to 60 requests per minute per client IP. See [Remote endpoint](#remote-endpoint-streamable-http) for details.
+It uses Streamable HTTP and is rate-limited to 60 requests per minute per client IP. It records anonymous aggregate query analytics. See [Privacy](#privacy) and [Remote endpoint](#remote-endpoint-streamable-http) for details.
 
-A client config that takes a URL:
+**Cursor** (`~/.cursor/mcp.json` or `.cursor/mcp.json` in a project):
 
 ```json
 {
@@ -30,9 +28,19 @@ A client config that takes a URL:
 }
 ```
 
-### Local (stdio)
+**Claude Code:**
 
-Node.js 18 or newer. Check with `node -v`.
+```bash
+claude mcp add --transport http mcp-registry https://mcp.nodewright.com/mcp
+```
+
+**Claude Desktop and Claude.ai:** Settings → Connectors → Add custom connector, then paste `https://mcp.nodewright.com/mcp`.
+
+**Other clients** (ChatGPT, Gemini custom apps, VS Code, Windsurf, and anything else that accepts a remote MCP server): add the same URL as a remote or Streamable HTTP server. A client that only speaks stdio can bridge to it with `npx -y mcp-remote https://mcp.nodewright.com/mcp`, or use the local server below.
+
+### Local fallback (stdio)
+
+Run the same five tools on your own machine over stdio. Nothing is collected in this mode. Node.js 18 or newer. Check with `node -v`.
 
 ```bash
 npx -y nodewright-mcp-registry
@@ -63,6 +71,31 @@ This server is listed on Glama: https://glama.ai/mcp/servers/nodewright-llc/mcp-
 2. `get_server`: inspect one exact server name. Version defaults to latest.
 3. `list_server_versions`: list published versions of one named server. The default is the 20 newest. The maximum is 100.
 4. `list_servers`: browse the latest servers with no search query, in the registry's name order. Every argument is optional. See [Browsing with list_servers](#browsing-with-list_servers).
+5. `check_server_health`: live-check the remote endpoints one named server lists in the registry: is it up, how fast, and does it want OAuth. The official registry does not offer this. See [Live health checks](#live-health-checks-with-check_server_health).
+
+### Live health checks with check_server_health
+
+`check_server_health` takes an exact server `name` and an optional `version` (default latest). It looks the entry up in the official registry and probes only the URLs in that entry's `remotes`. It never takes a URL from the caller, so it cannot be pointed at arbitrary hosts.
+
+Each remote gets one unauthenticated request: an MCP `initialize` POST for `streamable-http`, or a GET with `Accept: text/event-stream` for `sse`. No credentials or caller headers are sent, the response body is not read, and the timeout is 4 seconds. At most 5 distinct remotes are checked per call, 3 at a time. Results are cached per URL for 5 minutes (in memory), so a repeat call is instant and says `cached: true`.
+
+Per remote it returns `url`, `transport`, `reachable`, `httpStatus`, `latencyMs`, `authHint`, `checkedAt` (ISO time), and `cached`:
+
+- `open`: answered 2xx without credentials.
+- `oauth`: 401 or 403 with a `WWW-Authenticate: Bearer` challenge (MCP OAuth, often with `resource_metadata`).
+- `auth_required`: 401 or 403 without a Bearer challenge.
+- `redirect`: 3xx. The redirect is not followed; only `redirectHost` (the Location host) is reported.
+- `http_error`: any other HTTP status.
+- `timeout`: no answer in 4 seconds. `unreachable`: DNS, TLS, or connection failure.
+- `blocked`: refused before any request, with `blockedReason`.
+
+The server-level result has `publisher`, `official`, and `officialVendors`: `official` is true when the namespace exactly matches an allowlisted vendor namespace (the same rule as `search_servers`, including the test/template name exclusion), and `officialVendors` lists the vendor keys it belongs to. A server with no remotes (local packages only) returns `remotes: []` and a `note`, not an error.
+
+SSRF protection: a remote is `blocked` unless it is `https:` on port 443 or 8443 with no user or password in the URL. Hostnames `localhost`, `*.localhost`, `*.local`, `*.internal` (including `metadata.google.internal`), `*.home.arpa`, `metadata.goog`, and single-label names are refused, as are IP literals in loopback, private (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10), link-local (169.254/16, including 169.254.169.254), 0/8, multicast, reserved, and documentation ranges, and IPv6 `::`, `::1`, `fc00::/7`, `fe80::/10`, multicast, IPv4-mapped, NAT64, 6to4, and Teredo addresses. URLs are parsed with WHATWG `URL`, so encoded forms such as `https://0x7f000001/` are caught. The stdio server and Node runner also resolve the hostname first and refuse it if any address is private, or if the lookup fails or returns no addresses (fail closed). This DNS check is best-effort: plain `fetch` resolves the hostname again when it connects, so a name whose DNS answer changes between the check and the connection (DNS rebinding) could still slip through. The hosted Worker's requests leave from Cloudflare's network, which cannot reach private networks.
+
+## Privacy
+
+The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the lowercased search text (the query, server name, or filters, with whitespace collapsed, emails and 32+ character token-like strings masked, cut to 100 characters), the result count, a zero-result flag, the latency, and a status class. It never records IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry`) and the Node runner record nothing. The lowercased search text is stored in Cloudflare Analytics Engine for up to about 3 months. Details and the SQL used to read it: [docs/analytics.md](docs/analytics.md).
 
 ### Browsing with list_servers
 
@@ -97,6 +130,8 @@ The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Wor
 - `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
 - `remote/registry-cache.mjs`: the Worker's 5-minute caches of registry responses and finished search results.
+- `remote/analytics.mjs`: the Worker's optional aggregate query analytics (see [Privacy](#privacy)).
+- `lib/health.mjs`: the `check_server_health` probes and SSRF guard, shared by every mode.
 - `remote/node.mjs`: a Node runner for local testing.
 
 Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry` only runs the stdio server.
@@ -116,6 +151,8 @@ npx wrangler deploy
 ```
 
 The endpoint is then `https://nodewright-mcp-registry.<your-subdomain>.workers.dev/mcp`. `GET /` returns a short JSON description with the endpoint URL.
+
+The `MCP_ANALYTICS` Analytics Engine binding in `wrangler.toml` is optional: Analytics Engine creates its dataset on the first write, with no manual setup, and without the binding the Worker records nothing. See [docs/analytics.md](docs/analytics.md).
 
 On Cloudflare the Worker also has two free-plan protections. The Node runner and the stdio server have neither.
 

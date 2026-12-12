@@ -4,6 +4,7 @@
 // The tools, search, and allowlist live in lib/core.mjs, shared with the remote
 // Streamable HTTP handler (remote/http.mjs).
 
+import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import readline from "node:readline";
 import { resolve } from "node:path";
@@ -27,6 +28,14 @@ function readPackageVersion() {
 
 setPackageVersion(readPackageVersion());
 
+// Every address a hostname resolves to, for check_server_health's SSRF guard
+// (lib/health.mjs refuses a remote whose hostname resolves to a private,
+// loopback, or metadata address). Node only; the Worker has no such check.
+async function resolveHostAddresses(hostname) {
+  const records = await lookup(hostname, { all: true, verbatim: true });
+  return records.map((record) => record.address);
+}
+
 function writeMessage(obj) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
@@ -47,7 +56,8 @@ async function onLine(line) {
   }
   // Notifications have no id and must not be answered.
   if (msg.id === undefined) return;
-  const response = await handleRequest(msg);
+  // No analytics hook: the stdio server collects nothing.
+  const response = await handleRequest(msg, { resolveHost: resolveHostAddresses });
   if (response) writeMessage(response);
 }
 
@@ -70,13 +80,22 @@ function startStdio() {
     });
   });
   rl.on("close", () => {
-    chain.finally(() => process.exit(0));
+    // Exit naturally once pending work is done. Calling process.exit() while a
+    // just-used HTTPS socket is closing trips a libuv assertion on Windows
+    // (seen with Node 24 after a check_server_health probe). The unref'd timer
+    // only forces the exit if something still holds the event loop open.
+    chain.finally(() => {
+      process.exitCode = 0;
+      setTimeout(() => process.exit(0), 2000).unref();
+    });
   });
 }
 
 if (isMainModule()) {
   startStdio();
 }
+
+export { resolveHostAddresses };
 
 export {
   ALLOWED_REGISTRY_ORIGIN,
@@ -91,6 +110,7 @@ export {
   capText,
   executeToolCall,
   namespaceSearchesFor,
+  officialVendorsOf,
   publisherOf,
   resolveRegistryUrl,
   searchSpellings,

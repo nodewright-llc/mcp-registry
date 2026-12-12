@@ -124,7 +124,7 @@ const STRIPE = [
 test("list_servers is advertised as a read-only, open-world tool with only optional arguments", () => {
   const tool = TOOLS.find((item) => item.name === "list_servers");
   assert.ok(tool);
-  assert.deepEqual(tool.annotations, { readOnlyHint: true, openWorldHint: true });
+  assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   assert.equal(tool.inputSchema.type, "object");
   assert.equal(tool.inputSchema.required, undefined);
   assert.deepEqual(Object.keys(tool.inputSchema.properties), ["namespace", "updated_since", "include_deleted", "limit", "cursor"]);

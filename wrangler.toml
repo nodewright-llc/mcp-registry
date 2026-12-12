@@ -26,3 +26,13 @@ namespace_id = "4201"
   [ratelimits.simple]
   limit = 60
   period = 60
+
+# Optional, free: aggregate query analytics in Workers Analytics Engine
+# (remote/analytics.mjs, docs/analytics.md). One data point per tools/call:
+# tool, normalized query (lowercased, max 100 chars), result count, zero-result
+# flag, latency and status class. No IP, headers, user agent, tokens or session
+# ids. The dataset is created automatically on the first write; no manual setup.
+# Remove this block to turn analytics off: the Worker then records nothing.
+[[analytics_engine_datasets]]
+binding = "MCP_ANALYTICS"
+dataset = "mcp_registry_tool_calls"
