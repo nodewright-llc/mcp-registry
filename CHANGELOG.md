@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 - 2026-12-11
+- New read-only tool `list_servers`: browse the latest servers in the official MCP Registry with no search query. Every argument is optional, so `{}` lists the first 10 servers in the registry's name order. Results are trimmed releases with `publisher` and `updatedAt`, plus `count`, `filters`, and `nextCursor`.
+- `namespace` lists one publisher's servers: `com.stripe` returns `com.stripe/mcp` and drops substring look-alikes such as `x.com.stripe/evil`. A namespace ending in a dot (`com.googleapis.`) is a prefix. Matching is case-insensitive.
+- `updated_since` lists servers updated at or after an RFC 3339 time. It is checked locally, so a bad time gets a clear error instead of the registry's HTTP 400. The registry returns deleted servers whenever `updated_since` is set; `list_servers` drops them unless `include_deleted` is `true`.
+- When a filter drops servers, `list_servers` fetches at most 3 registry pages, each no larger than the servers still needed, so the `nextCursor` it returns stays exact and Worker CPU stays low.
+- The stdio server and the hosted endpoint at https://mcp.nodewright.com/mcp both serve the four tools. The same untrusted-data label, 500-character text cap, registry origin lock, 1 MB response cap, Worker rate limit, and 5-minute registry response cache apply to `list_servers`. `search_servers`, `get_server`, and `list_server_versions` are unchanged.
+
 ## 0.1.7 - 2026-12-11
 - `server.json` lists a `websiteUrl` (https://mcp.nodewright.com) and an icon (the NodeWright LLC GitHub org avatar, PNG). The README has an mcptry badge next to the Glama badge. No change to the tools, the stdio server, or the Worker.
 

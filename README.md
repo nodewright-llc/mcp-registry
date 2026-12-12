@@ -8,7 +8,7 @@ Author: NodeWright LLC. License: MIT.
 
 ## Quick start
 
-There are two ways to connect. Both serve the same three read-only tools.
+There are two ways to connect. Both serve the same four read-only tools.
 
 ### Hosted (remote MCP URL)
 
@@ -62,6 +62,18 @@ This server is listed on Glama: https://glama.ai/mcp/servers/nodewright-llc/mcp-
 1. `search_servers`: find the latest matching servers by a name substring (3 to 100 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below).
 2. `get_server`: inspect one exact server name. Version defaults to latest.
 3. `list_server_versions`: list published versions of one named server. The default is the 20 newest. The maximum is 100.
+4. `list_servers`: browse the latest servers with no search query, in the registry's name order. Every argument is optional. See [Browsing with list_servers](#browsing-with-list_servers).
+
+### Browsing with list_servers
+
+`list_servers` with `{}` returns the first 10 servers. Each result has a `publisher` and an `updatedAt` time. There is no `official` flag, because no company is named. The filters can be combined:
+
+- `namespace`: only servers published under one namespace, the part of the name before the slash. `com.stripe` returns `com.stripe/mcp`, and not look-alikes such as `x.com.stripe/evil` or `com.stripe.evil/mcp`. End it with a dot for a prefix: `com.googleapis.` returns every `com.googleapis.*` server. Matching is case-insensitive, so `io.github.pagerduty` finds `io.github.PagerDuty/pagerduty-mcp`. 3 to 100 characters.
+- `updated_since`: only servers updated at or after an RFC 3339 time, such as `2026-12-01T00:00:00Z`. An invalid time is refused before the registry is called.
+- `include_deleted`: deleted servers are left out unless this is `true`. The registry returns them whenever `updated_since` is set, so this server drops them.
+- `limit` (1 to 100, default 10) and `cursor` (the `nextCursor` of the previous result). Use the same filters with `cursor`.
+
+When a filter drops servers from a registry page, `list_servers` fetches up to 3 pages to fill `limit`. A result can then hold fewer than `limit` servers while `nextCursor` is still set: keep paging until `nextCursor` is `null`.
 
 ### Official servers
 
@@ -108,7 +120,7 @@ The endpoint is then `https://nodewright-mcp-registry.<your-subdomain>.workers.d
 On Cloudflare the Worker also has two free-plan protections. The Node runner and the stdio server have neither.
 
 - Rate limit: 60 requests per 60 seconds per client IP, counted in each Cloudflare location (the `MCP_RATE_LIMITER` binding in `wrangler.toml`). Over the limit, the answer is HTTP 429 with `Retry-After: 60` and a JSON-RPC error. The limit is approximate: Cloudflare can let a short burst through.
-- Cache: registry responses and finished `search_servers` results are kept for 5 minutes, so a repeated search does not fetch or parse the registry pages again. The cache is in memory in each Worker instance, and also in Cloudflare's cache (`caches.default`) when the Worker serves a custom domain. On `workers.dev` the Cloudflare cache has no effect. Only successful responses are cached, so results can be up to 5 minutes old.
+- Cache: registry responses (for every tool, `list_servers` included) and finished `search_servers` results are kept for 5 minutes, so a repeated call does not fetch the registry pages again. The cache is in memory in each Worker instance, and also in Cloudflare's cache (`caches.default`) when the Worker serves a custom domain. On `workers.dev` the Cloudflare cache has no effect. Only successful responses are cached, so results can be up to 5 minutes old.
 
 ## Cursor plugin
 
