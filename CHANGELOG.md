@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 - 2026-12-12
+## 0.2.0 - 2026-12-11
 - New read-only tool `list_servers`: browse the latest servers in the official MCP Registry with no search query. Every argument is optional, so `{}` lists the first 10 servers in the registry's name order. Results are trimmed releases with `publisher` and `updatedAt`, plus `count`, `filters`, and `nextCursor`.
 - `namespace` lists one publisher's servers: `com.stripe` returns `com.stripe/mcp` and drops substring look-alikes such as `x.com.stripe/evil`. A namespace ending in a dot (`com.googleapis.`) is a prefix. Matching is case-insensitive.
 - `updated_since` lists servers updated at or after an RFC 3339 time. It is checked locally, so a bad time gets a clear error instead of the registry's HTTP 400. The registry returns deleted servers whenever `updated_since` is set; `list_servers` drops them unless `include_deleted` is `true`.

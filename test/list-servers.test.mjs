@@ -405,6 +405,30 @@ test("a non-string or empty registry nextCursor ends paging", async () => {
   }
 });
 
+test("nextCursor is returned unchanged up to 500 characters and null when longer, never truncated", async () => {
+  for (const [nextCursor, expected] of [
+    ["c".repeat(500), "c".repeat(500)],
+    ["c".repeat(501), null],
+    ["é".repeat(600), null],
+  ]) {
+    const calls = [];
+    const mock = async (url) => {
+      calls.push(new URL(String(url)));
+      return json({ servers: [record("com.example/a")], metadata: { count: 1, nextCursor } });
+    };
+    await withMockFetch(mock, async () => {
+      const payload = await list({ limit: 1 });
+      assert.equal(payload.nextCursor, expected);
+      assert.equal(calls.length, 1);
+      if (expected !== null) {
+        // The returned cursor round-trips into the next call as is.
+        await list({ limit: 1, cursor: payload.nextCursor });
+        assert.equal(calls[1].searchParams.get("cursor"), expected);
+      }
+    });
+  }
+});
+
 // ---------------------------------------------------------------- remote HTTP
 
 function post(body, options) {
