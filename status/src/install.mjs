@@ -1,8 +1,10 @@
 // One-click install links for a remote MCP server: Cursor, VS Code, Claude
 // Desktop (through mcp-remote) and Claude Code. installLinks(name, url) is the
-// generalised helper from spec §8; remote/landing.mjs is not on main yet, so it
-// lives here. Used for NodeWright's own endpoint on every page and, clearly
-// labelled, for the tracked server's own remote URL.
+// generalised helper from spec §8. remote/landing.mjs has its own installLinks,
+// but it is fixed to NodeWright's server name, so this one takes any name. The
+// Cursor link uses the same https://cursor.com/install-mcp web form as
+// remote/landing.mjs. Used for NodeWright's own endpoint on every page and,
+// clearly labelled, for the tracked server's own remote URL.
 
 import { blockedReason } from "../../lib/health.mjs";
 import { MCP_ENDPOINT } from "./config.mjs";
@@ -45,7 +47,7 @@ export function installLinks(name, url, { transport = "streamable-http" } = {}) 
   return {
     name: clientName,
     url: href,
-    cursor: `https://cursor.com/en/install-mcp?name=${encodeURIComponent(clientName)}&config=${encodeURIComponent(cursorConfig)}`,
+    cursor: `https://cursor.com/install-mcp?name=${encodeURIComponent(clientName)}&config=${encodeURIComponent(cursorConfig)}`,
     vscode: `vscode:mcp/install?${encodeURIComponent(vscode)}`,
     claudeDesktopConfig: JSON.stringify(
       { mcpServers: { [clientName]: { command: "npx", args: ["-y", "mcp-remote", href] } } },

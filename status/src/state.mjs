@@ -212,7 +212,9 @@ export function applyOutcome(remote, result, { now, rng = Math.random } = {}) {
 }
 
 // A failure dropped by the circuit breaker: nothing about the remote changes
-// except that it is re-queued 5-10 minutes later.
+// except that it is re-queued 5-10 minutes later. The scheduler only defers
+// remotes that were not already in a failure streak, so a dead host can't be
+// re-queued forever.
 export function deferredUpdate(remote, { now, rng = Math.random } = {}) {
   const nowMs = typeof now === "number" ? now : Date.now();
   return {

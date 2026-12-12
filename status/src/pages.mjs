@@ -146,7 +146,8 @@ ${installBox(server.name)}`,
     .join("\n");
 
   const vendorCrumb = vendors.length ? ` › <a href="/status/vendor/${attr(vendors[0])}">${esc(vendorLabel(vendors[0]))}</a>` : "";
-  const repo = server.repository_url && /^https:\/\//i.test(server.repository_url)
+  const httpsRepo = typeof server.repository_url === "string" && /^https:\/\//i.test(server.repository_url);
+  const repo = httpsRepo
     ? `<a href="${safeHref(server.repository_url)}" rel="nofollow ugc noopener">${esc(server.repository_url)}</a>`
     : "n/a";
   const relatedHtml = related.length
@@ -164,7 +165,8 @@ ${installBox(server.name)}`,
     applicationCategory: "DeveloperApplication",
     operatingSystem: "Any",
   };
-  if (server.repository_url) app.url = server.repository_url;
+  // Same https-only check as the Repository table cell.
+  if (httpsRepo) app.url = server.repository_url;
   if (server.version) app.softwareVersion = server.version;
   if (server.registry_updated_at) app.dateModified = server.registry_updated_at;
   if (server.official && server.publisher) app.publisher = { "@type": "Organization", name: server.publisher };

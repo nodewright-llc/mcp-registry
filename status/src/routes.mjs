@@ -302,7 +302,9 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
       if (hit) return method === "HEAD" ? new Response(null, hit) : hit;
     }
     const response = await route(request, env, options);
-    if (cacheable && response.status === 200 && /public/.test(response.headers.get("cache-control") ?? "")) {
+    // 404s (for example unknown /status/<slug> pages) are cached too, for their
+    // short max-age, so repeated hits on a missing slug don't each read D1.
+    if (cacheable && (response.status === 200 || response.status === 404) && /public/.test(response.headers.get("cache-control") ?? "")) {
       const put = cache.put(new Request(cacheKey), response.clone());
       if (ctx?.waitUntil) ctx.waitUntil(put.catch(() => {}));
       else await put.catch(() => {});

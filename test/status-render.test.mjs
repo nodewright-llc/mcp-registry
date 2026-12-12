@@ -116,6 +116,21 @@ test("a javascript: repository URL is never linked", () => {
   assert.doesNotMatch(html, /href="javascript:/i);
 });
 
+test("JSON-LD url is set only for an https repository URL", () => {
+  const ldOf = (html) =>
+    [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
+      .map((m) => JSON.parse(m[1]))
+      .find((x) => x["@type"] === "SoftwareApplication");
+  for (const bad of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "http://github.com/example/mcp", "data:text/html,x"]) {
+    const html = page({ repository_url: bad });
+    const app = ldOf(html);
+    assert.ok(app, "SoftwareApplication JSON-LD is present");
+    assert.equal(app.url, undefined, bad);
+    assert.doesNotMatch(html, /javascript:alert/i, bad);
+  }
+  assert.equal(ldOf(page()).url, "https://github.com/example/mcp");
+});
+
 test("overview and vendor pages escape names too", () => {
   const s = { ...server({ title: XSS, vendor_keys: ",stripe," }), state: "down", authHint: null, lastChange: ago(1), lastChecked: ago(0.1), indexable: true, remotes: [] };
   const overview = renderOverview({ servers: [s], nowMs: NOW, lastRun: null }).html;
@@ -209,6 +224,7 @@ test("NodeWright install links point at the hosted /mcp endpoint for every clien
   assert.equal(i.url, MCP_ENDPOINT);
   const cursor = new URL(i.cursor);
   assert.equal(cursor.origin, "https://cursor.com");
+  assert.equal(cursor.pathname, "/install-mcp", "same Cursor web form as remote/landing.mjs");
   assert.equal(cursor.searchParams.get("name"), "nodewright-mcp-registry");
   assert.deepEqual(JSON.parse(atob(cursor.searchParams.get("config"))), { url: "https://mcp.nodewright.com/mcp" });
   assert.ok(i.vscode.startsWith("vscode:mcp/install?"));

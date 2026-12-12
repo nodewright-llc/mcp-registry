@@ -15,7 +15,7 @@ import {
   STATUS_USER_AGENT,
   TIER_INTERVAL_MS,
 } from "../status/src/config.mjs";
-import { breakerTripped, isOptedOut, parseCanaries, selectBatch } from "../status/src/scheduler.mjs";
+import { breakerTripped, inFailureStreak, isOptedOut, parseCanaries, selectBatch, wasHealthy } from "../status/src/scheduler.mjs";
 import { applyOutcome, classify, effectiveState, median, serverState } from "../status/src/state.mjs";
 import { assignSlugs, isValidSlug, slugify } from "../status/src/slug.mjs";
 
@@ -283,6 +283,35 @@ test("the breaker needs a minimum sample, ignores 429s and blocked URLs, and lis
   assert.equal(breakerTripped(["ok", "ok"], ["fail", "fail", "ok"]).tripped, true);
   assert.equal(breakerTripped(["ok", "ok"], ["fail", "ok"]).tripped, false);
   assert.match(breakerTripped(Array(10).fill("fail")).reason, /10 of 10/);
+});
+
+test("the breaker ratio counts only previously healthy remotes, with the minimum sample on that set", () => {
+  // 4 already-failing remotes fail again, 6 healthy ones answer: no trip.
+  const kinds = [...Array(4).fill("fail"), ...Array(6).fill("ok")];
+  const healthy = [...Array(4).fill(false), ...Array(6).fill(true)];
+  assert.equal(breakerTripped(kinds).tripped, true, "the old ratio would trip");
+  assert.equal(breakerTripped(kinds, [], healthy).tripped, false);
+  // 2 of 6 previously healthy fail (33%): trips.
+  const k2 = ["fail", "fail", "ok", "ok", "ok", "ok", "fail", "fail"];
+  const h2 = [true, true, true, true, true, true, false, false];
+  const out = breakerTripped(k2, [], h2);
+  assert.equal(out.tripped, true);
+  assert.match(out.reason, /2 of 6 previously healthy/);
+  // Only 4 previously healthy: below the minimum sample, so no ratio trip.
+  assert.equal(breakerTripped(["fail", "fail", "fail", "fail", "fail"], [], [true, true, true, true, false]).tripped, false);
+  // Canaries still trip it whatever the remotes did.
+  assert.equal(breakerTripped(["ok"], ["fail", "fail"], [true]).tripped, true);
+});
+
+test("wasHealthy and inFailureStreak", () => {
+  assert.equal(wasHealthy({ state: "up", consecutive_failures: 0 }), true);
+  assert.equal(wasHealthy({ state: "degraded", consecutive_failures: 0 }), true);
+  assert.equal(wasHealthy({ state: "degraded", consecutive_failures: 1 }), false);
+  assert.equal(wasHealthy({ state: "down", consecutive_failures: 5 }), false);
+  assert.equal(wasHealthy({ state: "unknown", consecutive_failures: 0 }), false);
+  assert.equal(inFailureStreak({ consecutive_failures: 1 }), true);
+  assert.equal(inFailureStreak({ consecutive_failures: 0 }), false);
+  assert.equal(inFailureStreak({}), false);
 });
 
 test("canary URLs must pass the SSRF guard, at most 3", () => {

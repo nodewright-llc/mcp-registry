@@ -39,10 +39,14 @@ endpoints of a curated set of MCP Registry servers answer.
 - **Unknown**: never checked, or not checked for 3× its interval (our checker
   stalled). Never shown as down.
 
-Circuit breaker: if at least 30% of one run's probes fail (minimum 5 probes),
+Circuit breaker: if at least 30% of one run's probes of previously healthy
+remotes fail (up or degraded with no failure streak, minimum 5 such probes),
 or most configured canaries fail, the run is treated as our own network
-problem: no failure is recorded and no counter moves; those remotes are
-re-queued 5-10 minutes later.
+problem: those new failures are not recorded and no counter moves; the
+remotes are re-queued 5-10 minutes later. Remotes that were already failing
+don't count toward the 30% and are never held back, so a few permanently dead
+servers can't keep the breaker tripped and still reach "Not reachable" on
+their normal schedule.
 
 ## SEO rules
 

@@ -462,6 +462,8 @@ test("npm pack lists only the server files", () => {
     cwd: new URL("..", import.meta.url),
     encoding: "utf8",
     timeout: 30000,
+    // On Windows npm is npm.cmd, which needs a shell to resolve.
+    shell: process.platform === "win32",
   });
   const packed = JSON.parse(out);
   const files = packed[0].files.map((file) => file.path).sort();
@@ -1074,7 +1076,8 @@ test("vendors without a proven namespace are never official", async () => {
 });
 
 test("the workflow waits for npm, then logs in to the MCP Registry right before publishing", () => {
-  const yml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8");
+  // Normalise CRLF so the checks also pass on a Windows checkout (core.autocrlf).
+  const yml = readFileSync(new URL("../.github/workflows/publish.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const wait = yml.indexOf("- name: Wait for npm to show the new version");
   const poll = yml.indexOf('npm view "${name}@${version}" version --prefer-online');
   const login = yml.indexOf("- name: Authenticate to MCP Registry");
@@ -1106,7 +1109,7 @@ test("the workflow waits for npm, then logs in to the MCP Registry right before 
 });
 
 function assertIsLatestCheck(file) {
-  const yml = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
+  const yml = readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const login = yml.indexOf("- name: Authenticate to MCP Registry");
   const publish = yml.indexOf("- name: Publish server to MCP Registry");
   const check = yml.indexOf("- name: Check the registry lists this version as latest");

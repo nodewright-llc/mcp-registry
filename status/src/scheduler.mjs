@@ -77,13 +77,30 @@ export function selectBatch(candidates, { optouts = [], budget = MAX_PROBES_PER_
   return { batch, optedOut, deferred };
 }
 
+// True when the remote looked healthy before this probe: up or degraded with
+// no failure streak. Only these remotes count toward the breaker ratio, so
+// servers that are already failing (permanently dead hosts) can't trip it.
+export function wasHealthy(remote) {
+  return (remote?.state === "up" || remote?.state === "degraded") && (remote?.consecutive_failures ?? 0) === 0;
+}
+
+// True when the remote is already in a failure streak. Its failures are never
+// deferred by the breaker, so it reaches "down" on its normal schedule instead
+// of being re-queued every 5-10 minutes forever.
+export function inFailureStreak(remote) {
+  return (remote?.consecutive_failures ?? 0) > 0;
+}
+
 // True when this run looks like our own network problem: at least 30% of the
-// probes failed (with a minimum sample), or most canaries failed.
-export function breakerTripped(kinds, canaryKinds = []) {
-  const probed = kinds.filter((k) => k === "ok" || k === "fail" || k === "unexpected");
+// probes of previously healthy remotes failed (with a minimum sample of such
+// remotes), or most canaries failed. kinds and healthy are parallel arrays;
+// when healthy is omitted every probe counts (for unit tests of the ratio).
+export function breakerTripped(kinds, canaryKinds = [], healthy = null) {
+  const probed = kinds.filter((k, i) => (k === "ok" || k === "fail" || k === "unexpected") && (!healthy || healthy[i]));
   const failed = probed.filter((k) => k === "fail").length;
   if (probed.length >= BREAKER_MIN_SAMPLE && failed / probed.length >= BREAKER_FAILURE_RATIO) {
-    return { tripped: true, reason: `${failed} of ${probed.length} probes failed` };
+    const of = healthy ? "previously healthy probes" : "probes";
+    return { tripped: true, reason: `${failed} of ${probed.length} ${of} failed` };
   }
   if (canaryKinds.length > 0) {
     const canaryFails = canaryKinds.filter((k) => k === "fail").length;
@@ -174,7 +191,7 @@ export async function runProbeCycle(db, options = {}) {
   const remoteResults = results.slice(0, batch.length);
   const canaryKinds = results.slice(batch.length).map(classify);
   const kinds = remoteResults.map(classify);
-  const breaker = breakerTripped(kinds, canaryKinds);
+  const breaker = breakerTripped(kinds, canaryKinds, batch.map(wasHealthy));
 
   const updates = [];
   const checks = [];
@@ -192,8 +209,10 @@ export async function runProbeCycle(db, options = {}) {
       updates.push(deferredUpdate(remote, { now: finishedMs, rng }));
       return;
     }
-    if (breaker.tripped && kind === "fail") {
-      // Our own problem, most likely: do not advance any failure counter.
+    if (breaker.tripped && kind === "fail" && !inFailureStreak(remote)) {
+      // Our own problem, most likely: do not start a failure streak. Remotes
+      // already in a streak are not deferred, or a few dead hosts would be
+      // re-queued every 5-10 minutes and never reach "down".
       updates.push(deferredUpdate(remote, { now: finishedMs, rng }));
       return;
     }

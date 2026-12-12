@@ -13,6 +13,7 @@ import { runDaily, syncRegistry } from "../status/src/daily.mjs";
 import { isIndexable } from "../status/src/db.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { runProbeCycle } from "../status/src/scheduler.mjs";
+import { STATE_LABEL, effectiveState } from "../status/src/state.mjs";
 import { createFakeD1, loadSqlite, migrationFiles } from "../status/testing/fake-d1.mjs";
 
 const sqlite = await loadSqlite();
@@ -217,29 +218,174 @@ test("429 backs off per Retry-After (min 1 h), is not logged, and is skipped unt
   assert.equal(after.length, 1);
 });
 
-test("circuit breaker: >= 30% failures in a run records no failures and advances no counters", { skip }, async () => {
+test("circuit breaker: >= 30% of previously healthy failing defers their failures; streaks still advance", { skip }, async () => {
   const d = db();
-  for (let i = 0; i < 10; i++) addServer(d, { name: `cb.v${i}/m`, slug: `cb-v${i}--m`, remotes: [`https://cb${i}.example.com/mcp`] });
-  // Put one remote mid-streak to prove its counter does not move.
-  d.raw.prepare("UPDATE remotes SET state = 'degraded', consecutive_failures = 2, first_failure_at = ? WHERE url = 'https://cb0.example.com/mcp'").run(iso(T0 - 20 * MIN));
+  for (let i = 0; i < 11; i++) addServer(d, { name: `cb.v${i}/m`, slug: `cb-v${i}--m`, remotes: [`https://cb${i}.example.com/mcp`] });
+  // cb0-cb9 were healthy; cb10 is mid-streak (2 failures over 20 minutes).
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_checked_at = ?, first_checked_at = ?").run(iso(T0 - 30 * MIN), iso(T0 - 2 * HOUR));
+  d.raw.prepare("UPDATE remotes SET state = 'degraded', consecutive_failures = 2, first_failure_at = ? WHERE url = 'https://cb10.example.com/mcp'").run(iso(T0 - 20 * MIN));
   let summary;
   await withFetch(
-    (url) => (/cb[0-3]\./.test(url) ? unreachable() : oauth()),
+    (url) => (/cb([0-3]|10)\./.test(url) ? unreachable() : oauth()),
     async () => {
       summary = await runProbeCycle(d, { now: () => T0, rng });
     },
   );
   assert.equal(summary.breaker.tripped, true);
-  assert.match(summary.breaker.reason, /4 of 10/);
+  assert.match(summary.breaker.reason, /4 of 10 previously healthy/);
   const [cb0] = remotesOf(d, "cb.v0/m");
-  assert.equal(cb0.consecutive_failures, 2, "not advanced to 3");
-  assert.equal(cb0.state, "degraded", "not marked down");
-  assert.equal(cb0.last_checked_at, null);
+  assert.equal(cb0.consecutive_failures, 0, "no streak started");
+  assert.equal(cb0.state, "up", "not degraded or down");
+  assert.equal(cb0.last_checked_at, iso(T0 - 30 * MIN));
   const wait = Date.parse(cb0.next_check_at) - T0;
   assert.ok(wait >= 5 * MIN && wait <= 10 * MIN, "retried soon");
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 0").get().n, 0);
+  // The remote already in a streak is not deferred: it reaches down on schedule.
+  const [cb10] = remotesOf(d, "cb.v10/m");
+  assert.equal(cb10.consecutive_failures, 3);
+  assert.equal(cb10.state, "down");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 0").get().n, 1, "only the streak failure is logged");
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 1").get().n, 6, "real successes are kept");
   assert.equal(d.raw.prepare("SELECT breaker FROM runs").get().breaker, 1);
+});
+
+// --- cron: breaker over a simulated day --------------------------------------------
+
+// Deterministic random source (mulberry32) so the 24 h simulations are stable.
+function seeded(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const fleetHost = (i) => `fleet${i}.example.com`;
+
+// total tier-1 remotes on their own hosts; runs the */5 cron for `hours`.
+// isDead(i, nowMs) decides each probe. Returns per-host probe counts.
+async function simulateFleet(d, { total, hours = 24, isDead, seed = 1, canaries = [], canaryDead = () => false }) {
+  for (let i = 0; i < total; i++) addServer(d, { name: `fleet.v${i}/m`, slug: `fleet-v${i}--m`, tier: 1, remotes: [`https://${fleetHost(i)}/mcp`] });
+  const random = seeded(seed);
+  let nowMs = T0;
+  const probes = new Map();
+  const states = [];
+  await withFetch(
+    (url) => {
+      const host = new URL(url).hostname;
+      const m = /^fleet(\d+)\./.exec(host);
+      if (!m) return canaryDead(nowMs) ? unreachable() : oauth();
+      const i = Number(m[1]);
+      probes.set(i, (probes.get(i) ?? 0) + 1);
+      return isDead(i, nowMs) ? unreachable() : oauth();
+    },
+    async () => {
+      for (let run = 0; run < hours * 12; run++) {
+        nowMs = T0 + run * 5 * MIN;
+        await runProbeCycle(d, { now: () => nowMs, rng: random, canaries });
+        states.push({ at: nowMs, rows: d.raw.prepare("SELECT r.host, r.state, r.consecutive_failures FROM remotes r").all().map((r) => ({ ...r })) });
+      }
+    },
+  );
+  return { probes, states, endMs: nowMs };
+}
+
+for (const deadCount of [6, 9, 12]) {
+  test(`a permanently dead ${deadCount} of 59 fleet: dead servers reach down, the breaker never trips, no extra probes`, { skip }, async () => {
+    const d = db();
+    const MID = 20; // a healthy server that dies 1 hour in
+    const dies = T0 + HOUR;
+    const isDead = (i, nowMs) => i < deadCount || (i === MID && nowMs >= dies);
+    const { probes, states, endMs } = await simulateFleet(d, { total: 59, isDead, seed: deadCount });
+    assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs WHERE breaker = 1").get().n, 0, "breaker never trips");
+    assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 288);
+    const rows = d.raw.prepare("SELECT r.*, s.tier FROM remotes r JOIN servers s ON s.name = r.server_name").all().map((r) => ({ ...r }));
+    for (const r of rows) {
+      const i = Number(/^fleet(\d+)\./.exec(r.host)[1]);
+      const label = STATE_LABEL[effectiveState(r, r.tier, endMs)];
+      if (isDead(i, endMs)) assert.equal(label, "Not reachable", r.host);
+      else assert.equal(label, "Up", r.host);
+    }
+    // Dead ones are down within 2 hours; the one that died at 1 h within 2 h of dying.
+    const downBy = (host) => states.find((s) => s.rows.find((r) => r.host === host).state === "down")?.at;
+    for (let i = 0; i < deadCount; i++) {
+      const at = downBy(fleetHost(i));
+      assert.ok(at !== undefined && at - T0 <= 2 * HOUR, `${fleetHost(i)} down at ${at && (at - T0) / MIN} min`);
+    }
+    const midDown = downBy(fleetHost(MID));
+    assert.ok(midDown !== undefined && midDown > dies && midDown - dies <= 2 * HOUR, `mid-run death down after ${midDown && (midDown - dies) / MIN} min`);
+    // Dead hosts are not probed more often than healthy ones (about 48/day each).
+    const healthy = [...probes].filter(([i]) => !isDead(i, endMs)).map(([, n]) => n);
+    const dead = [...probes].filter(([i]) => i < deadCount).map(([, n]) => n);
+    const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+    assert.ok(Math.max(...dead) <= Math.max(...healthy) + 2, `dead max ${Math.max(...dead)} vs healthy max ${Math.max(...healthy)}`);
+    assert.ok(mean(dead) <= mean(healthy) + 2, `dead mean ${mean(dead)} vs healthy mean ${mean(healthy)}`);
+    assert.ok(Math.max(...dead) <= 60, `dead host probed ${Math.max(...dead)} times in 24 h`);
+  });
+}
+
+for (const withCanaries of [false, true]) {
+  test(`a real mass local outage (everything fails for 30 min) trips the breaker and marks nothing down${withCanaries ? ", with canaries" : ""}`, { skip }, async () => {
+    const d = db();
+    const start = T0 + 2 * HOUR;
+    const end = start + 30 * MIN;
+    const outage = (nowMs) => nowMs >= start && nowMs < end;
+    const { states } = await simulateFleet(d, {
+      total: 59,
+      hours: 6,
+      isDead: (_i, nowMs) => outage(nowMs),
+      canaries: withCanaries ? ["https://canary1.example.net/mcp", "https://canary2.example.net/mcp"] : [],
+      canaryDead: outage,
+    });
+    const runs = d.raw.prepare("SELECT * FROM runs ORDER BY id").all().map((r) => ({ ...r, at: Date.parse(r.started_at) }));
+    const tripped = runs.filter((r) => r.breaker === 1);
+    assert.ok(tripped.length >= 5, `${tripped.length} tripped runs`);
+    assert.ok(tripped.every((r) => outage(r.at)), "trips only during the outage");
+    for (const s of states) assert.ok(s.rows.every((r) => r.state !== "down"), `nothing down at ${(s.at - T0) / MIN} min`);
+    const failures = d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE ok = 0").get().n;
+    if (withCanaries) {
+      assert.equal(failures, 0, "canaries catch every outage run, so no failure is recorded");
+    } else {
+      // Without canaries, only an outage run too small for the minimum sample
+      // (fewer than 5 previously healthy probes) can record failures.
+      const untripped = runs.filter((r) => outage(r.at) && r.breaker === 0);
+      assert.ok(untripped.every((r) => r.probed < 5), JSON.stringify(untripped));
+      assert.equal(failures, untripped.reduce((n, r) => n + r.failed, 0));
+    }
+    const last = states.at(-1).rows;
+    assert.ok(last.every((r) => r.state === "up" && r.consecutive_failures === 0), "all up after recovery");
+  });
+}
+
+test("a mass outage with dead servers present: > 30% of previously healthy failing trips it, dead ones still go down", { skip }, async () => {
+  const d = db();
+  // 30 remotes so one run probes them all: 6 dead from the start, then 9 of
+  // the 24 healthy (37.5%) fail together at 3 hours.
+  const at = T0 + 3 * HOUR;
+  const isDead = (i, nowMs) => i < 6 || (nowMs >= at && i >= 6 && i < 15);
+  await simulateFleet(d, { total: 30, hours: 3, isDead });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs WHERE breaker = 1").get().n, 0, "dead servers alone never trip it");
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(at - MIN));
+  let summary;
+  await withFetch((url) => (isDead(Number(/fleet(\d+)\./.exec(url)[1]), at) ? unreachable() : oauth()), async () => {
+    summary = await runProbeCycle(d, { now: () => at, rng });
+  });
+  assert.equal(summary.selected, 30);
+  assert.equal(summary.breaker.tripped, true);
+  assert.match(summary.breaker.reason, /9 of 24 previously healthy/);
+  const rows = d.raw.prepare("SELECT * FROM remotes").all().map((r) => ({ ...r }));
+  for (const r of rows) {
+    const i = Number(/^fleet(\d+)\./.exec(r.host)[1]);
+    if (i < 6) {
+      assert.equal(r.state, "down", `${r.host} stays down`);
+      assert.equal(r.last_checked_at, iso(at), `${r.host} was not deferred`);
+    } else {
+      assert.equal(r.state, "up", `${r.host} not marked down or degraded`);
+      assert.equal(r.consecutive_failures, 0, r.host);
+    }
+  }
 });
 
 test("below 30% failures, failures are recorded normally", { skip }, async () => {
@@ -616,10 +762,38 @@ test("responses are cached by canonical URL, and query strings can't bust the ca
   const second = await handleStatusRequest(new Request("https://mcp.nodewright.com/status?bust=2"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
   assert.equal(second.status, 200);
   assert.equal(d.stats.queries, 0, "served from cache without D1");
-  // 404s are not cached.
-  await handleStatusRequest(new Request("https://mcp.nodewright.com/status/nope"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
+  // 500s are not cached.
+  const broken = { prepare() { throw new Error("boom"); } };
+  await handleStatusRequest(new Request("https://mcp.nodewright.com/status/vendor/stripe"), { STATUS_DB: broken }, ctx, { now: () => T0, cache, onError: () => {} });
   await Promise.all(waits);
-  assert.equal(store.has("https://mcp.nodewright.com/status/nope"), false);
+  assert.equal(store.has("https://mcp.nodewright.com/status/vendor/stripe"), false);
+});
+
+test("an unknown server slug 404 is publicly cacheable and cached, so repeats skip D1", { skip }, async () => {
+  const d = siteDb();
+  const store = new Map();
+  const cache = {
+    async match(req) {
+      return store.get(req.url)?.clone();
+    },
+    async put(req, res) {
+      store.set(req.url, res);
+    },
+  };
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  const first = await handleStatusRequest(new Request("https://mcp.nodewright.com/status/nope--nope"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
+  await Promise.all(waits);
+  assert.equal(first.status, 404);
+  assert.equal(first.headers.get("cache-control"), "public, max-age=60");
+  assert.ok(store.has("https://mcp.nodewright.com/status/nope--nope"));
+  d.resetStats();
+  const second = await handleStatusRequest(new Request("https://mcp.nodewright.com/status/nope--nope?x=1"), { STATUS_DB: d }, ctx, { now: () => T0, cache });
+  assert.equal(second.status, 404);
+  assert.equal(second.headers.get("cache-control"), "public, max-age=60");
+  assert.equal(d.stats.queries, 0, "served from cache without D1");
+  // Without a cache the header is still there.
+  assert.equal((await get(d, "/status/nope--nope")).res.headers.get("cache-control"), "public, max-age=60");
 });
 
 test("an uncached server page reads few D1 rows", { skip }, async () => {
