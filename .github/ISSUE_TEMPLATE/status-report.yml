@@ -1,0 +1,26 @@
+name: Report a wrong MCP server status
+description: A server on mcp.nodewright.com/status shows the wrong state.
+title: "Wrong status: "
+labels: ["status-report"]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Status page URL
+      description: For example https://mcp.nodewright.com/status/com-example--mcp
+    validations:
+      required: true
+  - type: dropdown
+    id: shown
+    attributes:
+      label: What the page shows
+      options: ["Up", "Up (sign-in required)", "Degraded", "Not reachable", "Unknown", "Not checked"]
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What you see instead
+      description: When you checked and from where. Please don't post tokens or other secrets; this issue is public.
+    validations:
+      required: true
