@@ -16,6 +16,49 @@ https://mcp.nodewright.com/mcp
 
 It uses Streamable HTTP and is rate-limited to 60 requests per minute per client IP. It records anonymous aggregate query analytics. See [Privacy](#privacy) and [Remote endpoint](#remote-endpoint-streamable-http) for details.
 
+### One-click install (remote, no Node.js needed)
+
+[![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ%3D%3D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522nodewright-mcp-registry%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fmcp.nodewright.com%252Fmcp%2522%257D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_Server-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522nodewright-mcp-registry%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fmcp.nodewright.com%252Fmcp%2522%257D)
+
+Each button opens the client, which shows the server and asks you to confirm before adding it. The buttons go through `cursor.com` and `vscode.dev` because GitHub does not link `cursor://` or `vscode:` URLs directly. The direct deep links, if you want to paste them into a browser:
+
+| Client | Deep link |
+| --- | --- |
+| Cursor | `cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ%3D%3D` (config is base64 of `{"url":"https://mcp.nodewright.com/mcp"}`) |
+| VS Code | `vscode:mcp/install?%7B%22name%22%3A%22nodewright-mcp-registry%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D` |
+
+**VS Code** config, if you prefer a file (`.vscode/mcp.json` in a workspace, or **MCP: Open User Configuration**):
+
+```json
+{
+  "servers": {
+    "nodewright-mcp-registry": {
+      "type": "http",
+      "url": "https://mcp.nodewright.com/mcp"
+    }
+  }
+}
+```
+
+**Claude Desktop without custom connectors:** if your Claude Desktop does not offer Settings → Connectors → Add custom connector, bridge to the remote endpoint with [mcp-remote](https://www.npmjs.com/package/mcp-remote) in `claude_desktop_config.json` (this one does need Node.js, to run the bridge):
+
+```json
+{
+  "mcpServers": {
+    "nodewright-mcp-registry": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.nodewright.com/mcp"]
+    }
+  }
+}
+```
+
+Opening https://mcp.nodewright.com/ in a browser shows the same buttons and configs.
+
+### Other clients and config files
+
 **Cursor** (`~/.cursor/mcp.json` or `.cursor/mcp.json` in a project):
 
 ```json
@@ -124,10 +167,11 @@ These tools only read the registry. Each result says that names, titles, descrip
 
 The same tools can run as a remote MCP server, so web apps that connect by URL can use them. It is stateless and read-only, needs no API key, and has no sessions: each `POST /mcp` carries one JSON-RPC message. CORS allows any origin, because the endpoint has no credentials or cookies to protect.
 
-The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Workers (free plan). `GET https://mcp.nodewright.com/` returns a short JSON description. The code is in this repo:
+The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Workers (free plan). `GET https://mcp.nodewright.com/` returns a short JSON description with the install links in `install`; a browser (an `Accept` header that asks for `text/html` and not JSON) gets a small HTML page with the same install buttons and configs. `GET /health` returns static JSON (`{"status":"ok","name":"mcp-registry","version":"..."}`, `Cache-Control: public, max-age=60`) for uptime checks and directory probes. It never calls the registry or runs a tool, so it only says the Worker is serving, not that the upstream registry is up. The code is in this repo:
 
 - `lib/core.mjs`: the tools, search, and official list, shared with the stdio server.
 - `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
+- `remote/landing.mjs`: the install links and the HTML page for `GET /`.
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
 - `remote/registry-cache.mjs`: the Worker's 5-minute caches of registry responses and finished search results.
 - `remote/analytics.mjs`: the Worker's optional aggregate query analytics (see [Privacy](#privacy)).
