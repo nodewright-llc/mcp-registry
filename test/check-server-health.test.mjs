@@ -81,7 +81,7 @@ function check(args, options = {}) {
 test("tools/list has check_server_health with read-only annotations and a required name", async () => {
   const tool = TOOLS.find((t) => t.name === "check_server_health");
   assert.ok(tool);
-  assert.deepEqual(tool.annotations, { readOnlyHint: true, openWorldHint: true });
+  assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
   assert.deepEqual(tool.inputSchema.required, ["name"]);
   assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["name", "version"]);
   assert.match(tool.description, /never takes a URL from you/);
@@ -94,7 +94,7 @@ test("tools/list has check_server_health with read-only annotations and a requir
     }),
   );
   const listed = (await res.json()).result.tools.find((t) => t.name === "check_server_health");
-  assert.deepEqual(listed.annotations, { readOnlyHint: true, openWorldHint: true });
+  assert.deepEqual(listed.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
 });
 
 // ------------------------------------------------------------------- SSRF
@@ -386,9 +386,30 @@ test("a hostname that resolves to a private address is blocked when a resolver i
   await withMockFetch(w.mock, async () => {
     const body = payloadOf(await check({ name: "io.github.someone/demo" }, { resolveHost: async () => ["93.184.216.34", "10.0.0.5"] }));
     assert.equal(body.remotes[0].authHint, "blocked");
-    assert.match(body.remotes[0].blockedReason, /resolves to an ipv4 private/);
+    assert.match(body.remotes[0].blockedReason, /resolves to ipv4 private/);
     assert.equal(w.probes.length, 0);
   });
+});
+
+test("a resolver error, an empty answer, or no answer blocks the probe (fail closed)", async () => {
+  const cases = [
+    [async () => { throw new Error("ENOTFOUND"); }, /hostname lookup failed/],
+    [async () => [], /hostname lookup returned no addresses/],
+    [async () => undefined, /hostname lookup returned no addresses/],
+    [async () => null, /hostname lookup returned no addresses/],
+  ];
+  for (const [resolveHost, expected] of cases) {
+    const w = world(
+      entry("io.github.someone/demo", [{ type: "streamable-http", url: "https://dns.example.com/mcp" }]),
+      async () => json({}),
+    );
+    await withMockFetch(w.mock, async () => {
+      const body = payloadOf(await check({ name: "io.github.someone/demo" }, { resolveHost }));
+      assert.equal(body.remotes[0].authHint, "blocked", String(expected));
+      assert.match(body.remotes[0].blockedReason, expected);
+      assert.equal(w.probes.length, 0);
+    });
+  }
 });
 
 // --------------------------------------------------------- server-level fields

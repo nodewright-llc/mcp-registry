@@ -12,7 +12,7 @@ One data point per tool call, and nothing else:
 | --- | --- | --- |
 | `index1` | tool | Tool name, such as `search_servers` |
 | `blob1` | tool | Tool name |
-| `blob2` | query | The search query, server name, or `list_servers` filters, lowercased, whitespace collapsed, emails and long token-like strings masked, cut to 100 characters |
+| `blob2` | query | The lowercased search text: the search query, server name, or `list_servers` filters, with whitespace collapsed, emails and 32+ character token-like strings masked, cut to 100 characters. It is stored in Cloudflare Analytics Engine for up to about 3 months. |
 | `blob3` | status | `ok`, `input_error`, `not_found`, `registry_http_error`, `registry_timeout`, `registry_error`, `cancelled`, `internal_error`, or `deadline` |
 | `blob4` | server_version | Package version of the Worker, such as `0.3.0` |
 | `double1` | result_count | Servers returned (`get_server`: 1; `check_server_health`: remotes checked) |
@@ -22,7 +22,7 @@ One data point per tool call, and nothing else:
 
 ## What is never recorded
 
-No IP address (`CF-Connecting-IP` or any other), no request headers, no user agent, no `Authorization` or other tokens, no cookies, no `Mcp-Session-Id` or other session or request ids, and no result contents. The data point is built from the tool name, its arguments, the result count, and the timing only; the code that writes it (`remote/analytics.mjs`) never sees the HTTP request. Analytics Engine also samples and keeps data for a limited time (3 months).
+No IP address (`CF-Connecting-IP` or any other), no request headers, no user agent, no `Authorization` or other tokens, no cookies, no `Mcp-Session-Id` or other session or request ids, and no result contents. The data point is built from the tool name, its arguments, the result count, and the timing only; the code that writes it (`remote/analytics.mjs`) never sees the HTTP request. Analytics Engine also samples its data and keeps it for up to about 3 months, including the lowercased search text in `blob2`.
 
 The rate limiter still reads the client IP to count requests, as before, but that value is not stored by this project.
 
