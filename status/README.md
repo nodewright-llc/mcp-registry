@@ -12,8 +12,8 @@ spike here can't take `/mcp` down, and each Worker deploys and rolls back on
 its own. Design: the spec this implements (§ numbers below), plus
 [docs/status.md](../docs/status.md) for methodology.
 
-**Status: not deployed.** Everything below under "Deploy" is for Ryan to run
-after review. Nothing in this branch touches Cloudflare.
+**Status: live** at https://mcp.nodewright.com/status. "Deploy" below lists
+the setup steps, for a redeploy or your own copy.
 
 ## What's here
 
