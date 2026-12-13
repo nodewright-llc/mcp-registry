@@ -6,6 +6,10 @@ Read-only MCP server for the official MCP Registry at https://registry.modelcont
 
 Author: NodeWright LLC. License: MIT.
 
+## Live MCP server status
+
+The Live MCP Server Status & Directory is at https://mcp.nodewright.com/status. It checks whether the remote endpoints of tracked servers from the official MCP Registry answer, as often as every 30 minutes for vendors' own servers, and each page has one-click installs. Methodology and opt-out: [docs/status.md](docs/status.md). To check one server on demand, use the [`check_server_health`](#live-health-checks-with-check_server_health) tool.
+
 ## Quick start
 
 The fastest way is the hosted endpoint: nothing to install, no API key, no sign-in.
@@ -17,6 +21,8 @@ https://mcp.nodewright.com/mcp
 It uses Streamable HTTP and is rate-limited to 60 requests per minute per client IP. It records anonymous aggregate query analytics. See [Privacy](#privacy) and [Remote endpoint](#remote-endpoint-streamable-http) for details.
 
 ### One-click install (remote, no Node.js needed)
+
+Install page: [mcp.nodewright.com](https://mcp.nodewright.com), with the buttons below and configs for other clients.
 
 [![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ%3D%3D)
 [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522nodewright-mcp-registry%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fmcp.nodewright.com%252Fmcp%2522%257D)
@@ -54,8 +60,6 @@ Each button opens the client, which shows the server and asks you to confirm bef
   }
 }
 ```
-
-Opening https://mcp.nodewright.com/ in a browser shows the same buttons and configs.
 
 ### Other clients and config files
 
@@ -176,7 +180,7 @@ The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Wor
 - `remote/registry-cache.mjs`: the Worker's 5-minute caches of registry responses and finished search results.
 - `remote/analytics.mjs`: the Worker's optional aggregate query analytics (see [Privacy](#privacy)).
 - `lib/health.mjs`: the `check_server_health` probes and SSRF guard, shared by every mode.
-- `status/`: the Live MCP Server Status & Directory, a separate Cloudflare Worker for `https://mcp.nodewright.com/status` (not deployed yet). Methodology and opt-out: [docs/status.md](docs/status.md); setup: [status/README.md](status/README.md).
+- `status/`: the Live MCP Server Status & Directory, live at https://mcp.nodewright.com/status. It is a separate Cloudflare Worker. Methodology and opt-out: [docs/status.md](docs/status.md); setup: [status/README.md](status/README.md).
 - `remote/node.mjs`: a Node runner for local testing.
 
 Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry` only runs the stdio server.
