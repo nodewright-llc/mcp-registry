@@ -4,11 +4,20 @@
 // before this "excel" listed ai.beexcellent/excellent (a restaurant tool) first.
 // The names below are real registry names from the "excel", "pdf", "shopify"
 // and "amazon" searches seen on the hosted server on Dec 12, 2026.
+// Hand-run endpoint checks (lib/endpoint-checks.mjs) come before the name
+// match. The name-match tests run at a time when every check has expired, so
+// only the name decides; the endpoint tests set the time inside the window.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { UNTRUSTED_THIRD_PARTY_LABEL, executeToolCall } from "../server.mjs";
+import { CHECK_MAX_AGE_DAYS, ENDPOINT_CHECKS, UNCHECKED_RANK, endpointRank } from "../lib/endpoint-checks.mjs";
+
+// Long after every check in ENDPOINT_CHECKS has expired.
+const CHECKS_EXPIRED = Date.parse("2100-01-01");
+// The day after the Dec 14, 2026 checks.
+const CHECKS_FRESH = Date.parse("2026-12-15T12:00:00Z");
 
 const OFFICIAL_META = "io.modelcontextprotocol.registry/official";
 
@@ -47,10 +56,10 @@ function withMockFetch(mock, fn) {
   return run;
 }
 
-async function searchNames(names, query, extra = {}) {
+async function searchNames(names, query, now = CHECKS_EXPIRED) {
   let found;
   await withMockFetch(registryOf(names), async () => {
-    const outcome = await executeToolCall("search_servers", { query, ...extra });
+    const outcome = await executeToolCall("search_servers", { query }, { now });
     const text = outcome.result.content[0].text;
     assert.equal(outcome.result.isError, false, text);
     found = JSON.parse(text.slice(UNTRUSTED_THIRD_PARTY_LABEL.length + 1));
@@ -149,4 +158,73 @@ test("a query with no word to match keeps the order by name", async () => {
     "io.github.b/mcp",
     "io.github.c/mcpx",
   ]);
+});
+
+test("endpoint checks: dead servers drop below unchecked ones, sign-in below no sign-in", async () => {
+  // Real "pdf" names: docwand did not answer; brewmypdf and faceabot did.
+  const pdfNames = ["app.docwand/pdf", "com.brewmypdf/pdf", "com.faceabot/pdf", "com.ifillpdf/pdf", "ai.cybernative/pdf-check"];
+  const pdf = await searchNames(pdfNames, "pdf", CHECKS_FRESH);
+  assert.deepEqual(pdf.servers.map((server) => server.name), [
+    "com.brewmypdf/pdf",
+    "com.faceabot/pdf",
+    "com.ifillpdf/pdf",
+    "ai.cybernative/pdf-check",
+    "app.docwand/pdf",
+  ]);
+  // Real "shopify" names: universalmcp asks for a sign-in, so it ranks after
+  // the two that answered without one, but before unchecked servers.
+  const shopifyNames = ["ai.sprites/shopify", "app.universalmcp/shopify", "com.hasdata/shopify", "com.insightfulpipe/shopify"];
+  const shopify = await searchNames(shopifyNames, "shopify", CHECKS_FRESH);
+  assert.deepEqual(shopify.servers.map((server) => server.name), [
+    "ai.sprites/shopify",
+    "com.hasdata/shopify",
+    "app.universalmcp/shopify",
+    "com.insightfulpipe/shopify",
+  ]);
+  // A checked package-only server counts as working without a sign-in.
+  const excelNames = ["app.universalmcp/microsoft-excel", "com.myclawn/excel", "io.github.sezzlee/excel", "io.github.a/excel"];
+  const excel = await searchNames(excelNames, "excel", CHECKS_FRESH);
+  assert.deepEqual(excel.servers.map((server) => server.name), [
+    "com.myclawn/excel",
+    "io.github.sezzlee/excel",
+    "app.universalmcp/microsoft-excel",
+    "io.github.a/excel",
+  ]);
+});
+
+test("endpoint checks expire, and never outrank an official server", async () => {
+  const pdfNames = ["app.docwand/pdf", "com.brewmypdf/pdf", "com.faceabot/pdf"];
+  const old = await searchNames(pdfNames, "pdf", CHECKS_FRESH + (CHECK_MAX_AGE_DAYS + 1) * 24 * 60 * 60 * 1000);
+  assert.deepEqual(old.servers.map((server) => server.name), ["app.docwand/pdf", "com.brewmypdf/pdf", "com.faceabot/pdf"]);
+
+  // "microsoft" is an allowlisted vendor (com.microsoft). The sign-in-checked
+  // app.universalmcp/microsoft-excel never passes Microsoft's own server.
+  const microsoft = await searchNames(["app.universalmcp/microsoft-excel", "com.microsoft/workiq-wordserver"], "microsoft", CHECKS_FRESH);
+  assert.deepEqual(microsoft.servers.map((server) => [server.name, server.official]), [
+    ["com.microsoft/workiq-wordserver", true],
+    ["app.universalmcp/microsoft-excel", false],
+  ]);
+});
+
+test("endpointRank: states, unknown names, bad dates and checks from the future", () => {
+  const checks = new Map([
+    ["a/open", { state: "open", checkedAt: "2026-12-14" }],
+    ["a/pkg", { state: "package", checkedAt: "2026-12-14" }],
+    ["a/signin", { state: "signin", checkedAt: "2026-12-14" }],
+    ["a/dead", { state: "dead", checkedAt: "2026-12-14" }],
+    ["a/odd", { state: "maybe", checkedAt: "2026-12-14" }],
+    ["a/nodate", { state: "dead", checkedAt: "soon" }],
+    ["a/later", { state: "dead", checkedAt: "2027-06-01" }],
+  ]);
+  const rank = (name) => endpointRank(name, CHECKS_FRESH, checks);
+  assert.deepEqual(
+    ["a/open", "a/pkg", "a/signin", "a/dead", "a/odd", "a/nodate", "a/later", "a/none", null].map(rank),
+    [0, 0, 1, 3, UNCHECKED_RANK, UNCHECKED_RANK, UNCHECKED_RANK, UNCHECKED_RANK, UNCHECKED_RANK],
+  );
+  // Every shipped entry has a known state and a valid date.
+  for (const [name, check] of ENDPOINT_CHECKS) {
+    assert.ok(["open", "package", "signin", "dead"].includes(check.state), name);
+    assert.ok(Number.isFinite(Date.parse(check.checkedAt)), name);
+    assert.match(name, /^[^/]+\/[^/]+$/, name);
+  }
 });

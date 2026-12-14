@@ -472,6 +472,7 @@ test("npm pack lists only the server files", () => {
     "README.md",
     "bin/nodewright-mcp-registry.mjs",
     "lib/core.mjs",
+    "lib/endpoint-checks.mjs",
     "lib/health.mjs",
     "package.json",
     "server.mjs",
