@@ -2,7 +2,7 @@
 // value that reaches HTML goes through esc() or attr(); JSON-LD goes through
 // jsonLd(), which also escapes "<" so registry text can't close the <script>.
 
-import { ABOUT_URL, ORIGIN, REPO_URL } from "./config.mjs";
+import { ABOUT_URL, GLAMA_URL, ORIGIN, REPO_URL } from "./config.mjs";
 
 const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" };
 
@@ -98,7 +98,7 @@ ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 ${body}
 <footer>
 <p>${DISCLAIMER.map(esc).join(" ")}</p>
-<p>Run by NodeWright LLC. Registry text is publisher-supplied and shown as-is (escaped). <a href="${attr(ABOUT_URL)}">Methodology and opt-out</a> · <a href="/status">All status</a> · <a href="${attr(REPO_URL)}" rel="noopener">Source</a></p>
+<p>Run by NodeWright LLC. Registry text is publisher-supplied and shown as-is (escaped). <a href="${attr(ABOUT_URL)}">Methodology and opt-out</a> · <a href="/status">All status</a> · <a href="${attr(REPO_URL)}" rel="noopener">Source</a> · <a href="${attr(GLAMA_URL)}" rel="noopener">Glama</a></p>
 </footer>
 </body>
 </html>`;

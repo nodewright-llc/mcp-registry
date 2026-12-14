@@ -11,6 +11,7 @@ export const MCP_ENDPOINT = `${ORIGIN}/mcp`;
 export const ABOUT_URL = `${ORIGIN}/status/about`;
 export const STATUS_USER_AGENT = `NodeWright-MCP-Status/1.0 (+${ABOUT_URL})`;
 export const REPO_URL = "https://github.com/nodewright-llc/mcp-registry";
+export const GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.nodewright-llc/mcp-registry";
 
 // Probes per scheduled run, canaries included. 40 of the 50 external
 // subrequests, leaving headroom; D1 calls are internal and counted separately.
