@@ -116,29 +116,43 @@ function expectedRelease(name) {
   };
 }
 
-test("paging a broad search returns every server once, fully built, official first then by name", async () => {
+test("paging a broad search returns every server once, fully built, official first then by match and name", async () => {
   const calls = [];
   await withMockFetch(registry(NAMES, calls), async () => {
     const seen = [];
+    const windowServers = [];
+    const laterPages = [];
     let cursor;
     let pages = 0;
     do {
       const page = payload(await executeToolCall("search_servers", { query: "google", limit: 7, cursor }));
       for (const server of page.servers) assert.deepEqual(server, expectedRelease(server.name), server.name);
       seen.push(...page.servers);
+      // Pages with a total come from the ranked window (the first plain pages
+      // plus the namespace fetches); later pages are plain registry pages.
+      if (page.total !== null) windowServers.push(...page.servers);
+      else laterPages.push(page.servers);
       cursor = page.nextCursor;
       pages++;
     } while (cursor && pages < 100);
 
     const names = seen.map((server) => server.name);
     assert.equal(new Set(names).size, names.length, "no repeats");
-    const ranked = [...seen].sort((a, b) => {
+    assert.ok(laterPages.length > 0, "the search pages past the ranked window");
+    // Within each official flag: names after the slash that are "google", then
+    // ones that hold "google" as a whole word, then the rest (com.googleapis.evil/mcp).
+    const words = (name) => name.slice(name.indexOf("/") + 1).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const tier = (name) => (words(name).join("") === "google" ? 0 : words(name).includes("google") ? 1 : 2);
+    const order = (servers) => [...servers].sort((a, b) => {
       if (a.official !== b.official) return a.official ? -1 : 1;
+      if (tier(a.name) !== tier(b.name)) return tier(a.name) - tier(b.name);
       const x = a.name.toLowerCase();
       const y = b.name.toLowerCase();
       return x < y ? -1 : x > y ? 1 : 0;
-    });
-    assert.deepEqual(names, ranked.map((server) => server.name), "official first, then by lowercased name");
+    }).map((server) => server.name);
+    assert.deepEqual(windowServers.map((server) => server.name), order(windowServers), "window: official first, then by match, then by name");
+    for (const page of laterPages) assert.deepEqual(page.map((server) => server.name), order(page), "each later page in the same order");
+    for (const page of laterPages) for (const server of page) assert.equal(server.official, false, server.name);
     // Every Google-namespace server is found, and only exact namespaces are official.
     assert.ok(names.includes("com.googleapis.run/mcp"));
     assert.equal(seen.find((s) => s.name === "io.github.google/gemini-mcp").official, true);

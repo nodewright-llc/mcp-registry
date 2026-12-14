@@ -1201,7 +1201,9 @@ test("a company search shows its own servers past the plain search window; a pro
   // never reach Google's own, which say nothing about Google.
   const google = ["io.github.google/aetherux", "io.github.google/agentmesh", "io.github.google/three-live"].map(named);
   for (const record of google) record.server.description = "Headless preview and 3D tools";
-  const nearby = [named("io.github.google-official/aetherux"), named("com.googleapis.evil/mcp"), named("com.googleapis.run/test-mcp")];
+  // The plain-search look-alike's name is the query itself, so it ranks right
+  // after the official servers and is on the first page.
+  const nearby = [named("io.github.google-official/google"), named("com.googleapis.evil/mcp"), named("com.googleapis.run/test-mcp")];
   const atlassian = [named("com.atlassian/atlassian-mcp-server"), named("com.atlassian/confluence-mcp")];
   atlassian[0].server.description = "Connect to Atlassian Jira, Confluence, and more.";
   atlassian[1].server.description = "Confluence pages.";
@@ -1230,7 +1232,7 @@ test("a company search shows its own servers past the plain search window; a pro
     );
     // Look-alikes stay unofficial: one from the plain search, and two from the
     // shared com.googleapis. fetch that are not allowlisted or are test entries.
-    assert.equal(byName.get("io.github.google-official/aetherux").official, false);
+    assert.equal(byName.get("io.github.google-official/google").official, false);
     assert.ok(!byName.has("com.googleapis.evil/mcp"));
     assert.ok(!byName.has("com.googleapis.run/test-mcp"));
     for (const server of body.servers.slice(3)) assert.equal(server.official, false, server.name);

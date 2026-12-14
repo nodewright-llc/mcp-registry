@@ -172,7 +172,7 @@ test("the key is the normalized arguments plus a cache version and the package v
   assert.notEqual(key, searchResultKey("googl", 10, undefined));
   const parsed = JSON.parse(key);
   assert.equal(parsed[0], "search_servers");
-  assert.equal(parsed[1], "1");
+  assert.equal(parsed[1], "2");
   assert.equal(parsed[2], getPackageVersion());
   const original = getPackageVersion();
   setPackageVersion("9.9.9");
