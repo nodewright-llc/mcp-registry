@@ -217,6 +217,15 @@ test("every page carries the footer disclaimer", () => {
   }
 });
 
+test("every page footer links to the server's Glama connector page", () => {
+  for (const html of [page(), renderAbout().html, renderNotFound(), renderOverview({ servers: [], nowMs: NOW }).html]) {
+    assert.match(
+      html,
+      /<a href="https:\/\/glama\.ai\/mcp\/connectors\/io\.github\.nodewright-llc\/mcp-registry" rel="noopener">Glama<\/a>/,
+    );
+  }
+});
+
 // --- install buttons ------------------------------------------------------------------
 
 test("NodeWright install links point at the hosted /mcp endpoint for every client", () => {
