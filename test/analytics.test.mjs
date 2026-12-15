@@ -182,21 +182,21 @@ test("match_tier: best of the top 3 results, from names and official flags only"
     matchTierOf("search_servers", { servers, count: servers.length, officialFor }, true);
   const s = (name, official = false) => ({ name, official });
   // Official server, or a name that is the query: found.
-  assert.equal(search("stripe", [s("ai.other/payments"), s("com.stripe/mcp", true)], "stripe"), MATCH_EXACT);
-  assert.equal(search("excel", [s("ai.beexcellent/excellent"), s("com.myclawn/excel")], "excel"), MATCH_EXACT);
+  assert.equal(search("payfast", [s("ai.other/payments"), s("com.payfast/mcp", true)], "payfast"), MATCH_EXACT);
+  assert.equal(search("ledger", [s("ai.beledgerlent/ledgerlent"), s("com.myclawn/ledger")], "ledger"), MATCH_EXACT);
   // Whole words in the name after the slash: found.
-  assert.equal(search("excel", [s("ai.beexcellent/excellent"), s("com.x/pdf-to-excel")], "excel"), MATCH_WORDS);
+  assert.equal(search("ledger", [s("ai.beledgerlent/ledgerlent"), s("com.x/pdf-to-ledger")], "ledger"), MATCH_WORDS);
   // Only substring hits (or a hit only in the namespace): results, but not found.
-  assert.equal(search("excel", [s("ai.beexcellent/excellent"), s("so.excellent/scan")], "excel"), MATCH_SUBSTRING);
+  assert.equal(search("ledger", [s("ai.beledgerlent/ledgerlent"), s("so.ledgerlent/scan")], "ledger"), MATCH_SUBSTRING);
   assert.equal(search("pdf", [s("chat.pdf/mcp")], "pdf"), MATCH_SUBSTRING);
   // Only the top 3 count.
-  const late = [s("a.x/excellent"), s("b.x/excellent"), s("c.x/excellent"), s("d.x/excel")];
-  assert.equal(search("excel", late, "excel"), MATCH_SUBSTRING);
+  const late = [s("a.x/ledgerlent"), s("b.x/ledgerlent"), s("c.x/ledgerlent"), s("d.x/ledger")];
+  assert.equal(search("ledger", late, "ledger"), MATCH_SUBSTRING);
   // No results, no key, failed calls and other tools.
   assert.equal(search("nothing", [], "nothing"), MATCH_NO_RESULTS);
   assert.equal(search("ab", [s("a.x/ab")], null), MATCH_SUBSTRING);
-  assert.equal(matchTierOf("search_servers", { servers: [s("com.x/excel")], officialFor: "excel" }, false), MATCH_NONE_RECORDED);
-  assert.equal(matchTierOf("list_servers", { servers: [s("com.x/excel")], officialFor: "excel" }, true), MATCH_NONE_RECORDED);
+  assert.equal(matchTierOf("search_servers", { servers: [s("com.x/ledger")], officialFor: "ledger" }, false), MATCH_NONE_RECORDED);
+  assert.equal(matchTierOf("list_servers", { servers: [s("com.x/ledger")], officialFor: "ledger" }, true), MATCH_NONE_RECORDED);
   assert.equal(matchTierOf("search_servers", null, true), MATCH_NO_RESULTS);
 });
 

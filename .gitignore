@@ -4,4 +4,7 @@ node_modules/
 .DS_Store
 .wrangler/
 status/seed.sql
+rows.json
+agents.json
+owner.json
 .scratch/

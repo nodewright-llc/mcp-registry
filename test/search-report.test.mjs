@@ -2,16 +2,27 @@
 // only: real search text never goes in this repository.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { buildReport, foundOf, isProbeQuery, toMarkdown } from "../scripts/search-report.mjs";
+import { buildReport, foundOf, isProbeQuery, isUnmistakableProbe, parseTime, readJson, toMarkdown } from "../scripts/search-report.mjs";
 
 const FROM = "2030-01-07T07:00:00Z";
 const TO = "2030-01-14T07:00:00Z";
 
-function row(timestamp, tool, query, { status = "ok", results = 5, tier = 0, si = 1 } = {}) {
-  return { timestamp, blob1: tool, blob2: query, blob3: status, double1: results, double5: tier, _sample_interval: si };
+function row(timestamp, tool, query, { status = "ok", results = 5, tier = 0, si = 1, latency = 0 } = {}) {
+  return { timestamp, blob1: tool, blob2: query, blob3: status, double1: results, double2: latency, double5: tier, _sample_interval: si };
 }
+
+// "YYYY-MM-DD HH:MM:SS" in UTC, as Analytics Engine writes it.
+function stamp(ms) {
+  return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+}
+
+const HOUR = 3_600_000;
+const FIREFOX = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
 
 test("probe queries are recognized; real words are not", () => {
   for (const q of ["test", "hello world", "zzqq-no-such-thing", "xkcdqwrt"]) assert.equal(isProbeQuery(q), true, q);
@@ -71,7 +82,7 @@ test("bots, owner, people and unsure sessions are split, and empty searches are 
   assert.equal(report.unsureNotFound, 1);
   assert.equal(report.malformedSearchCalls, 1);
   assert.deepEqual(report.topEmpty, [["booking", 3], ["invoices", 1], ["scheduling", 1]]);
-  assert.equal(report.killCheck.onTrack, false);
+  assert.equal(report.killCheck, null);
   const text = toMarkdown(report);
   assert.match(text, /likely human 6 in 2 session/);
   assert.match(text, /- booking \(3\)/);
@@ -97,4 +108,249 @@ test("a bot user agent overrides the row rules; a browser with preflight counts 
   assert.equal(report.bot, 2);
   assert.equal(report.human, 1);
   assert.equal(report.unsure, 0);
+});
+
+test("kill check appears only when a target is given", () => {
+  // Two sessions of three different real queries each: 6 likely-human searches.
+  const rows = [
+    row("2030-01-08 10:00:00", "search_servers", "calendar", { tier: 1 }),
+    row("2030-01-08 10:00:20", "search_servers", "scheduling", { tier: 2 }),
+    row("2030-01-08 10:00:40", "search_servers", "booking", { tier: 3 }),
+    row("2030-01-09 10:00:00", "search_servers", "invoices", { tier: 1 }),
+    row("2030-01-09 10:00:20", "search_servers", "billing", { tier: 2 }),
+    row("2030-01-09 10:00:40", "search_servers", "receipts", { tier: 4, results: 0 }),
+  ];
+
+  const none = buildReport({ rows, from: FROM, to: TO });
+  assert.equal(none.human, 6);
+  assert.equal(none.killCheck, null);
+  assert.doesNotMatch(toMarkdown(none), /Kill check/);
+
+  const met = buildReport({ rows, from: FROM, to: TO, killCheckTarget: 5 });
+  assert.deepEqual(met.killCheck, { target: 5, label: null, met: true });
+  assert.match(toMarkdown(met), /^Kill check: 6 likely-human searches vs a target of 5 a week \(met\)$/m);
+
+  // The CLI passes the target as a string.
+  const notMet = buildReport({ rows, from: FROM, to: TO, killCheckTarget: "7", killCheckLabel: "by 2030-03-01" });
+  assert.deepEqual(notMet.killCheck, { target: 7, label: "by 2030-03-01", met: false });
+  assert.match(toMarkdown(notMet), /^Kill check: 6 likely-human searches vs a target of 7 a week by 2030-03-01 \(not met\)$/m);
+
+  for (const bad of [0, -1, "abc"]) {
+    assert.throws(() => buildReport({ rows, from: FROM, to: TO, killCheckTarget: bad }), /kill-check-target/, String(bad));
+  }
+});
+
+test("short consonant-only searches are real; only long mashes and known probes are probes", () => {
+  for (const q of ["grpc", "smtp", "mqtt", "pdf mcp", "k8s mcp"]) assert.equal(isProbeQuery(q), false, q);
+  for (const q of ["test", "hello world", "zzqqxx", "xkcdqwrt"]) assert.equal(isProbeQuery(q), true, q);
+  // A keyboard mash is only a soft probe; "hello world" is unmistakable.
+  assert.equal(isUnmistakableProbe("xkcdqwrt"), false);
+  assert.equal(isUnmistakableProbe("hello world"), true);
+
+  // A browser with CORS preflight searching a mash, then a real acronym: a person.
+  const soft = buildReport({
+    rows: [
+      row("2030-01-08 10:00:00", "search_servers", "xkcdqwrt", { tier: 4, results: 0 }),
+      row("2030-01-08 10:00:30", "search_servers", "grpc", { tier: 1 }),
+    ],
+    agents: [
+      { datetime: "2030-01-08T10:00:00Z", method: "OPTIONS", userAgent: FIREFOX },
+      { datetime: "2030-01-08T10:00:00Z", method: "POST", userAgent: FIREFOX },
+      { datetime: "2030-01-08T10:00:30Z", method: "OPTIONS", userAgent: FIREFOX },
+      { datetime: "2030-01-08T10:00:30Z", method: "POST", userAgent: FIREFOX },
+    ],
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(soft.human, 2);
+  assert.equal(soft.bot, 0);
+
+  // The same browser sending an unmistakable probe query: a bot.
+  const hard = buildReport({
+    rows: [row("2030-01-08 10:00:00", "search_servers", "hello world", { tier: 4, results: 0 })],
+    agents: [
+      { datetime: "2030-01-08T10:00:00Z", method: "OPTIONS", userAgent: FIREFOX },
+      { datetime: "2030-01-08T10:00:00Z", method: "POST", userAgent: FIREFOX },
+    ],
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(hard.bot, 1);
+  assert.equal(hard.human, 0);
+});
+
+test("sweep rule: parallel lookups of one real server are not a sweep; failed lookups and search sweeps are", () => {
+  const lookups = (status) => [
+    row("2030-01-08 10:00:10", "get_server", "acme/widgets", { status: status[0] }),
+    row("2030-01-08 10:00:10", "list_server_versions", "acme/widgets", { status: status[1] }),
+    row("2030-01-08 10:00:11", "check_server_health", "acme/widgets", { status: status[2] }),
+  ];
+  const search = row("2030-01-08 10:00:00", "search_servers", "widgets", { tier: 1 });
+
+  // (i) All three ok within 1 s after a search, no agent rows: opened a result.
+  const ok = buildReport({ rows: [search, ...lookups(["ok", "ok", "ok"])], from: FROM, to: TO });
+  assert.equal(ok.bot, 0);
+  assert.equal(ok.human, 1);
+
+  // One failed lookup among ok ones is still not a sweep.
+  const mixed = buildReport({ rows: [search, ...lookups(["ok", "not_found", "ok"])], from: FROM, to: TO });
+  assert.equal(mixed.bot, 0);
+  assert.equal(mixed.human, 1);
+
+  // (ii) The same three lookups all failing (any non-ok status) is a sweep. The
+  // search counters only count searches, so the session keeps its search to be
+  // visible; without the sweep it would be human, as in (i).
+  const failed = buildReport({ rows: [search, ...lookups(["not_found", "not_found", "registry_timeout"])], from: FROM, to: TO });
+  assert.equal(failed.bot, 1);
+  assert.equal(failed.human, 0);
+
+  // (iii) search_servers plus two lookups with the same argument within 5 s.
+  const swept = buildReport({
+    rows: [
+      row("2030-01-08 10:00:00", "search_servers", "acme-sweep", { tier: 3 }),
+      row("2030-01-08 10:00:02", "get_server", "acme-sweep", { status: "not_found" }),
+      row("2030-01-08 10:00:04", "check_server_health", "acme-sweep", { status: "ok" }),
+    ],
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(swept.bot, 1);
+
+  // (iv) The window starts at each row and covers 5 s (inclusive).
+  const spread = (seconds) =>
+    buildReport({
+      rows: [
+        row(`2030-01-08 10:00:${seconds[0]}`, "search_servers", "acme-spread", { tier: 3 }),
+        row(`2030-01-08 10:00:${seconds[1]}`, "get_server", "acme-spread", { status: "ok" }),
+        row(`2030-01-08 10:00:${seconds[2]}`, "check_server_health", "acme-spread", { status: "ok" }),
+      ],
+      from: FROM,
+      to: TO,
+    });
+  // 0, 4, 8 s: no 5 s window holds all three tools. One query, no follow-up: unsure.
+  const wide = spread(["00", "04", "08"]);
+  assert.equal(wide.bot, 0);
+  assert.equal(wide.unsure, 1);
+  // 3, 4, 7 s: the window anchored at 3 s holds all three.
+  assert.equal(spread(["03", "04", "07"]).bot, 1);
+  // 0, 2.5, 5 s: exactly 5 s still counts.
+  assert.equal(spread(["00", "02.500", "05"]).bot, 1);
+  // 0, 2.5, 5.001 s: neither window holds all three.
+  assert.equal(spread(["00", "02.500", "05.001"]).bot, 0);
+});
+
+test("a query repeated in separate sessions is a bot only on a regular schedule", () => {
+  const only = (timestamps, query) => timestamps.map((t) => row(t, "search_servers", query, { tier: 3 }));
+
+  // Irregular gaps (1 h, then 9 h): several people can search the same word.
+  const irregular = buildReport({
+    rows: only(["2030-01-08 01:00:00", "2030-01-08 02:00:00", "2030-01-08 11:00:00"], "stripe-ish"),
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(irregular.unsure, 3);
+  assert.equal(irregular.bot, 0);
+
+  // Every 6 h: a schedule.
+  const schedule = ["2030-01-09 00:00:00", "2030-01-09 06:00:00", "2030-01-09 12:00:00"];
+  const regular = buildReport({ rows: only(schedule, "weather-ish"), from: FROM, to: TO });
+  assert.equal(regular.bot, 3);
+
+  // A hosted agent's user agent wins over the repeat rule.
+  const hosted = buildReport({
+    rows: only(schedule, "weather-ish"),
+    agents: [{ datetime: "2030-01-09T06:00:00Z", method: "POST", userAgent: "Claude-User" }],
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(hosted.bot, 2);
+  assert.equal(hosted.human, 1);
+  assert.equal(hosted.humanSessions, 1);
+});
+
+test("user agents: inspection tools are bots, only exact hosted-agent names count as people", () => {
+  const one = [row("2030-01-08 10:00:00", "search_servers", "invoices", { tier: 1 })];
+  const two = [...one, row("2030-01-08 10:00:30", "search_servers", "billing", { tier: 1 })];
+  const at = (userAgent, rows) =>
+    buildReport({
+      rows,
+      agents: rows.map((r) => ({ datetime: r.timestamp, method: "POST", userAgent })),
+      from: FROM,
+      to: TO,
+    });
+
+  // Two real queries would make a person by the row rules; the user agent wins.
+  const inspection = at("Google-InspectionTool/1.0", two);
+  assert.equal(inspection.bot, 2);
+  assert.equal(inspection.human, 0);
+
+  // Not a hosted agent and not a bot: the row rules decide (one query: unsure).
+  const extended = at("Google-Extended", one);
+  assert.equal(extended.human, 0);
+  assert.equal(extended.unsure, 1);
+
+  assert.equal(at("Google", one).human, 1);
+  assert.equal(at("Claude-User/1.0", one).human, 1);
+});
+
+test("a week with a day or more of nothing logged is marked partial", () => {
+  const fromMs = parseTime(FROM);
+  const toMs = parseTime(TO);
+  const every4h = (startMs) => {
+    const rows = [];
+    for (let t = startMs, i = 0; t < toMs; t += 4 * HOUR, i++) rows.push(row(stamp(t), "search_servers", `query-${i}`, { tier: 1 }));
+    return rows;
+  };
+
+  const whole = buildReport({ rows: every4h(fromMs + HOUR), from: FROM, to: TO });
+  assert.equal(whole.partial, false);
+  assert.ok(whole.longestGap.hours <= 4, String(whole.longestGap.hours));
+  assert.doesNotMatch(toMarkdown(whole), /Partial week/);
+
+  const late = buildReport({ rows: every4h(fromMs + 72 * HOUR), from: FROM, to: TO });
+  assert.equal(late.partial, true);
+  assert.deepEqual(late.longestGap, { hours: 72, from: "2030-01-07T07:00:00.000Z", to: "2030-01-10T07:00:00.000Z" });
+  assert.match(toMarkdown(late), /Partial week: nothing was logged for 72 hours/);
+});
+
+test("timestamps with fractional seconds parse; bad input files and rows throw", () => {
+  const ms = Date.UTC(2030, 0, 12, 18, 0, 0, 123);
+  assert.equal(parseTime("2030-01-12 18:00:00.123"), ms);
+  assert.equal(parseTime("2030-01-12T18:00:00.123Z"), ms);
+  assert.equal(parseTime("2030-01-12 18:00:00"), ms - 123);
+  assert.throws(() => parseTime("not a time"), /Bad timestamp/);
+
+  const dir = mkdtempSync(join(tmpdir(), "search-report-"));
+  try {
+    const file = (name, value) => {
+      const path = join(dir, name);
+      writeFileSync(path, JSON.stringify(value));
+      return path;
+    };
+    const sample = [row("2030-01-08 10:00:00", "search_servers", "calendar")];
+    assert.deepEqual(readJson(file("array.json", sample)), sample);
+    assert.deepEqual(readJson(file("data.json", { data: sample })), sample);
+    assert.throws(() => readJson(file("rows.json", { rows: [] })), /expected a JSON array/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  assert.throws(() => buildReport({ rows: [{ tool: "search_servers", query: "calendar" }], from: FROM, to: TO }), /Row 0/);
+  assert.throws(() => buildReport({ rows: [{ timestamp: "2030-01-08 10:00:00", query: "calendar" }], from: FROM, to: TO }), /Row 0/);
+});
+
+test("the agent window widens by the call's latency", () => {
+  const at = (latency) =>
+    buildReport({
+      rows: [row("2030-01-08 10:00:10", "search_servers", "invoices", { tier: 1, latency })],
+      // The request started 4 s before the call was logged.
+      agents: [{ datetime: "2030-01-08T10:00:06Z", method: "POST", userAgent: "Claude-User" }],
+      from: FROM,
+      to: TO,
+    });
+  const slow = at(5000);
+  assert.equal(slow.human, 1);
+  const fast = at(0);
+  assert.equal(fast.human, 0);
+  assert.equal(fast.unsure, 1);
 });
