@@ -105,6 +105,9 @@ pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 
 <p>Source, docs, and the local stdio version: <a href="https://github.com/nodewright-llc/mcp-registry">github.com/nodewright-llc/mcp-registry</a>. Machine-readable info: send this page's URL with <code>Accept: application/json</code>. Health: <a href="/health"><code>/health</code></a>.</p>
 <p>Not an official MCP project. The MCP Registry is a preview service with no SLA.</p>
+<footer>
+<a href="https://serverdex.io/server/io-github-nodewright-llc-mcp-registry?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="MCP Registry Search — listed on Serverdex" width="123" height="40" loading="lazy"></a>
+</footer>
 </body>
 </html>
 `;
