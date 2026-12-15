@@ -137,10 +137,13 @@ Run these from the `status/` folder. They touch your Cloudflare account.
 5. **(Optional) Canaries**: put up to 3 known-good public MCP URLs in
    `STATUS_CANARY_URLS` in `wrangler.toml` (comma-separated). Leave it empty
    to rely on the 30% breaker only.
-6. **Deploy** (creates the Worker, its two crons, and its routes):
-   ```sh
-   npx wrangler deploy
-   ```
+6. **Deploy** (creates the Worker, its two crons, and its routes): upload
+   `worker.mjs` and the modules it imports as an ES module Worker through the
+   Cloudflare API (Workers script upload), with the same name, compatibility
+   settings, `STATUS_DB` D1 binding, `STATUS_METRICS` binding and vars as
+   `status/wrangler.toml`. Then set the same two cron triggers and the routes
+   below. Record the new version id and the previous version id (for
+   rollback).
    The routes are `mcp.nodewright.com/status*`, `/sitemap.xml`,
    `/sitemap-status.xml` and `/robots.txt` in zone `nodewright.com`. Cloudflare
    gives Worker routes precedence over a Custom Domain on the same hostname, so
@@ -184,7 +187,9 @@ of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
 
 ### Roll back
 
-`npx wrangler rollback` (from `status/`) returns to the previous version. To
-take the status pages down completely, `npx wrangler delete` (from `status/`)
-removes this Worker, its routes and crons; `/mcp` is unaffected. The D1
-database stays until `npx wrangler d1 delete nodewright-mcp-status`.
+Redeploy the previous version (the id recorded at deploy) through the
+Cloudflare API, or from the Worker's Deployments page in the Cloudflare
+dashboard. To take the status pages down completely, delete the
+`nodewright-mcp-status` Worker in the dashboard or through the API; that
+removes its routes and crons, and `/mcp` is unaffected. The D1 database stays
+until it is deleted separately in the dashboard or through the API.
