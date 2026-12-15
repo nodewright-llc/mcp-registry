@@ -1,0 +1,544 @@
+{
+  "_about": [
+    "Labelled cases for every guessing rule in scripts/search-report.mjs, run by test/search-rules.test.mjs.",
+    "Made-up words and synthetic user agents only: never paste real search text or real log lines here.",
+    "Each case is one small week. rows use the report's own field names (timestamp, tool, query, status, latency, tier);",
+    "missing status is \"ok\", tier 1, results 1, latency 0. expect lists every session by its first timestamp",
+    "with the label and the exact why string the classifier must give."
+  ],
+  "from": "2030-01-07T07:00:00Z",
+  "to": "2030-01-14T07:00:00Z",
+  "cases": [
+    {
+      "id": "owner-list",
+      "rule": "owner list",
+      "note": "A session inside an owner window is ours.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "owner": [{ "from": "2030-01-08 09:59:00", "to": "2030-01-08 10:01:00" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "owner", "why": "on the owner list" }]
+    },
+    {
+      "id": "owner-beats-bot-ua",
+      "rule": "owner list",
+      "note": "The owner list is checked before any user agent.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "ExampleProbe/0.0 (+https://probe.example)" }],
+      "owner": [{ "from": "2030-01-08 09:59:00", "to": "2030-01-08 10:01:00" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "owner", "why": "on the owner list" }]
+    },
+    {
+      "id": "browser-preflight",
+      "rule": "BROWSER_UA with CORS preflight",
+      "note": "A browser that sent a preflight is a person.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [
+        { "datetime": "2030-01-08T09:59:59Z", "method": "OPTIONS", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" },
+        { "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "browser with CORS preflight" }]
+    },
+    {
+      "id": "browser-no-preflight",
+      "rule": "BROWSER_UA with CORS preflight",
+      "note": "Boundary: a browser string without a preflight proves nothing; the row rules decide.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "browser-ua-with-bot-token",
+      "rule": "BOT_UA before BROWSER_UA",
+      "note": "A browser-looking string that names a bot is a bot, even with a preflight.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [
+        { "datetime": "2030-01-08T09:59:59Z", "method": "OPTIONS", "userAgent": "Mozilla/5.0 (compatible; ExampleBot/0.0) Chrome/999.0" },
+        { "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Mozilla/5.0 (compatible; ExampleBot/0.0) Chrome/999.0" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "bot or probe user agent" }]
+    },
+    {
+      "id": "hosted-agent",
+      "rule": "HOSTED_AGENT_UA",
+      "note": "A hosted agent name as the whole first token is a person driving it.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Claude-User/0.0 (example)" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "hosted agent driven by a person" }]
+    },
+    {
+      "id": "hosted-agent-any-case",
+      "rule": "HOSTED_AGENT_UA",
+      "note": "Hosted agent names match in any case.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "chatgpt-user/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "hosted agent driven by a person" }]
+    },
+    {
+      "id": "mistake2-crawler-with-agent-token",
+      "rule": "BOT_UA before HOSTED_AGENT_UA",
+      "note": "Mistake 2: a crawler string that starts with a hosted agent name was counted as a person because the agent check ran before BOT_UA.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Google/0.0 (compatible; ExampleCrawler/0.0)" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "bot or probe user agent" }]
+    },
+    {
+      "id": "mistake2-agent-name-prefix",
+      "rule": "HOSTED_AGENT_UA whole first token",
+      "note": "Mistake 2: the loose \\b regex matched an agent name followed by a hyphen; only the whole first token counts.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Google-ExampleTool/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "bot-ua",
+      "rule": "BOT_UA",
+      "note": "Every request a bot user agent: bot, whatever the rows say.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:30", "tool": "search_servers", "query": "vornic widgets" }
+      ],
+      "agents": [
+        { "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "ExampleProbe/0.0 (+https://probe.example)" },
+        { "datetime": "2030-01-08T10:00:30Z", "method": "POST", "userAgent": "ExampleProbe/0.0 (+https://probe.example)" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "bot or probe user agent" }]
+    },
+    {
+      "id": "unknown-ua-falls-through",
+      "rule": "user agent rules give no verdict",
+      "note": "An unknown client string leaves the call to the row rules.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:30", "tool": "search_servers", "query": "vornic widgets" }
+      ],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "ExampleClient/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "2+ different real queries" }]
+    },
+    {
+      "id": "agent-window-before-edge",
+      "rule": "agent window (2 s before)",
+      "note": "Boundary: a request exactly 2 s before the logged call belongs to it.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:10", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:08.000Z", "method": "POST", "userAgent": "Claude-User/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:10", "label": "human", "why": "hosted agent driven by a person" }]
+    },
+    {
+      "id": "agent-window-before-outside",
+      "rule": "agent window (2 s before)",
+      "note": "Boundary: 2.001 s before is outside the window.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:10", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:07.999Z", "method": "POST", "userAgent": "Claude-User/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:10", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "agent-window-after-edge",
+      "rule": "agent window (1 s after)",
+      "note": "Boundary: a request exactly 1 s after the logged call belongs to it.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:10", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:11.000Z", "method": "POST", "userAgent": "Claude-User/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:10", "label": "human", "why": "hosted agent driven by a person" }]
+    },
+    {
+      "id": "agent-window-after-outside",
+      "rule": "agent window (1 s after)",
+      "note": "Boundary: 1.001 s after is outside the window.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:10", "tool": "search_servers", "query": "plimbo" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:11.001Z", "method": "POST", "userAgent": "Claude-User/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:10", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "agent-window-latency",
+      "rule": "agent window widens by latency",
+      "note": "A 5 s call can start 7 s before it is logged.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:10", "tool": "search_servers", "query": "plimbo", "latency": 5000 }],
+      "agents": [{ "datetime": "2030-01-08T10:00:03.000Z", "method": "POST", "userAgent": "Claude-User/0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:10", "label": "human", "why": "hosted agent driven by a person" }]
+    },
+    {
+      "id": "unmistakable-probe-beats-person",
+      "rule": "PROBE_QUERIES over a person's user agent",
+      "note": "A listed probe word wins even over a browser with a preflight.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "foobar" }],
+      "agents": [
+        { "datetime": "2030-01-08T09:59:59Z", "method": "OPTIONS", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" },
+        { "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "probe query" }]
+    },
+    {
+      "id": "soft-probe-does-not-beat-person",
+      "rule": "CONSONANT_RUN_RE under a person's user agent",
+      "note": "A keyboard mash is only a soft probe: a verified browser keeps the session human.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "zqrtvk", "tier": 4, "results": 0 },
+        { "timestamp": "2030-01-08 10:00:30", "tool": "search_servers", "query": "plimbo" }
+      ],
+      "agents": [
+        { "datetime": "2030-01-08T09:59:59Z", "method": "OPTIONS", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" },
+        { "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "Mozilla/5.0 (ExampleOS 0.0) Gecko/20100101 Firefox/999.0" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "browser with CORS preflight" }]
+    },
+    {
+      "id": "probe-list-word",
+      "rule": "PROBE_QUERIES",
+      "note": "A listed probe word with no user agent is a bot.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "asdf", "tier": 4, "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "probe query" }]
+    },
+    {
+      "id": "probe-list-trim-case",
+      "rule": "PROBE_QUERIES",
+      "note": "Probe words match after trimming and lower-casing.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "  FooBar ", "tier": 4, "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "probe query" }]
+    },
+    {
+      "id": "canary",
+      "rule": "CANARY_RE",
+      "note": "A does-not-exist canary is a probe.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo-does-not-exist", "tier": 4, "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "probe query" }]
+    },
+    {
+      "id": "consonant-run-6",
+      "rule": "CONSONANT_RUN_RE",
+      "note": "Boundary: 6 letters with no vowel is a keyboard mash.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "zqrtvk", "tier": 4, "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "probe query" }]
+    },
+    {
+      "id": "consonant-run-5",
+      "rule": "CONSONANT_RUN_RE",
+      "note": "Boundary: 5 letters with no vowel is still a real search.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "zqrtv", "tier": 4, "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "mistake1-four-letter-acronym",
+      "rule": "CONSONANT_RUN_RE (no vowel check)",
+      "note": "Mistake 1: a no-vowel rule with length >= 4 marked 4-letter protocol-style acronyms as probes.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "ZQRT" },
+        { "timestamp": "2030-01-08 10:00:30", "tool": "search_servers", "query": "plimbo" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "2+ different real queries" }]
+    },
+    {
+      "id": "three-letter-acronym",
+      "rule": "CONSONANT_RUN_RE (no vowel check)",
+      "note": "Boundary: a 3-letter acronym was never a probe.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "zqr" },
+        { "timestamp": "2030-01-08 10:00:30", "tool": "search_servers", "query": "plimbo" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "2+ different real queries" }]
+    },
+    {
+      "id": "sweep-with-search",
+      "rule": "sweep (search_servers in the window)",
+      "note": "search_servers plus two lookups with the same argument within 5 s.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo-sweep", "tier": 3 },
+        { "timestamp": "2030-01-08 10:00:02", "tool": "get_server", "query": "plimbo-sweep", "status": "not_found" },
+        { "timestamp": "2030-01-08 10:00:04", "tool": "check_server_health", "query": "plimbo-sweep" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "same argument swept across 3+ tools" }]
+    },
+    {
+      "id": "sweep-failed-lookups",
+      "rule": "sweep (every lookup failed)",
+      "note": "Three lookups of one argument, all failing, within 5 s.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:10", "tool": "get_server", "query": "acme/plimbo", "status": "not_found" },
+        { "timestamp": "2030-01-08 10:00:10", "tool": "list_server_versions", "query": "acme/plimbo", "status": "not_found" },
+        { "timestamp": "2030-01-08 10:00:11", "tool": "check_server_health", "query": "acme/plimbo", "status": "registry_timeout" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "same argument swept across 3+ tools" }]
+    },
+    {
+      "id": "mistake3-health-check-burst",
+      "rule": "sweep (lookups that worked)",
+      "note": "Mistake 3: any 3 tools in 5 s counted as a sweep, which caught a client checking one real server in parallel.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:10", "tool": "get_server", "query": "acme/plimbo" },
+        { "timestamp": "2030-01-08 10:00:10", "tool": "list_server_versions", "query": "acme/plimbo" },
+        { "timestamp": "2030-01-08 10:00:11", "tool": "check_server_health", "query": "acme/plimbo" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "opened a result it was shown" }]
+    },
+    {
+      "id": "sweep-one-failed-lookup",
+      "rule": "sweep (every lookup failed)",
+      "note": "Boundary: one failed lookup among ones that worked is not a sweep.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:10", "tool": "get_server", "query": "acme/plimbo" },
+        { "timestamp": "2030-01-08 10:00:10", "tool": "list_server_versions", "query": "acme/plimbo", "status": "not_found" },
+        { "timestamp": "2030-01-08 10:00:11", "tool": "check_server_health", "query": "acme/plimbo" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "opened a result it was shown" }]
+    },
+    {
+      "id": "sweep-window-edge",
+      "rule": "sweep window (5 s)",
+      "note": "Boundary: three tools exactly 5.000 s apart end to end are inside the window.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo-spread", "tier": 3 },
+        { "timestamp": "2030-01-08 10:00:02.500", "tool": "get_server", "query": "plimbo-spread" },
+        { "timestamp": "2030-01-08 10:00:05", "tool": "check_server_health", "query": "plimbo-spread" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "same argument swept across 3+ tools" }]
+    },
+    {
+      "id": "sweep-window-outside",
+      "rule": "sweep window (5 s)",
+      "note": "Boundary: 5.001 s end to end is outside the window.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo-spread", "tier": 3 },
+        { "timestamp": "2030-01-08 10:00:02.500", "tool": "get_server", "query": "plimbo-spread" },
+        { "timestamp": "2030-01-08 10:00:05.001", "tool": "check_server_health", "query": "plimbo-spread" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "sweep-two-tools",
+      "rule": "sweep (3+ tools)",
+      "note": "Boundary: two tools with the same argument are not a sweep.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo-pair", "tier": 3 },
+        { "timestamp": "2030-01-08 10:00:01", "tool": "get_server", "query": "plimbo-pair", "status": "not_found" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "lone-list-servers",
+      "rule": "lone list_servers",
+      "note": "A session of only list_servers calls.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "list_servers", "query": "" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "lone list_servers" }]
+    },
+    {
+      "id": "no-valid-search-lookup-only",
+      "rule": "no valid search",
+      "note": "A lookup with no search before it.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "get_server", "query": "acme/plimbo" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "no valid search" }]
+    },
+    {
+      "id": "no-valid-search-input-error",
+      "rule": "no valid search",
+      "note": "A search the server rejected as bad input is not a search.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo", "status": "input_error", "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "no valid search" }]
+    },
+    {
+      "id": "no-valid-search-empty-query",
+      "rule": "no valid search",
+      "note": "An empty query is not a search.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "", "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "no valid search" }]
+    },
+    {
+      "id": "repeat-scheduled",
+      "rule": "repeat (regular schedule)",
+      "note": "The same lone query every 6 h is a schedule.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 06:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 12:00:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "bot", "why": "same query on a regular schedule" },
+        { "at": "2030-01-09 06:00:00", "label": "bot", "why": "same query on a regular schedule" },
+        { "at": "2030-01-09 12:00:00", "label": "bot", "why": "same query on a regular schedule" }
+      ]
+    },
+    {
+      "id": "mistake4-repeat-irregular",
+      "rule": "repeat (not on a schedule)",
+      "note": "Mistake 4: any query repeated 3 times in a week was marked bot; irregular repeats can be several people.",
+      "rows": [
+        { "timestamp": "2030-01-09 01:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 02:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 11:00:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 01:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 02:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 11:00:00", "label": "unsure", "why": "repeated query, not on a schedule" }
+      ]
+    },
+    {
+      "id": "repeat-two-times",
+      "rule": "repeat (3+ sessions)",
+      "note": "Boundary: 2 lone sessions are not a repeat, however regular.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 06:00:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "unsure", "why": "single query, no follow-up" },
+        { "at": "2030-01-09 06:00:00", "label": "unsure", "why": "single query, no follow-up" }
+      ]
+    },
+    {
+      "id": "repeat-regularity-edge",
+      "rule": "repeat regularity (25% of the median gap)",
+      "note": "Boundary: gaps of 6 h and 8 h; median 8 h, off by exactly 25%: still a schedule.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 06:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 14:00:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "bot", "why": "same query on a regular schedule" },
+        { "at": "2030-01-09 06:00:00", "label": "bot", "why": "same query on a regular schedule" },
+        { "at": "2030-01-09 14:00:00", "label": "bot", "why": "same query on a regular schedule" }
+      ]
+    },
+    {
+      "id": "repeat-regularity-outside",
+      "rule": "repeat regularity (25% of the median gap)",
+      "note": "Boundary: gaps of 6 h and 8.1 h; off by more than 25%: not a schedule.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 06:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 14:06:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 06:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 14:06:00", "label": "unsure", "why": "repeated query, not on a schedule" }
+      ]
+    },
+    {
+      "id": "repeat-min-gap-edge",
+      "rule": "repeat (gap of 1 h or more)",
+      "note": "Boundary: exactly hourly is a schedule.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 01:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 02:00:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "bot", "why": "same query on a regular schedule" },
+        { "at": "2030-01-09 01:00:00", "label": "bot", "why": "same query on a regular schedule" },
+        { "at": "2030-01-09 02:00:00", "label": "bot", "why": "same query on a regular schedule" }
+      ]
+    },
+    {
+      "id": "repeat-min-gap-under",
+      "rule": "repeat (gap of 1 h or more)",
+      "note": "Boundary: every 59 min is too close together to call a schedule.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 00:59:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 01:58:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 00:59:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 01:58:00", "label": "unsure", "why": "repeated query, not on a schedule" }
+      ]
+    },
+    {
+      "id": "repeat-owner-excluded",
+      "rule": "repeat (owner sessions left out)",
+      "note": "Our own checks do not count toward a stranger's repeat.",
+      "rows": [
+        { "timestamp": "2030-01-09 00:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 06:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 12:00:00", "tool": "search_servers", "query": "vornic" }
+      ],
+      "owner": [
+        { "from": "2030-01-08 23:59:00", "to": "2030-01-09 00:01:00" },
+        { "from": "2030-01-09 05:59:00", "to": "2030-01-09 06:01:00" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 00:00:00", "label": "owner", "why": "on the owner list" },
+        { "at": "2030-01-09 06:00:00", "label": "owner", "why": "on the owner list" },
+        { "at": "2030-01-09 12:00:00", "label": "unsure", "why": "single query, no follow-up" }
+      ]
+    },
+    {
+      "id": "repeat-opener-session",
+      "rule": "repeat (only lone sessions)",
+      "note": "A session that opened a result is human even when its query is a common repeat.",
+      "rows": [
+        { "timestamp": "2030-01-09 01:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 02:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 11:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 20:00:00", "tool": "search_servers", "query": "vornic" },
+        { "timestamp": "2030-01-09 20:00:20", "tool": "get_server", "query": "acme/vornic" }
+      ],
+      "expect": [
+        { "at": "2030-01-09 01:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 02:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 11:00:00", "label": "unsure", "why": "repeated query, not on a schedule" },
+        { "at": "2030-01-09 20:00:00", "label": "human", "why": "opened a result it was shown" }
+      ]
+    },
+    {
+      "id": "two-real-queries",
+      "rule": "2+ different real queries",
+      "note": "Two different real searches in one session.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:30", "tool": "search_servers", "query": "vornic widgets", "tier": 4, "results": 0 }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "2+ different real queries" }]
+    },
+    {
+      "id": "single-query",
+      "rule": "single query, no follow-up",
+      "note": "One real search and nothing else.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "session-gap-inside",
+      "rule": "session gap (120 s)",
+      "note": "Boundary: 119.999 s apart is one session.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:01:59.999", "tool": "search_servers", "query": "vornic widgets" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "2+ different real queries" }]
+    },
+    {
+      "id": "session-gap-edge",
+      "rule": "session gap (120 s)",
+      "note": "Boundary: exactly 120 s apart starts a new session.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:02:00", "tool": "search_servers", "query": "vornic widgets" }
+      ],
+      "expect": [
+        { "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" },
+        { "at": "2030-01-08 10:02:00", "label": "unsure", "why": "single query, no follow-up" }
+      ]
+    },
+    {
+      "id": "opened-result",
+      "rule": "opened a result",
+      "note": "A search, then a lookup of a server by its full name.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:20", "tool": "get_server", "query": "acme/plimbo" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "opened a result it was shown" }]
+    },
+    {
+      "id": "lookup-without-slash",
+      "rule": "opened a result",
+      "note": "Boundary: a lookup argument with no slash is not a full server name, so not a follow-up.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "plimbo" },
+        { "timestamp": "2030-01-08 10:00:20", "tool": "get_server", "query": "plimbo" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    }
+  ]
+}

@@ -388,4 +388,20 @@ function main(argv) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(process.argv.slice(2));
 
-export { buildReport, foundOf, isProbeQuery, isUnmistakableProbe, parseTime, readJson, sessionsOf, toMarkdown };
+// classify, repeatsOf, toAgent, toOwner and toRow are exported only so
+// test/search-rules.test.mjs can check each session's label and reason.
+export {
+  buildReport,
+  classify,
+  foundOf,
+  isProbeQuery,
+  isUnmistakableProbe,
+  parseTime,
+  readJson,
+  repeatsOf,
+  sessionsOf,
+  toAgent,
+  toMarkdown,
+  toOwner,
+  toRow,
+};
