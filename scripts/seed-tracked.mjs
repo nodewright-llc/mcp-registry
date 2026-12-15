@@ -8,7 +8,8 @@
 //       writes status/tracked.json. Review and edit it by hand, then commit.
 //   node scripts/seed-tracked.mjs sql
 //       Turns status/tracked.json into status/seed.sql (git-ignored). Apply it
-//       with: npx wrangler d1 execute nodewright-mcp-status --remote --file=seed.sql
+//       with (Ryan-only, changes the live database; agents never run it):
+//         npx wrangler d1 execute nodewright-mcp-status --remote --file=seed.sql
 //       Re-running is safe: metadata and tier are updated, slugs and check
 //       history are kept, and known remotes are left alone.
 //

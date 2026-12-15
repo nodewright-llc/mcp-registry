@@ -37,7 +37,7 @@ binding = "MCP_ANALYTICS"
 dataset = "mcp_registry_tool_calls"
 ```
 
-No manual dataset creation is needed: Analytics Engine creates the dataset on the first write after `npx wrangler deploy`. If the binding is missing (removed from `wrangler.toml`, or a self-hosted copy without it), the Worker records nothing and works the same. Writes run in `ctx.waitUntil` after the response and are wrapped in `try`/`catch`, so analytics can never fail or slow a request.
+No manual dataset creation is needed: Analytics Engine creates the dataset on the first write after the first deploy. If the binding is missing (removed from `wrangler.toml`, or a self-hosted copy without it), the Worker records nothing and works the same. Writes run in `ctx.waitUntil` after the response and are wrapped in `try`/`catch`, so analytics can never fail or slow a request.
 
 ## Querying with the SQL API
 

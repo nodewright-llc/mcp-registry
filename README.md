@@ -192,12 +192,7 @@ node remote/node.mjs
 # MCP endpoint: http://127.0.0.1:8787/mcp (PORT and HOST change it)
 ```
 
-To run your own copy on Cloudflare Workers (free plan):
-
-```bash
-npx wrangler login
-npx wrangler deploy
-```
+To run your own copy on Cloudflare Workers (free plan), upload `remote/worker.mjs` and the modules it imports as an ES module Worker through the Cloudflare API (Workers script upload), with the same name, compatibility date and flags, and bindings (`MCP_RATE_LIMITER`, and optionally `MCP_ANALYTICS`) as `wrangler.toml`, and turn on its `workers.dev` route (`wrangler.toml` sets `workers_dev = true`). The status Worker is the opposite: `status/wrangler.toml` sets `workers_dev = false`, so it serves only on its `mcp.nodewright.com` routes (see [status/README.md](status/README.md)).
 
 The endpoint is then `https://nodewright-mcp-registry.<your-subdomain>.workers.dev/mcp`. `GET /` returns a short JSON description with the endpoint URL.
 

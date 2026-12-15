@@ -1,6 +1,7 @@
 -- Live MCP Server Status & Directory: initial D1 schema.
 -- Apply locally:  npx wrangler d1 migrations apply nodewright-mcp-status --local  (from status/)
--- Apply remotely: npx wrangler d1 migrations apply nodewright-mcp-status --remote (Ryan, after review)
+-- Apply remotely (Ryan-only, changes the live database; agents never run it):
+--                 npx wrangler d1 migrations apply nodewright-mcp-status --remote
 -- All times are ISO 8601 UTC strings (2026-12-12T03:17:00.000Z), so they sort as text.
 
 -- Servers we track: a curated subset of the registry (status/tracked.json).
