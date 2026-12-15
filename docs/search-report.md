@@ -81,7 +81,7 @@ Each session gets one label, from the first of these steps that decides:
    2. **Sweep** → bot: the same argument sent to 3 or more different tools inside any 5-second window, counted only when `search_servers` is one of them or every lookup in that window failed. A client checking one real server with `get_server`, `list_server_versions` and `check_server_health` together is not a sweep.
    3. **Lone `list_servers`**: the session holds only `list_servers` calls → bot.
    4. **No valid search** in the session → bot.
-   5. **Repeated query**: the session's one real query is also the only query of 3 or more separate sessions (with no other calls in them). Bot when those sessions come on a regular schedule with gaps of an hour or more; otherwise unsure, since several people can search the same word.
+   5. **Repeated query**: the session's one real query is also the only query of 3 or more separate sessions (with no other calls in them). Bot when those sessions come on a regular schedule with gaps of an hour or more; otherwise unsure, since several people can search the same word. Sessions on the owner list are left out of this count, and a session that goes on to open a result skips this rule.
    6. **2 or more different real queries** → likely human.
    7. **Opened a result**: a follow-up call (not `search_servers` or `list_servers`) whose argument holds a `/`, such as a server name it was shown → likely human.
    8. Anything else, such as one query with no follow-up → unsure. Shown separately, never folded into human.

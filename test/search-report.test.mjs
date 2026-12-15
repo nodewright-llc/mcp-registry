@@ -354,3 +354,84 @@ test("the agent window widens by the call's latency", () => {
   assert.equal(fast.human, 0);
   assert.equal(fast.unsure, 1);
 });
+
+test("a session that opens a result is human even when its query is a common repeat", () => {
+  const lone = (timestamps, query) => timestamps.map((t) => row(t, "search_servers", query, { tier: 1 }));
+  const opener = [
+    row("2030-01-12 20:00:00", "search_servers", "acme-pay", { tier: 1 }),
+    row("2030-01-12 20:00:20", "get_server", "acme/pay-mcp"),
+    row("2030-01-12 20:00:21", "check_server_health", "acme/pay-mcp"),
+  ];
+  // Irregular repeats (1 h, then 9 h): the lone sessions are unsure.
+  const irregular = buildReport({
+    rows: [...lone(["2030-01-08 01:00:00", "2030-01-08 02:00:00", "2030-01-08 11:00:00"], "acme-pay"), ...opener],
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(irregular.unsure, 3);
+  assert.equal(irregular.human, 1);
+  assert.equal(irregular.humanSessions, 1);
+  // Scheduled repeats (every 6 h): the lone sessions are bot, the opener is still human.
+  const scheduled = buildReport({
+    rows: [...lone(["2030-01-08 00:00:00", "2030-01-08 06:00:00", "2030-01-08 12:00:00"], "acme-pay"), ...opener],
+    from: FROM,
+    to: TO,
+  });
+  assert.equal(scheduled.bot, 3);
+  assert.equal(scheduled.human, 1);
+});
+
+test("hosted-agent names match in any case; inspection tools stay bots", () => {
+  const one = [row("2030-01-10 09:00:00", "search_servers", "acme-calendar", { tier: 1 })];
+  const at = (userAgent) =>
+    buildReport({ rows: one, from: FROM, to: TO, agents: [{ datetime: "2030-01-10T09:00:00Z", method: "POST", userAgent }] });
+  assert.equal(at("claude-user").human, 1);
+  assert.equal(at("chatgpt-user/1.0").human, 1);
+  assert.equal(at("google-inspectiontool/1.0").bot, 1);
+  assert.equal(at("Google-Cloud-Monitoring").human, 0);
+});
+
+test("our own sessions do not count toward a repeated query", () => {
+  const lone = (timestamps, query) => timestamps.map((t) => row(t, "search_servers", query, { tier: 1 }));
+  // Three lone searches every 6 h, but two are ours: the stranger's one is unsure, not bot.
+  const report = buildReport({
+    rows: lone(["2030-01-08 00:00:00", "2030-01-08 06:00:00", "2030-01-08 12:00:00"], "acme-ledger"),
+    from: FROM,
+    to: TO,
+    owner: [
+      { from: "2030-01-07 23:59:00", to: "2030-01-08 00:01:00" },
+      { from: "2030-01-08 05:59:00", to: "2030-01-08 06:01:00" },
+    ],
+  });
+  assert.equal(report.owner, 2);
+  assert.equal(report.bot, 0);
+  assert.equal(report.unsure, 1);
+});
+
+test("tier 0 rows count as unverified found; tiered rows do not", () => {
+  const rows = [
+    row("2030-01-10 09:00:00", "search_servers", "acme-forms", { tier: 0, results: 4 }),
+    row("2030-01-10 09:00:30", "search_servers", "acme-charts", { tier: 0, results: 0 }),
+    row("2030-01-11 09:00:00", "search_servers", "acme-maps", { tier: 1, results: 4 }),
+    row("2030-01-11 09:00:30", "search_servers", "acme-tables", { tier: 2, results: 2 }),
+  ];
+  const report = buildReport({ rows, from: FROM, to: TO });
+  assert.equal(report.human, 4);
+  assert.equal(report.humanFound, 3);
+  assert.equal(report.humanNotFound, 1);
+  assert.equal(report.unverifiedFound, 1);
+  assert.match(toMarkdown(report), /1 "found" are unverified/);
+});
+
+test("bad agent and owner entries, and invalid dates, throw", () => {
+  const rows = [row("2030-01-10 09:00:00", "search_servers", "acme-forms", { tier: 1 })];
+  const run = (extra) => () => buildReport({ rows, from: FROM, to: TO, ...extra });
+  assert.throws(run({ agents: [{ method: "POST", userAgent: "Claude-User" }] }), /Agent row 0/);
+  assert.throws(run({ agents: [{ datetime: "2030-01-10T09:00:00Z", method: "POST" }] }), /Agent row 0/);
+  assert.throws(run({ agents: [null] }), /Agent row 0/);
+  assert.throws(run({ owner: [{ from: "2030-01-10 08:00:00" }] }), /Owner entry 0/);
+  assert.throws(run({ owner: ["2030-01-10"] }), /Owner entry 0/);
+  assert.throws(run({ owner: [{ from: "nonsense", to: "2030-01-10 10:00:00" }] }), /Bad timestamp/);
+  assert.throws(() => parseTime(new Date("not a date")), /invalid Date/);
+  assert.equal(parseTime(new Date("2030-01-10T09:00:00Z")), Date.parse("2030-01-10T09:00:00Z"));
+});

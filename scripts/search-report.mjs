@@ -10,11 +10,11 @@
 //
 // Usage:
 //   node scripts/search-report.mjs --rows rows.json --from 2030-01-07T07:00:00Z --to 2030-01-14T07:00:00Z \
-//     [--agents agents.json] [--owner owner.json] [--label "Dec 7 to 13 (Denver)"] [--json]
+//     [--agents agents.json] [--owner owner.json] [--label "Jan 7 to 13"] [--kill-check-target N] [--kill-check-label text] [--json]
 //
 // rows.json   Analytics Engine SQL output (FORMAT JSON), the whole response or
 //             its data array. Columns: timestamp, blob1 (or tool), blob2 (or
-//             query), blob3 (or status), double1 (or results), double5 (or
+//             query), blob3 (or status), double1 (or results), double2 (or latency), double5 (or
 //             tier), _sample_interval (or si).
 // agents.json Optional. Zone HTTP analytics rows for /mcp around each session:
 //             [{ "datetime": "...", "clientRequestHTTPMethodName": "POST",
@@ -49,12 +49,16 @@ const BOT_UA = /bot|probe|crawler|spider|indexer|scanner|monitor|census|check|ve
 const BROWSER_UA = /^Mozilla\/5\.0 .*(Firefox|Chrome|Safari|Edg)\//;
 // Hosted agents a person drives. The product name must be the whole first
 // token: "Google" matches, "Google-InspectionTool" and "Google-Extended" do not.
-const HOSTED_AGENT_UA = /^(Google|opencode|coda-agent-runtime|ChatGPT-User|Claude-User)(?=$|[\/\s;(])/;
+const HOSTED_AGENT_UA = /^(Google|opencode|coda-agent-runtime|ChatGPT-User|Claude-User)(?=$|[\/\s;(])/i;
 
 // Analytics Engine stores timestamps as "YYYY-MM-DD HH:MM:SS" in UTC, and zone
 // analytics as ISO 8601. Fractional seconds are allowed in both.
 function parseTime(value) {
-  if (value instanceof Date) return value.getTime();
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    if (!Number.isFinite(ms)) throw new Error("Bad timestamp: invalid Date");
+    return ms;
+  }
   const text = String(value ?? "").trim();
   const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(text) ? `${text.replace(" ", "T")}Z` : text;
   const ms = Date.parse(iso);
@@ -224,7 +228,10 @@ function classifyByRows(session, repeats) {
   if (hasSweep(rows)) return { label: "bot", why: "same argument swept across 3+ tools" };
   if (rows.every((r) => r.tool === "list_servers")) return { label: "bot", why: "lone list_servers" };
   if (searches.length === 0) return { label: "bot", why: "no valid search" };
-  if (realQueries.size === 1) {
+  // Only a session that did nothing but search that one query can be a
+  // repeat; one that went on to open a result falls through to the follow-up
+  // rule below.
+  if (realQueries.size === 1 && searches.length === rows.length) {
     const repeat = repeats.get([...realQueries][0]);
     if (repeat === "scheduled") return { label: "bot", why: "same query on a regular schedule" };
     if (repeat === "ambiguous") return { label: "unsure", why: "repeated query, not on a schedule" };
@@ -269,7 +276,10 @@ function buildReport({ rows: rawRows, from, to, agents: rawAgents = [], owner: r
   const owner = rawOwner.map(toOwner);
 
   const sessions = sessionsOf(rows);
-  const repeats = repeatsOf(sessions);
+  const isOwner = (s) => owner.some((w) => s.start <= w.to && s.end >= w.from);
+  // Our own checks are left out of the repeat count, so they can't make a
+  // stranger's single search look scheduled.
+  const repeats = repeatsOf(sessions.filter((s) => !isOwner(s)));
   const tagged = [];
   let humanSessions = 0;
   for (const session of sessions) {
