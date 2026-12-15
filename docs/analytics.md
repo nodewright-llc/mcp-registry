@@ -19,6 +19,7 @@ One data point per tool call, and nothing else:
 | `double2` | latency_ms | Time the tool took, in milliseconds |
 | `double3` | zero_result | `1` when a successful call returned nothing, else `0` |
 | `double4` | is_error | `1` when the call failed, else `0` |
+| `double5` | match_tier | `search_servers` only: how well the best of the top 3 results matches the query. `1` official or exact name, `2` whole words in the name, `3` substring only, `4` no results. `0` for other tools, failed calls, and rows written before this column existed. Worked out from the result names the tool already returned. |
 
 ## What is never recorded
 

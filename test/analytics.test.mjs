@@ -10,8 +10,14 @@ import { executeToolCall } from "../server.mjs";
 import { handleMcpHttp } from "../remote/http.mjs";
 import {
   ANALYTICS_SCHEMA,
+  MATCH_EXACT,
+  MATCH_NO_RESULTS,
+  MATCH_NONE_RECORDED,
+  MATCH_SUBSTRING,
+  MATCH_WORDS,
   MAX_QUERY_CHARS,
   createAnalytics,
+  matchTierOf,
   normalizeQuery,
   toolEvent,
 } from "../remote/analytics.mjs";
@@ -111,12 +117,15 @@ test("a tools/call records tool, normalized query, result count, zero flag, late
   assert.deepEqual(Object.keys(point).sort(), ["blobs", "doubles", "indexes"]);
   assert.deepEqual(point.indexes, ["search_servers"]);
   assert.deepEqual(point.blobs, ["search_servers", "new relic", "ok", pkg.version]);
-  assert.equal(point.doubles.length, 4);
+  assert.equal(point.doubles.length, 5);
   assert.equal(point.doubles[0], 2, "result count");
   assert.ok(point.doubles[1] >= 0, "latency_ms");
   assert.equal(point.doubles[2], 0, "zero_result");
   assert.equal(point.doubles[3], 0, "is_error");
-  assert.deepEqual(Object.keys(ANALYTICS_SCHEMA), ["index1", "blob1", "blob2", "blob3", "blob4", "double1", "double2", "double3", "double4"]);
+  assert.equal(point.doubles[4], MATCH_EXACT, "match_tier: the official New Relic server is in the top 3");
+  assert.deepEqual(Object.keys(ANALYTICS_SCHEMA), [
+    "index1", "blob1", "blob2", "blob3", "blob4", "double1", "double2", "double3", "double4", "double5",
+  ]);
 });
 
 test("recorded data never contains the IP, headers, user agent, auth token, cookie or session id", async () => {
@@ -141,7 +150,7 @@ test("recorded data never contains the IP, headers, user agent, auth token, cook
   }
   for (const point of dataset.points) {
     assert.equal(point.blobs.length, 4);
-    assert.equal(point.doubles.length, 4);
+    assert.equal(point.doubles.length, 5);
     for (const blob of point.blobs) assert.ok(Array.from(blob).length <= MAX_QUERY_CHARS);
   }
   // The analytics module never touches a Request or its headers.
@@ -160,11 +169,35 @@ test("zero results, input errors, and not-found lookups get their own flags and 
   });
   const [zero, input, missing] = dataset.points;
   assert.deepEqual(zero.blobs.slice(0, 3), ["search_servers", "nothing-matches", "ok"]);
-  assert.deepEqual(zero.doubles.filter((_, i) => i !== 1), [0, 1, 0]);
+  assert.deepEqual(zero.doubles.filter((_, i) => i !== 1), [0, 1, 0, MATCH_NO_RESULTS]);
   assert.deepEqual(input.blobs.slice(0, 3), ["search_servers", "ab", "input_error"]);
-  assert.deepEqual(input.doubles.filter((_, i) => i !== 1), [0, 0, 1]);
+  assert.deepEqual(input.doubles.filter((_, i) => i !== 1), [0, 0, 1, MATCH_NONE_RECORDED]);
   assert.deepEqual(missing.blobs.slice(0, 3), ["get_server", "io.github.someone/missing", "not_found"]);
   assert.equal(missing.doubles[3], 1);
+  assert.equal(missing.doubles[4], MATCH_NONE_RECORDED, "only search_servers gets a match tier");
+});
+
+test("match_tier: best of the top 3 results, from names and official flags only", () => {
+  const search = (query, servers, officialFor) =>
+    matchTierOf("search_servers", { servers, count: servers.length, officialFor }, true);
+  const s = (name, official = false) => ({ name, official });
+  // Official server, or a name that is the query: found.
+  assert.equal(search("payfast", [s("ai.other/payments"), s("com.payfast/mcp", true)], "payfast"), MATCH_EXACT);
+  assert.equal(search("ledger", [s("ai.beledgerlent/ledgerlent"), s("com.myclawn/ledger")], "ledger"), MATCH_EXACT);
+  // Whole words in the name after the slash: found.
+  assert.equal(search("ledger", [s("ai.beledgerlent/ledgerlent"), s("com.x/pdf-to-ledger")], "ledger"), MATCH_WORDS);
+  // Only substring hits (or a hit only in the namespace): results, but not found.
+  assert.equal(search("ledger", [s("ai.beledgerlent/ledgerlent"), s("so.ledgerlent/scan")], "ledger"), MATCH_SUBSTRING);
+  assert.equal(search("pdf", [s("chat.pdf/mcp")], "pdf"), MATCH_SUBSTRING);
+  // Only the top 3 count.
+  const late = [s("a.x/ledgerlent"), s("b.x/ledgerlent"), s("c.x/ledgerlent"), s("d.x/ledger")];
+  assert.equal(search("ledger", late, "ledger"), MATCH_SUBSTRING);
+  // No results, no key, failed calls and other tools.
+  assert.equal(search("nothing", [], "nothing"), MATCH_NO_RESULTS);
+  assert.equal(search("ab", [s("a.x/ab")], null), MATCH_SUBSTRING);
+  assert.equal(matchTierOf("search_servers", { servers: [s("com.x/ledger")], officialFor: "ledger" }, false), MATCH_NONE_RECORDED);
+  assert.equal(matchTierOf("list_servers", { servers: [s("com.x/ledger")], officialFor: "ledger" }, true), MATCH_NONE_RECORDED);
+  assert.equal(matchTierOf("search_servers", null, true), MATCH_NO_RESULTS);
 });
 
 test("without the binding analytics is a no-op and responses are unchanged", async () => {
@@ -249,6 +282,7 @@ test("queries are lowercased, whitespace-collapsed, masked and truncated to 100 
     zeroResult: false,
     isError: false,
     latencyMs: 13,
+    matchTier: MATCH_NONE_RECORDED,
   });
   assert.equal(toolEvent({ tool: "Weird Tool <script>", args: {}, status: "deadline" }).tool, "unknown");
 });
