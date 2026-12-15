@@ -100,6 +100,20 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
   assert.equal(await head.text(), "");
 });
 
+test("the landing page footer has the followed Serverdex badge link", async () => {
+  const badge =
+    '<a href="https://serverdex.io/server/io-github-nodewright-llc-mcp-registry?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="MCP Registry Search — listed on Serverdex" width="123" height="40" loading="lazy"></a>';
+  const res = await handleMcpHttp(new Request("https://mcp.nodewright.com/", { headers: { accept: BROWSER_ACCEPT } }));
+  const html = await res.text();
+  const footer = html.match(/<footer>([\s\S]*?)<\/footer>/);
+  assert.ok(footer, "page has a footer");
+  assert.ok(footer[1].includes(badge), "footer has the exact Serverdex badge HTML");
+  const anchors = html.match(/<a\b[^>]*serverdex\.io[^>]*>/g) ?? [];
+  assert.equal(anchors.length, 1);
+  assert.doesNotMatch(anchors[0], /\brel\s*=/i, "Serverdex link must be followed (no rel)");
+  assert.doesNotMatch(html, /nofollow/i);
+});
+
 test("the landing page escapes the endpoint", () => {
   const html = landingHtml({ endpoint: 'https://x.example/"><script>alert(1)</script>', version: "1" });
   assert.ok(!html.includes("<script>"));
