@@ -32,8 +32,9 @@ crons = ["*/5 * * * *", "17 3 * * *"]
 [[d1_databases]]
 binding = "STATUS_DB"
 database_name = "nodewright-mcp-status"
-# Placeholder. `npx wrangler d1 create nodewright-mcp-status` prints the real
-# id; paste it here before applying migrations remotely or deploying.
+# Placeholder. Ryan-only, changes the live database (agents never run it):
+# `npx wrangler d1 create nodewright-mcp-status` prints the real id; paste it
+# here before applying migrations remotely or deploying.
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 

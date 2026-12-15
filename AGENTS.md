@@ -4,9 +4,10 @@ Rules for any agent working in this repo.
 
 ## Deploys
 - Deploy only through the Cloudflare API, with the same bindings as the config:
-  - hosted MCP Worker: `wrangler.toml` at the repo root;
-  - status Worker: `status/wrangler.toml` (its `STATUS_DB` D1 binding and its crons).
-- Never deploy, roll back or delete with the Wrangler CLI. A test fails if any file says to.
+  - hosted MCP Worker: `wrangler.toml` at the repo root (`workers_dev = true`);
+  - status Worker: `status/wrangler.toml` (its `STATUS_DB` D1 binding, its crons and routes, and `workers_dev = false`).
+- Never deploy, publish, roll back, delete or set secrets with the Wrangler CLI. A test fails if any file says to.
+- Commands marked "Ryan-only, changes the live database" are never run by agents. A test fails if a live D1 command (d1 create, or any d1 command with `--remote`) appears without that warning on its line or in the 6 lines before it.
 - Record the new version id and the rollback (previous) version id.
 
 ## Merge and deploy rules

@@ -107,7 +107,8 @@ node scripts/seed-tracked.mjs crawl --max-pages 20   # also Tier 2 candidates (m
 node scripts/seed-tracked.mjs sql                    # writes status/seed.sql (git-ignored)
 ```
 
-Then apply `seed.sql` (locally or remotely, see below). Re-applying is safe:
+Then apply `seed.sql` (locally as above, or remotely as in "Deploy" below,
+which is Ryan-only because it changes the live database). Re-applying is safe:
 metadata and tier are updated, slugs and check history are kept. The daily
 cron also refreshes metadata of tracked servers from the registry
 (`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
@@ -116,40 +117,46 @@ servers. It never adds new servers by itself.
 ## Deploy (Ryan, after review)
 
 Run these from the `status/` folder. They touch your Cloudflare account.
+Agents never run the commands marked "Ryan-only, changes the live database"
+(see `AGENTS.md`).
 
-1. **Log in** (if needed): `npx wrangler login`
-2. **Create the D1 database** (free tier):
+1. **Create the D1 database** (free tier). Ryan-only, changes the live database:
    ```sh
    npx wrangler d1 create nodewright-mcp-status
    ```
    Copy the printed `database_id` into `status/wrangler.toml`, replacing
    `00000000-0000-0000-0000-000000000000`.
-3. **Apply the schema**:
+2. **Apply the schema**. Ryan-only, changes the live database:
    ```sh
    npx wrangler d1 migrations apply nodewright-mcp-status --remote
    ```
-4. **Load the tracked servers**:
+3. **Load the tracked servers**. Ryan-only, changes the live database:
    ```sh
    node ../scripts/seed-tracked.mjs sql
    npx wrangler d1 execute nodewright-mcp-status --remote --file=seed.sql
    npx wrangler d1 execute nodewright-mcp-status --remote --command "SELECT COUNT(*) FROM servers; SELECT COUNT(*) FROM remotes;"
    ```
-5. **(Optional) Canaries**: put up to 3 known-good public MCP URLs in
+4. **(Optional) Canaries**: put up to 3 known-good public MCP URLs in
    `STATUS_CANARY_URLS` in `wrangler.toml` (comma-separated). Leave it empty
    to rely on the 30% breaker only.
-6. **Deploy** (creates the Worker, its two crons, and its routes): upload
+5. **Deploy** (creates the Worker, its two crons, and its routes): upload
    `worker.mjs` and the modules it imports as an ES module Worker through the
-   Cloudflare API (Workers script upload), with the same name, compatibility
-   settings, `STATUS_DB` D1 binding, `STATUS_METRICS` binding and vars as
-   `status/wrangler.toml`. Then set the same two cron triggers and the routes
-   below. Record the new version id and the previous version id (for
-   rollback).
+   Cloudflare API (Workers script upload), with the same settings as
+   `status/wrangler.toml`:
+   - name `nodewright-mcp-status`, compatibility date and `nodejs_compat` flag;
+   - `STATUS_DB` D1 binding, `STATUS_METRICS` Analytics Engine binding and the
+     `STATUS_CANARY_URLS` var;
+   - `workers_dev = false`: leave the `workers.dev` route off, so the Worker
+     serves only on the routes below.
+
+   Then set the same two cron triggers and the routes below. Record the new
+   version id and the previous version id (for rollback).
    The routes are `mcp.nodewright.com/status*`, `/sitemap.xml`,
    `/sitemap-status.xml` and `/robots.txt` in zone `nodewright.com`. Cloudflare
    gives Worker routes precedence over a Custom Domain on the same hostname, so
    these paths go to this Worker while `/mcp` (and everything else) keeps going
    to `nodewright-mcp-registry`. If the zone name differs, edit `zone_name`.
-7. **Verify**:
+6. **Verify**:
    ```sh
    curl -sI https://mcp.nodewright.com/status/about     # 200, from the status Worker
    curl -s https://mcp.nodewright.com/robots.txt
@@ -160,21 +167,21 @@ Run these from the `status/` folder. They touch your Cloudflare account.
    ```
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.
-8. **Usage alert** (free): in the Cloudflare dashboard, set a notification for
+7. **Usage alert** (free): in the Cloudflare dashboard, set a notification for
    Workers usage at about 60% of the daily request limit, because the status
    pages and `/mcp` share the 100,000 requests/day.
-9. **Search Console**: after 1-2 weeks of history (pages only become
+8. **Search Console**: after 1-2 weeks of history (pages only become
    indexable after 24 h, and uptime % gets meaningful after ~7 days), submit
    `https://mcp.nodewright.com/sitemap.xml` in Google Search Console and Bing
    Webmaster Tools.
-10. **robots.txt**: if the zone uses Cloudflare's managed robots.txt (content
-    signals), check that `https://mcp.nodewright.com/robots.txt` still shows
-    that block after deploy.
+9. **robots.txt**: if the zone uses Cloudflare's managed robots.txt (content
+   signals), check that `https://mcp.nodewright.com/robots.txt` still shows
+   that block after deploy.
 
 ### Opt-outs
 
 When someone opens a `status-optout` issue (template in
-`.github/ISSUE_TEMPLATE/`), within 48 hours:
+`.github/ISSUE_TEMPLATE/`), within 48 hours. Ryan-only, changes the live database:
 
 ```sh
 npx wrangler d1 execute nodewright-mcp-status --remote --command \
