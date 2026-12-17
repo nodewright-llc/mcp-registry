@@ -48,9 +48,13 @@ ${body}
 export function privacyHtml() {
   return page({
     title: "Privacy | NodeWright MCP Registry",
-    description: "What the hosted MCP endpoint at mcp.nodewright.com logs, how long it is kept, and what the status checks store.",
+    description: "How the hosted MCP endpoint at mcp.nodewright.com uses personal data, how long it is kept, and what the status checks store.",
     body: `<h1>Privacy</h1>
-<p>This page covers the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. The pages use no cookies and no tracking scripts. This project does not store raw IP addresses.</p>
+<p>This page covers the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. The pages use no cookies and no tracking scripts.</p>
+<h2>How personal data is used</h2>
+<p>The service has no user accounts or sign-in and does not build personal profiles. When someone calls <code>/mcp</code> or visits the site, standard HTTP request metadata (such as IP address and request headers) is processed by Cloudflare to route requests, enforce rate limits, and protect the service. Tool queries are sent to the public official MCP Registry. For <code>check_server_health</code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry.</p>
+<h2>How long personal data is retained</h2>
+<p>NodeWright does not store personal data in its database. Transient request metadata is kept only in memory for short-window rate limiting and in Cloudflare's standard operational logs and analytics according to Cloudflare's retention periods. Email <a href="mailto:support@nodewright.com">support@nodewright.com</a> with any privacy questions or deletion inquiries.</p>
 <h2>Hosted MCP endpoint</h2>
 <p>Each <code>tools/call</code> on the hosted endpoint writes one aggregate data point to Cloudflare Workers Analytics Engine. The point contains:</p>
 <ul>
@@ -62,7 +66,7 @@ export function privacyHtml() {
 <li>the package version of the Worker</li>
 </ul>
 <p>The Worker does not set its own expiry on that data point. Cloudflare Workers Analytics Engine keeps each point for up to about 3 months, which is that product's retention, and then deletes it. The search text is not written to D1, to application logs, or to the status database. The code that writes the point never sees the HTTP request.</p>
-<p>The endpoint does not record IP addresses, request headers, the user agent, cookies, tokens, session ids, or result contents. The rate limiter reads the client IP only to count requests in memory at Cloudflare's edge. That count is not stored by this project.</p>
+<p>That aggregate point does not include IP addresses, request headers, the user agent, cookies, tokens, session ids, or result contents. The rate limiter reads the client IP only to count requests in memory for a short window. That count is not written to a database.</p>
 <p>The local stdio server (<code>npx -y nodewright-mcp-registry</code>) and the Node runner record nothing.</p>
 <h2>Status checks</h2>
 <p>The status checker reads a tool list from public MCP servers and stores a hash of that list, a hash of each tool's name, title, description, input schema, output schema and annotations, the tool count, the time, and the protocol version. It stores tool names and those hashes. It does not store description text. Details: <a href="/status/about">how checks work</a>.</p>

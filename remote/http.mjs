@@ -24,6 +24,10 @@ import { SITE_SECURITY_HEADERS, sitePage } from "./site-pages.mjs";
 
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
+// Static file OpenAI fetches to verify a ChatGPT plugin directory submission.
+// The body is the exact token, with no extra whitespace or HTML.
+const OPENAI_APPS_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
+const OPENAI_APPS_CHALLENGE_BODY = "6wXXW40h20MFqZiDBvYlqcRAbCXkgJFzfRTsLaIfErI";
 // GET / and GET /health are static: no registry fetch, no tool call. A short
 // public max-age lets browsers and any cache in front reuse them. (On Workers
 // each request that reaches the Worker still counts as one invocation.)
@@ -350,12 +354,21 @@ function healthResponse(method) {
   });
 }
 
+// Same HEAD behavior as the other static pages: status and headers, no body.
+function openaiAppsChallengeResponse(method) {
+  return new Response(method === "HEAD" ? null : OPENAI_APPS_CHALLENGE_BODY, {
+    status: 200,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
 // options.deadlineMs overrides the whole-request deadline (tests use a short one).
 // options.onError(err) is called with an unexpected error before the generic 500
 // answer, which never includes the error's details (remote/node.mjs logs it).
 // options.rateLimit ({ limiter, retryAfterSeconds }) answers 429 with
-// Retry-After when the limiter refuses the client; every request but a CORS
-// preflight counts. options.registryCache (remote/registry-cache.mjs
+// Retry-After when the limiter refuses the client. A CORS preflight and the
+// static pages (/privacy, /terms, /support, and the OpenAI challenge file)
+// do not count. options.registryCache (remote/registry-cache.mjs
 // createRegistryCache().forRequest()) caches registry responses for tools/call,
 // and options.resultCache (createSearchResultCache().forRequest()) caches
 // finished search_servers results. remote/worker.mjs passes all three; without
@@ -374,6 +387,7 @@ async function handleMcpHttp(request, options = {}) {
     if (method === "OPTIONS") return emptyResponse(204);
 
     if (method === "GET" || method === "HEAD") {
+      if (path === OPENAI_APPS_CHALLENGE_PATH) return openaiAppsChallengeResponse(method);
       const siteHtml = sitePage(path);
       if (siteHtml) {
         return new Response(method === "HEAD" ? null : siteHtml, {

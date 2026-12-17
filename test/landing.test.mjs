@@ -132,8 +132,25 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
     assert.doesNotMatch(html, /<script/);
     if (path === "/privacy") {
       assert.match(html, /about 3 months/);
-      assert.match(html, /does not store raw IP addresses/);
       assert.match(html, /no cookies and no tracking scripts/i);
+      assert.match(html, /no user accounts or sign-in and does not build personal profiles/);
+      assert.match(
+        html,
+        /standard HTTP request metadata \(such as IP address and request headers\) is processed by Cloudflare to route requests, enforce rate limits, and protect the service/,
+      );
+      assert.match(html, /Tool queries are sent to the public official MCP Registry/);
+      assert.match(
+        html,
+        /For <code>check_server_health<\/code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry/,
+      );
+      assert.match(html, /NodeWright does not store personal data in its database/);
+      assert.match(
+        html,
+        /Transient request metadata is kept only in memory for short-window rate limiting and in Cloudflare's standard operational logs and analytics according to Cloudflare's retention periods/,
+      );
+      assert.match(html, /support@nodewright\.com/);
+      assert.match(html, /privacy questions or deletion inquiries/);
+      assert.doesNotMatch(html, /\u2013|\u2014/);
     }
     if (path === "/terms") {
       assert.match(html, /point-in-time/);
@@ -144,6 +161,28 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
   }
   const missing = await handleMcpHttp(new Request("https://mcp.nodewright.com/missing"));
   assert.equal(missing.status, 404);
+});
+
+test("GET /.well-known/openai-apps-challenge returns the exact token as plain text", async () => {
+  const token = "6wXXW40h20MFqZiDBvYlqcRAbCXkgJFzfRTsLaIfErI";
+  const url = "https://mcp.nodewright.com/.well-known/openai-apps-challenge";
+  await withNoFetch(async () => {
+    const res = await handleMcpHttp(new Request(url));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
+    const body = await res.text();
+    assert.equal(body, token);
+    assert.doesNotMatch(body, /<|\s/);
+  });
+  const head = await handleMcpHttp(new Request(url, { method: "HEAD" }));
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await head.text(), "");
+  const limited = await handleMcpHttp(new Request(url), {
+    rateLimit: { limiter: { async limit() { return { success: false }; } } },
+  });
+  assert.equal(limited.status, 200);
+  assert.equal(await limited.text(), token);
 });
 
 test("GET /health is static JSON with a short public cache", async () => {
