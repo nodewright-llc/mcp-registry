@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "nodewright-mcp-registry": {
+      "url": "https://mcp.nodewright.com/mcp"
+    }
+  }
+}
