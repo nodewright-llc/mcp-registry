@@ -19,6 +19,7 @@ export const SPEC_2025_06_18 = "2025-06-18";
 export const MAX_BODY_BYTES = 256 * 1024;
 export const MAX_TOOLS = 400;
 export const MAX_NAME_CHARS = 256;
+export const PUBLISHED_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 export const MAX_CURSOR_CHARS = 512;
 export const MAX_TOOL_PAGES = 2;
 // server/discover, optional fallback initialize, optional notification, and
@@ -34,7 +35,9 @@ export const ALLOWED_METHODS = Object.freeze([
 
 // Modern servers use these JSON-RPC codes (2026-07-28). A body that carries
 // one is a modern server, so the checker must not fall back to initialize.
-const MODERN_ERROR_CODES = new Set([-32020, -32021, -32022, -32601]);
+// -32601 (method not found) is how a legacy server answers an unknown method,
+// including on HTTP 404. It is not a reason to skip the initialize fallback.
+const MODERN_ERROR_CODES = new Set([-32020, -32021, -32022]);
 
 const CLIENT_INFO = { name: "nodewright-mcp-status", version: "1" };
 
@@ -54,6 +57,14 @@ function canonical(value) {
 
 export function sha256Hex(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+// A name is published only when it is a short token. Anything else, including
+// bidi controls and non-characters, is replaced with a hash of the raw name.
+export function publishedToolName(name) {
+  if (typeof name === "string" && PUBLISHED_NAME.test(name)) return name;
+  const basis = typeof name === "string" ? name : "";
+  return `name-sha256:${sha256Hex(basis)}`;
 }
 
 function cleanName(name) {
@@ -524,34 +535,57 @@ async function legacyFlow(url, ctx, started) {
   // The version the server actually returned, not the one we asked for.
   const negotiated = recordedProtocolVersion(parsed.result.protocolVersion);
   outcome.specVersion = negotiated;
-  if (ctx.watchTools === false) return outcome;
-  if (calls.count < MAX_HTTP_PER_REMOTE) {
-    calls.count++;
-    try {
-      const note = await postJson(
-        url,
-        buildRpc("notifications/initialized", { legacy: true }),
-        {
-          "MCP-Protocol-Version": negotiated,
-          ...(session ? { "Mcp-Session-Id": session } : {}),
-        },
-        { userAgent, signal, timeoutMs },
-      );
-      await cancelBody(note);
-    } catch {
-      // The notification is optional for the watch. tools/list still runs.
+  if (ctx.watchTools !== false) {
+    if (calls.count < MAX_HTTP_PER_REMOTE) {
+      calls.count++;
+      try {
+        const note = await postJson(
+          url,
+          buildRpc("notifications/initialized", { legacy: true }),
+          {
+            "MCP-Protocol-Version": negotiated,
+            ...(session ? { "Mcp-Session-Id": session } : {}),
+          },
+          { userAgent, signal, timeoutMs },
+        );
+        await cancelBody(note);
+      } catch {
+        // The notification is optional for the watch. tools/list still runs.
+      }
     }
+    outcome.toolSnapshot = await readToolPages(url, {
+      specVersion: negotiated,
+      session,
+      userAgent,
+      signal,
+      timeoutMs,
+      calls,
+    });
   }
-  outcome.toolSnapshot = await readToolPages(url, {
-    specVersion: negotiated,
-    session,
-    userAgent,
-    signal,
-    timeoutMs,
-    calls,
-  });
   if (outcome.toolSnapshot) outcome.specVersion = negotiated;
+  if (session) await closeSession(url, session, negotiated, ctx);
   return outcome;
+}
+
+async function closeSession(url, session, protocolVersion, ctx) {
+  const { userAgent, signal, timeoutMs } = ctx;
+  const { signal: timeout, clear } = timeoutSignal(timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "DELETE",
+      headers: {
+        "MCP-Protocol-Version": protocolVersion,
+        "Mcp-Session-Id": session,
+        "User-Agent": userAgent,
+      },
+      redirect: "manual",
+      signal: anySignal([timeout, signal]),
+    });
+    clear();
+    await cancelBody(res);
+  } catch {
+    clear();
+  }
 }
 
 async function modernFlow(url, ctx, started) {
@@ -621,13 +655,7 @@ async function watchOne(url, transport, options) {
       });
       clear();
       calls.count++;
-      const status = res.status;
-      if (status === 400 || status === 404 || status === 405) {
-        const read = await readLimited(res);
-        const parsed = read.truncated ? null : parseRpc(read.text, res.headers.get("content-type") || "");
-        if (!isModernError(parsed)) return modernFlow(url, ctx, started);
-        return httpOutcome(res, url, started, now, options.captureRetryAfter);
-      }
+      // SSE is reachability only. Do not POST server/discover or tools/list.
       const outcome = httpOutcome(res, url, started, now, options.captureRetryAfter);
       await cancelBody(res);
       return outcome;

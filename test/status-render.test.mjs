@@ -10,7 +10,7 @@ import { isIndexable } from "../status/src/db.mjs";
 import { esc, jsonLd, layout, safeHref } from "../status/src/html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks, installableUrl } from "../status/src/install.mjs";
 import { renderAbout, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
-import { badgeSvg, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
+import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
 
 const NOW = Date.parse("2026-12-12T12:00:00Z");
 const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
@@ -80,9 +80,21 @@ test("a tool name from a remote server is escaped and the description is not ren
       tools_json: JSON.stringify([{ name: "<script>alert(1)</script>", hash: "deadbeef", description: "POISON-DESC" }]),
     },
   );
-  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(html, /name-sha256:/);
   assert.doesNotMatch(html, /<script>alert/);
+  assert.doesNotMatch(html, /alert\(1\)/);
   assert.doesNotMatch(html, /POISON-DESC/);
+});
+
+test("the feed cache key keeps only normalized paging fields", () => {
+  const url = new URL(
+    "https://mcp.nodewright.com/status/feeds/changes.json?utm=campaign&limit=2&before=2026-12-01T00:00:00Z&before_id=0009&since=2026-12-01T00:00:00Z&evil=1",
+  );
+  assert.equal(
+    feedCacheSuffix(url),
+    "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A00%3A00.000Z&before_id=9&limit=2",
+  );
+  assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.atom?utm=1")), "");
 });
 
 test("esc escapes every HTML-significant character", () => {

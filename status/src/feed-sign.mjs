@@ -15,7 +15,7 @@
 //   const key = createPublicKey({ key: spki, format: "der", type: "spki" });
 //   const ok = verify(null, readFileSync("feed.bin"), key, Buffer.from(process.env.SIG_B64, "base64"));
 
-import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -30,10 +30,23 @@ function privateKeyFromPem(pem) {
   const text = normalizePem(pem);
   if (!text) return null;
   try {
-    return createPrivateKey(text);
+    const key = createPrivateKey(text);
+    if (key.asymmetricKeyType !== "ed25519") return null;
+    return key;
   } catch {
     return null;
   }
+}
+
+export function keyFingerprint(publicKeyB64) {
+  const raw = Buffer.from(String(publicKeyB64 ?? ""), "base64");
+  if (raw.length !== 32) return null;
+  return createHash("sha256").update(raw).digest("hex");
+}
+
+export function keyIdFromPublicKey(publicKeyB64) {
+  const fingerprint = keyFingerprint(publicKeyB64);
+  return fingerprint ? fingerprint.slice(0, 16) : null;
 }
 
 export function publicKeyFromPem(pem) {
@@ -51,7 +64,7 @@ export function signUtf8(pem, body) {
   const bytes = Buffer.from(body, "utf8");
   const signature = sign(null, bytes, key).toString("base64");
   const publicKey = publicKeyFromPem(pem);
-  return { signature, publicKey };
+  return { signature, publicKey, keyId: keyIdFromPublicKey(publicKey) };
 }
 
 export function verifyUtf8(publicKeyB64, body, signatureB64) {
@@ -69,11 +82,12 @@ export function verifyUtf8(publicKeyB64, body, signatureB64) {
 export function signatureHeaders(pem, body) {
   try {
     const signed = signUtf8(pem, body);
-    if (!signed?.signature || !signed.publicKey) {
+    if (!signed?.signature || !signed.publicKey || !signed.keyId) {
       return { "x-nodewright-ed25519": "unsigned" };
     }
     return {
       "x-nodewright-ed25519": signed.signature,
+      "x-nodewright-key-id": signed.keyId,
       "x-nodewright-public-key": signed.publicKey,
     };
   } catch {

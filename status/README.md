@@ -58,18 +58,17 @@ Slug: `io.github.owner/repo` → `io-github-owner--repo` (collisions get `-2`).
 Uppercase or trailing-slash URLs 301 to the canonical form. Old slugs in
 `slug_aliases` 301 to the new one.
 
-## Budget (Workers Paid, D1 free allowance)
+## Budget (Workers Paid)
 
 The account is on Workers Paid: 10,000 subrequests per invocation and no daily
-request cap. D1 is not a new paid product. Its free allowance still applies
-(100,000 rows written per day).
+request cap. The batch of 80 checks uses that limit.
 
 | Limit | Value | This Worker |
 | --- | --- | --- |
 | External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per `*/5` run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages), so a run stays in the low hundreds of fetches |
 | D1 queries / invocation | 50 | Probe run: 2 selects + one batch. Writes use `json_each(?)`, one bound parameter each |
 | D1 bound parameters / query | 100 | One JSON parameter per write |
-| D1 rows written / day | 100,000 | 80 checks × 288 runs is the ceiling. Open servers also store a hash when the list changes. The cap is chosen to stay under 100,000 rows |
+| D1 rows written / day | depends on the D1 plan | One status update per checked remote. Tool snapshots and changes are a second batch |
 | D1 rows read / day | 5,000,000 | Pages cached; feeds cached 60 s |
 
 At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch is what
@@ -179,9 +178,9 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    ```
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.
-7. **Usage**: Workers Paid has no daily request cap. D1 writes are still the
-   limit to watch (100,000 rows a day on the free D1 allowance). Apply
-   `0002_tool_changes.sql` with the other migrations before the new checker runs.
+7. **Usage**: Workers Paid has no daily request cap. Apply
+   `0002_tool_changes.sql` with the other migrations before relying on stored
+   tool changes. Order: [DEPLOY.md](../DEPLOY.md).
 8. **Search Console**: after 1-2 weeks of history (pages only become
    indexable after 24 h, and uptime % gets meaningful after ~7 days), submit
    `https://mcp.nodewright.com/sitemap.xml` in Google Search Console and Bing

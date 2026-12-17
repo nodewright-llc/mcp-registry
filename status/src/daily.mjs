@@ -18,6 +18,19 @@ import { toolWatchReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 
 const DAY_MS = 24 * 3600_000;
+
+// Drop stored tool text-hashes for a host that asked not to be monitored,
+// including its subdomains, and for a server flagged opted_out.
+const OPTED_OUT_REMOTE = `remote_id IN (
+  SELECT r.id FROM remotes r
+  WHERE EXISTS (
+    SELECT 1 FROM optouts o
+    WHERE lower(r.host) = lower(trim(o.host, '.'))
+       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
+  )
+) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
+const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
+const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
 const MAX_TRACKED_REMOTES = 1000;
 const MAX_REMOTES_PER_SERVER = 5;
 
@@ -56,9 +69,12 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
     db.prepare("DELETE FROM runs WHERE started_at < ?1").bind(new Date(nowMs - RUNS_RETENTION_DAYS * DAY_MS).toISOString()),
   );
   if (toolWatch) {
+    const old = new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString();
     statements.push(
-      db.prepare("DELETE FROM tool_changes WHERE seen_at < ?1").bind(new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString()),
-      db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString()),
+      db.prepare("DELETE FROM tool_changes WHERE seen_at < ?1").bind(old),
+      db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(old),
+      db.prepare(PURGE_OPTED_OUT_CHANGES_SQL),
+      db.prepare(PURGE_OPTED_OUT_SNAPSHOTS_SQL),
     );
   }
   statements.push(db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()));

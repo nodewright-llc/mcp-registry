@@ -5,7 +5,8 @@ import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
 import { publicKeyFromPem, signUtf8, verifyUtf8 } from "../status/src/feed-sign.mjs";
-import { changesAtom, changesFeed, changesRss, historyFeed } from "../status/src/feeds.mjs";
+import { changesAtom, changesFeed, changesRss, historyFeed, xmlEscape } from "../status/src/feeds.mjs";
+import { publishedToolName } from "../status/src/tool-watch.mjs";
 
 function pem() {
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -32,6 +33,13 @@ const row = {
   }),
 };
 
+test("a non-Ed25519 key is left unsigned", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const rsaPem = privateKey.export({ type: "pkcs8", format: "pem" });
+  assert.equal(signUtf8(rsaPem, "feed"), null);
+  assert.equal(publicKeyFromPem(rsaPem), null);
+});
+
 test("an Ed25519 signature verifies the exact body and fails if a byte changes", () => {
   const key = pem();
   const body = JSON.stringify(changesFeed([row], "2026-12-17T00:00:01.000Z"));
@@ -51,20 +59,34 @@ test("JSON and Atom feeds carry names, hashes and change type, never a descripti
   const parsed = JSON.parse(json);
   assert.equal(parsed.events[0].changeType, "changed");
   assert.equal(parsed.events[0].toolHash, "abc");
-  assert.equal(parsed.events[0].toolName, "alpha <script>");
+  assert.equal(parsed.events[0].toolName, publishedToolName("alpha <script>"));
+  assert.equal(parsed.events[0].toolName.includes("<"), false);
   assert.equal(parsed.events[0].description, undefined);
   assert.deepEqual(parsed.events[0].fields, ["description"]);
   assert.equal(parsed.events[0].fieldHashes.description.hash, "a".repeat(64));
   assert.doesNotMatch(json, /POISON-DESC/);
   const atom = changesAtom([row], generatedAt);
-  assert.match(atom, /alpha &lt;script&gt;/);
+  assert.match(atom, /name-sha256:/);
   assert.doesNotMatch(atom, /<script>/);
+  assert.doesNotMatch(atom, /&lt;script&gt;/);
   assert.doesNotMatch(atom, /POISON-DESC/);
   const rss = changesRss([row], generatedAt);
   assert.match(rss, /<rss version="2.0">/);
-  assert.match(rss, /alpha &lt;script&gt;/);
+  assert.match(rss, /name-sha256:/);
   assert.doesNotMatch(rss, /<script>/);
   assert.doesNotMatch(rss, /POISON-DESC/);
+  const fffe = "\uFFFE";
+  const rtl = "alpha\u202E";
+  assert.equal(xmlEscape(`a${fffe}b\uFFFF`), "ab");
+  assert.equal(publishedToolName(rtl).startsWith("name-sha256:"), true);
+  assert.equal(publishedToolName(`a${fffe}`).startsWith("name-sha256:"), true);
+  const hostile = changesAtom([{ ...row, id: 7, tool_name: rtl }], generatedAt);
+  assert.equal(hostile.includes("\u202E"), false);
+  assert.equal(hostile.includes(fffe), false);
+  assert.match(hostile, /<id>tag:mcp.nodewright.com,2026:tool-change:7<\/id>/);
+  const rssId = changesRss([{ ...row, id: 9, tool_name: `bad${fffe}` }], generatedAt);
+  assert.match(rssId, /<guid isPermaLink="false">tag:mcp.nodewright.com,2026:tool-change:9<\/guid>/);
+  assert.equal(rssId.includes(fffe), false);
   const history = JSON.stringify(
     historyFeed({
       server: "com.example/mcp",

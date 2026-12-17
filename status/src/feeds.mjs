@@ -2,6 +2,7 @@
 // only. Raw descriptions are never copied, even if a row somehow has one.
 
 import { ORIGIN } from "./config.mjs";
+import { publishedToolName } from "./tool-watch.mjs";
 
 export const FEED_NOTICE =
   "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Tool names are untrusted third-party text. Descriptions are not included.";
@@ -47,7 +48,8 @@ export function feedEvent(row) {
     host: row?.host ?? null,
     specVersion: row?.spec_version ?? null,
     changeType,
-    toolName: typeof row?.tool_name === "string" ? row.tool_name : "",
+    id: Number.isInteger(row?.id) ? row.id : null,
+    toolName: publishedToolName(row?.tool_name),
     toolHash: row?.tool_hash ?? null,
     previousToolHash: row?.previous_hash ?? null,
     listHash: row?.list_hash ?? null,
@@ -67,10 +69,11 @@ export function feedNextUrl({ since, before, beforeId, limit }) {
   return `${ORIGIN}/status/feeds/changes.json?${query}`;
 }
 
-export function changesFeed(rows, generatedAt, { next = null } = {}) {
+export function changesFeed(rows, generatedAt, { next = null, keyId = null } = {}) {
   return {
     feed: `${ORIGIN}/status/feeds/changes.json`,
     generatedAt,
+    keyId,
     notice: FEED_NOTICE,
     next,
     events: (Array.isArray(rows) ? rows : []).map(feedEvent),
@@ -84,7 +87,7 @@ function publicTool(tool) {
     const value = hexOrNull(tool.fields?.[key]);
     if (value) fields[key] = value;
   }
-  return { name: tool.name, hash: tool.hash, fields };
+  return { name: publishedToolName(tool.name), hash: tool.hash, fields };
 }
 
 export function parseStoredTools(text) {
@@ -97,11 +100,12 @@ export function parseStoredTools(text) {
   }
 }
 
-export function historyFeed({ server, slug, snapshots, changes, generatedAt }) {
+export function historyFeed({ server, slug, snapshots, changes, generatedAt, keyId = null }) {
   return {
     server,
     slug,
     generatedAt,
+    keyId,
     notice: FEED_NOTICE,
     historyUrl: `${ORIGIN}/status/feeds/servers/${slug}.json`,
     snapshots: (snapshots ?? []).map((row) => ({
@@ -115,20 +119,34 @@ export function historyFeed({ server, slug, snapshots, changes, generatedAt }) {
   };
 }
 
-function xmlEscape(value) {
-  return String(value ?? "")
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+// XML 1.0 Char: tab, LF, CR, #x20-#xD7FF, #xE000-#xFFFD, #x10000-#x10FFFF.
+// U+FFFE and U+FFFF are excluded.
+export function xmlEscape(value) {
+  let text = "";
+  for (const ch of String(value ?? "")) {
+    const cp = ch.codePointAt(0);
+    const allowed =
+      cp === 0x9 ||
+      cp === 0xa ||
+      cp === 0xd ||
+      (cp >= 0x20 && cp <= 0xd7ff) ||
+      (cp >= 0xe000 && cp <= 0xfffd) ||
+      (cp >= 0x10000 && cp <= 0x10ffff);
+    if (!allowed) continue;
+    if (ch === "&") text += "&amp;";
+    else if (ch === "<") text += "&lt;";
+    else if (ch === ">") text += "&gt;";
+    else if (ch === '"') text += "&quot;";
+    else if (ch === "'") text += "&apos;";
+    else text += ch;
+  }
+  return text;
 }
 
 export function changesAtom(rows, generatedAt) {
   const entries = (Array.isArray(rows) ? rows : []).map((row) => {
     const event = feedEvent(row);
-    const id = `tag:mcp.nodewright.com,2026:tool-change:${xmlEscape(event.seenAt)}:${xmlEscape(event.server)}:${xmlEscape(event.changeType)}:${xmlEscape(event.toolName)}:${xmlEscape(event.toolHash)}`;
+    const id = `tag:mcp.nodewright.com,2026:tool-change:${xmlEscape(event.id ?? event.seenAt)}`;
     const title = `${event.changeType}: ${event.toolName || "(unnamed)"} on ${event.server || "unknown"}`;
     const href = event.slug ? `${ORIGIN}/status/${encodeURIComponent(event.slug)}` : `${ORIGIN}/status`;
     return `<entry>
@@ -165,7 +183,7 @@ export function changesRss(rows, generatedAt) {
     const event = feedEvent(row);
     const href = event.slug ? `${ORIGIN}/status/${encodeURIComponent(event.slug)}` : `${ORIGIN}/status`;
     const title = `${event.changeType}: ${event.toolName || "(unnamed)"} on ${event.server || "unknown"}`;
-    const guid = `tag:mcp.nodewright.com,2026:tool-change:${event.seenAt}:${event.server}:${event.changeType}:${event.toolName}:${event.toolHash}`;
+    const guid = `tag:mcp.nodewright.com,2026:tool-change:${event.id ?? event.seenAt}`;
     const summary = `${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`;
     return `<item>
 <title>${xmlEscape(title)}</title>

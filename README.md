@@ -150,6 +150,12 @@ The Worker does not set its own expiry. Cloudflare Workers Analytics Engine keep
 
 On the site: [Privacy](https://mcp.nodewright.com/privacy), [Terms](https://mcp.nodewright.com/terms), [Support](https://mcp.nodewright.com/support) (support@nodewright.com). Details and the SQL used to read analytics: [docs/analytics.md](docs/analytics.md).
 
+## Feed signing fingerprint
+
+Pin this before trusting a tool-change signature. Do not trust the `X-NodeWright-Public-Key` header by itself. The fingerprint is the SHA-256 hex of the raw 32-byte Ed25519 public key. `X-NodeWright-Key-Id` is the first 16 hex characters of that fingerprint. Also check each feed's `generatedAt` and reject one that is older than you accept.
+
+Fingerprint: `(fill in after the signing secret is set)`
+
 ### Browsing with list_servers
 
 `list_servers` with `{}` returns the first 10 servers. Each result has a `publisher` and an `updatedAt` time. There is no `official` flag, because no company is named. The filters can be combined:

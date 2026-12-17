@@ -1,48 +1,56 @@
 # Verifying a tool-change feed
 
-The JSON feed, the Atom feed, and each per-server history JSON are signed with
-Ed25519. The signature covers the exact response body bytes.
+The JSON feed, the Atom feed, the RSS feed, and each per-server history JSON
+are signed with Ed25519. The signature covers the exact response body bytes.
+
+Pin the public key, or its fingerprint, before you verify anything. The
+fingerprint is published in the repository README under "Feed signing
+fingerprint". `X-NodeWright-Key-Id` (and the JSON `keyId` field) is the first
+16 hex characters of that fingerprint. Do not trust `X-NodeWright-Public-Key`
+on its own: whoever sends the response can put any key there.
 
 | Header | Value |
 | --- | --- |
 | `X-NodeWright-Ed25519` | Standard base64 signature, or `unsigned` when the signing secret is not set |
-| `X-NodeWright-Public-Key` | Raw 32-byte Ed25519 public key, standard base64 |
+| `X-NodeWright-Key-Id` | First 16 hex characters of the pinned fingerprint |
+| `X-NodeWright-Public-Key` | Raw 32-byte public key. Not a source of trust |
 
-The same public key is on <https://mcp.nodewright.com/status/feeds/public-key.txt>
-and on the [method page](https://mcp.nodewright.com/status/about) once the
-secret is set.
+Also check `generatedAt` on a JSON feed. Reject a feed that is older than you
+accept, for example more than a day.
 
 The private key is the Worker secret `FEED_SIGNING_PRIVATE_KEY` on
 `nodewright-mcp-status`: a PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`). Generate
-it locally and set it through the Cloudflare API. Do not commit it, and do not
-put it in `wrangler.toml`.
+it locally, set it through the Cloudflare API, then delete or vault the local
+file. Do not commit it.
 
 ```sh
 openssl genpkey -algorithm ED25519 -out feed-private.pem
 ```
 
-The status Worker derives the public key from that PEM. There is no second
-secret to keep in sync.
-
 ## Check a feed
 
-Save the GET body and the two headers. The body must be the bytes the server
-sent. Pretty-printing the JSON breaks the signature.
+Save the GET body. Use the pinned public key, not the key header.
 
 ```sh
 curl -sD headers.txt -o feed.bin https://mcp.nodewright.com/status/feeds/changes.json
 ```
 
-Then, with Node.js 18 or newer and no extra packages:
+Confirm the key id matches the pinned fingerprint, then verify with Node.js 18
+or newer and no extra packages. `PINNED_KEY_B64` is the key you saved from
+`/status/about` or from `/status/feeds/public-key.txt` the first time, and
+checked against the README fingerprint.
 
 ```sh
-PUBLIC_KEY_B64="$(awk 'tolower($0) ~ /^x-nodewright-public-key:/ { print $2 }' headers.txt | tr -d '\r')"
+KEY_ID="$(awk 'tolower($0) ~ /^x-nodewright-key-id:/ { print $2 }' headers.txt | tr -d '\r')"
 SIG_B64="$(awk 'tolower($0) ~ /^x-nodewright-ed25519:/ { print $2 }' headers.txt | tr -d '\r')"
-PUBLIC_KEY_B64="$PUBLIC_KEY_B64" SIG_B64="$SIG_B64" node --input-type=module -e '
-import { createPublicKey, verify } from "node:crypto";
+# KEY_ID must equal the first 16 hex characters of the README fingerprint.
+PINNED_KEY_B64="paste-the-pinned-key" SIG_B64="$SIG_B64" node --input-type=module -e '
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
-const raw = Buffer.from(process.env.PUBLIC_KEY_B64, "base64");
-if (raw.length !== 32) throw new Error("public key must be 32 bytes");
+const raw = Buffer.from(process.env.PINNED_KEY_B64, "base64");
+if (raw.length !== 32) throw new Error("pinned key must be 32 bytes");
+const fingerprint = createHash("sha256").update(raw).digest("hex");
+console.log("fingerprint", fingerprint);
 const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]);
 const key = createPublicKey({ key: spki, format: "der", type: "spki" });
 const ok = verify(null, readFileSync("feed.bin"), key, Buffer.from(process.env.SIG_B64, "base64"));
@@ -51,10 +59,10 @@ console.log("signature ok");
 '
 ```
 
-The same steps work for `/status/feeds/changes.atom`, `/status/feeds/changes.rss`
-and `/status/feeds/servers/<slug>.json`. The published public key is the
-`X-NodeWright-Public-Key` header, the body of `/status/feeds/public-key.txt`,
-and the key printed on `/status/about`.
+The same steps apply to `/status/feeds/changes.atom`, `/status/feeds/changes.rss`,
+and `/status/feeds/servers/<slug>.json`. All four are signed.
 
-Feeds contain hashes, tool names, the change type (`added`, `removed` or
-`changed`) and timestamps. They do not contain tool descriptions.
+Feeds contain hashes, safe tool names, the change type (`added`, `removed` or
+`changed`), the changed field names and timestamps. They do not contain tool
+descriptions. A name that is not a short token is published as
+`name-sha256:<hash>`.

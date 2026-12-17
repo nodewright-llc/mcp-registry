@@ -21,7 +21,7 @@ import {
   listToolChanges,
   listTracked,
 } from "./db.mjs";
-import { signatureHeaders, publicKeyFromPem } from "./feed-sign.mjs";
+import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-sign.mjs";
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
 import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
@@ -62,8 +62,9 @@ async function loadServers(db, nowMs) {
 }
 
 function decorate(server, nowMs, optouts) {
-  const remotes = server.remotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
-  const hostOptedOut = remotes.length > 0 && remotes.every((r) => isOptedOut(r.host, optouts));
+  const all = server.remotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
+  const remotes = all.filter((r) => !isOptedOut(r.host, optouts));
+  const hostOptedOut = all.length > 0 && remotes.length === 0;
   const state = serverState(remotes.map((r) => r.effective));
   const changes = remotes.map((r) => r.last_state_change_at).filter(Boolean).sort();
   const checked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort();
@@ -193,6 +194,30 @@ function parseFeedLimit(url) {
   return Math.min(100, n);
 }
 
+// Cache key for the paged JSON feed. Only the parsed paging fields, so an
+// extra query parameter cannot create a new cache entry or change the page.
+export function feedCacheSuffix(url) {
+  if (url.pathname !== "/status/feeds/changes.json") return "";
+  const params = new URLSearchParams();
+  const since = url.searchParams.get("since");
+  if (since && since.length <= 40 && Number.isFinite(Date.parse(since))) {
+    params.set("since", new Date(Date.parse(since)).toISOString());
+  }
+  const before = url.searchParams.get("before");
+  if (before && before.length <= 40 && Number.isFinite(Date.parse(before))) {
+    params.set("before", new Date(Date.parse(before)).toISOString());
+  }
+  const idText = url.searchParams.get("before_id");
+  if (idText && /^\d+$/.test(idText)) params.set("before_id", String(Number(idText)));
+  const limitText = url.searchParams.get("limit");
+  if (limitText && /^\d+$/.test(limitText)) {
+    const n = Math.min(100, Math.max(1, Number(limitText)));
+    if (n !== 100) params.set("limit", String(n));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
 function parseFeedCursor(url) {
   const before = url.searchParams.get("before");
   if (!before || before.length > 40 || !Number.isFinite(Date.parse(before))) return null;
@@ -263,7 +288,8 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       type = "application/rss+xml; charset=utf-8";
     } else {
       const nextUrl = next ? feedNextUrl({ since, before: next.before, beforeId: next.beforeId, limit }) : null;
-      body = JSON.stringify(changesFeed(rows, generatedAt, { next: nextUrl }));
+      const keyId = keyIdFromPublicKey(publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) ?? "");
+      body = JSON.stringify(changesFeed(rows, generatedAt, { next: nextUrl, keyId }));
       type = "application/json; charset=utf-8";
     }
     return respond(body, {
@@ -272,7 +298,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       cors: true,
       extra: {
         ...signatureHeaders(env?.FEED_SIGNING_PRIVATE_KEY, body),
-        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Public-Key",
+        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Key-Id, X-NodeWright-Public-Key",
       },
     });
   }
@@ -335,14 +361,15 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     const s = data.server;
     if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked not to be monitored." });
     const history = await getToolHistory(db, s.name);
-    const host = s.remotes[0]?.host ?? null;
+    const keyId = keyIdFromPublicKey(publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) ?? "");
     const body = JSON.stringify(
       historyFeed({
         server: s.name,
         slug: s.slug,
         generatedAt: new Date(nowMs).toISOString(),
+        keyId,
         snapshots: history.snapshots,
-        changes: history.changes.map((row) => ({ ...row, slug: s.slug, host })),
+        changes: history.changes.map((row) => ({ ...row, slug: s.slug })),
       }),
     );
     return respond(body, {
@@ -351,7 +378,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       cors: true,
       extra: {
         ...signatureHeaders(env?.FEED_SIGNING_PRIVATE_KEY, body),
-        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Public-Key",
+        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Key-Id, X-NodeWright-Public-Key",
       },
     });
   }
@@ -399,7 +426,7 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const url = new URL(request.url);
   // Feed pages are paged by the query string. Other pages ignore it so a
   // query cannot bust the cache.
-  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${url.search.slice(0, 200)}` : url.pathname;
+  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${feedCacheSuffix(url)}` : url.pathname;
   const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cache && (method === "GET" || method === "HEAD");
   try {

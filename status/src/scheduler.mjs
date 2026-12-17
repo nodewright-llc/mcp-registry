@@ -1,12 +1,10 @@
-// The */5 cron: pick due remotes, probe them with lib/health.mjs probeRemotes()
-// (the check_server_health engine and its SSRF guard, unchanged), advance each
-// remote's state, and write everything back in one D1 batch.
+// The */5 cron: pick due remotes, probe them, advance each remote's state,
+// and write status in one D1 batch. Tool snapshots and change rows go in a
+// second batch so a failure there cannot roll back the status write.
 //
-// Budget per run (Workers Paid subrequests, D1 still on its free row budget):
-// at most MAX_PROBES_PER_RUN logical checks including canaries, at most 2 per
-// host. A tool-list read adds a few HTTP calls on top of the reachability
-// request, still far under the paid subrequest cap. Writes use json_each(?)
-// so a whole run is one bound parameter per statement.
+// Budget per run: Workers Paid, MAX_PROBES_PER_RUN logical checks including
+// canaries, at most 2 per host. Writes use json_each(?) so each statement
+// has one bound parameter.
 
 import { blockedReason, probeRemotes } from "../../lib/health.mjs";
 import { toolWatchReady } from "./schema.mjs";
@@ -121,6 +119,9 @@ WHERE r.next_check_at <= ?1
 ORDER BY s.tier, r.next_check_at
 LIMIT ?2`;
 
+const TOOL_STATE_COLUMNS = ["spec_version", "tool_count", "list_hash", "tools_json", "tools_checked_at"];
+export const TOOL_WRITE_CHUNK = 20;
+
 const UPDATE_COLUMNS = [
   "state",
   "consecutive_failures",
@@ -139,10 +140,17 @@ const UPDATE_COLUMNS = [
   "backoff_until",
 ];
 
-export const UPDATE_REMOTES_SQL = `UPDATE remotes SET
-${UPDATE_COLUMNS.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\n")}
+function remotesUpdateSql(columns) {
+  return `UPDATE remotes SET
+${columns.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\n")}
 FROM json_each(?1) AS u
 WHERE remotes.id = json_extract(u.value, '$.id')`;
+}
+
+// Status columns only. Used when migration 0002 is not applied.
+export const UPDATE_REMOTES_SQL = remotesUpdateSql(UPDATE_COLUMNS);
+// One statement for status and tool columns, so a remote is written once.
+export const UPDATE_REMOTES_WITH_TOOLS_SQL = remotesUpdateSql([...UPDATE_COLUMNS, ...TOOL_STATE_COLUMNS]);
 
 export const INSERT_CHECKS_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
@@ -154,15 +162,6 @@ SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), 
        json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok'),
        json_extract(value, '$.spec_version'), json_extract(value, '$.tool_count'), json_extract(value, '$.list_hash')
 FROM json_each(?1)`;
-
-export const UPDATE_TOOL_STATE_SQL = `UPDATE remotes SET
-  spec_version = json_extract(u.value, '$.spec_version'),
-  tool_count = json_extract(u.value, '$.tool_count'),
-  list_hash = json_extract(u.value, '$.list_hash'),
-  tools_json = json_extract(u.value, '$.tools_json'),
-  tools_checked_at = json_extract(u.value, '$.tools_checked_at')
-FROM json_each(?1) AS u
-WHERE remotes.id = json_extract(u.value, '$.id')`;
 
 export const INSERT_SNAPSHOTS_SQL = `INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.checked_at'),
@@ -176,6 +175,26 @@ SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'),
        json_extract(value, '$.tool_hash'), json_extract(value, '$.previous_hash'), json_extract(value, '$.list_hash'),
        json_extract(value, '$.previous_list_hash'), json_extract(value, '$.tool_count'), json_extract(value, '$.fields_json')
 FROM json_each(?1)`;
+
+function chunks(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+// Keep the previous tool columns when this check has no new list, so the
+// merged UPDATE does not clear them.
+function withToolColumns(update, remote, fresh) {
+  const src = fresh ?? remote ?? {};
+  return {
+    ...update,
+    spec_version: src.spec_version ?? null,
+    tool_count: src.tool_count ?? null,
+    list_hash: src.list_hash ?? null,
+    tools_json: src.tools_json ?? null,
+    tools_checked_at: src.tools_checked_at ?? null,
+  };
+}
 
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`;
@@ -269,14 +288,18 @@ export async function runProbeCycle(db, options = {}) {
     updates.push({ ...pickMutable(remote), next_check_at: new Date(finishedMs + OPTOUT_RECHECK_MS).toISOString() });
   }
 
+  const remoteById = new Map([...batch, ...optedOut].map((remote) => [remote.id, remote]));
+  const toolById = new Map(toolStates.map((state) => [state.id, state]));
+  const remoteUpdates = watchReady
+    ? updates.map((update) => withToolColumns(update, remoteById.get(update.id), toolById.get(update.id)))
+    : updates;
   const statements = [];
   if (checks.length) {
     statements.push(db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(checks)));
   }
-  if (updates.length) statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(JSON.stringify(updates)));
-  if (watchReady && toolStates.length) statements.push(db.prepare(UPDATE_TOOL_STATE_SQL).bind(JSON.stringify(toolStates)));
-  if (watchReady && snapshots.length) statements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(snapshots)));
-  if (watchReady && toolChanges.length) statements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(toolChanges)));
+  if (remoteUpdates.length) {
+    statements.push(db.prepare(watchReady ? UPDATE_REMOTES_WITH_TOOLS_SQL : UPDATE_REMOTES_SQL).bind(JSON.stringify(remoteUpdates)));
+  }
   statements.push(
     db.prepare(INSERT_RUN_SQL).bind(
       startedAt,
@@ -291,6 +314,24 @@ export async function runProbeCycle(db, options = {}) {
     ),
   );
   await db.batch(statements);
+
+  const toolStatements = [];
+  if (watchReady) {
+    for (const part of chunks(snapshots, TOOL_WRITE_CHUNK)) {
+      toolStatements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(part)));
+    }
+    for (const part of chunks(toolChanges, TOOL_WRITE_CHUNK)) {
+      toolStatements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(part)));
+    }
+  }
+  if (toolStatements.length) {
+    try {
+      await db.batch(toolStatements);
+    } catch (err) {
+      // Status is already stored. A tool-feed write must not undo it.
+      console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
 
   return {
     selected: batch.length,

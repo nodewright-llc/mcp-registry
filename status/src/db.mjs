@@ -252,7 +252,7 @@ export async function getToolHistory(db, serverName) {
         .all(),
       db
         .prepare(
-          `SELECT c.seen_at, c.server_name, c.spec_version, c.change_type, c.tool_name, c.tool_hash, c.previous_hash,
+          `SELECT c.id, c.seen_at, c.server_name, c.spec_version, c.change_type, c.tool_name, c.tool_hash, c.previous_hash,
                   c.list_hash, c.previous_list_hash, c.tool_count, c.fields_json, r.host
            FROM tool_changes c JOIN remotes r ON r.id = c.remote_id
            WHERE c.server_name = ?1 ORDER BY c.seen_at DESC, c.id DESC LIMIT 200`,

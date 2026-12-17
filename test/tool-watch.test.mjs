@@ -190,6 +190,11 @@ test("a 2026-07-28 server is discovered and listed, with no initialize and no to
 test("an empty 400 falls back to initialize 2025-06-18 and then tools/list", async () => {
   const { calls, results } = await withFetch(
     (call) => {
+      if (!call.body) {
+        assert.equal(call.method, "DELETE");
+        assert.equal(call.headers.get("mcp-session-id"), "sess-1");
+        return new Response(null, { status: 200 });
+      }
       if (call.body.method === "server/discover") return new Response("", { status: 400 });
       if (call.body.method === "initialize") {
         assert.equal(call.body.params.protocolVersion, SPEC_2025_06_18);
@@ -208,9 +213,10 @@ test("an empty 400 falls back to initialize 2025-06-18 and then tools/list", asy
     () => watchRemotes([{ url: URL, type: "streamable-http" }], { timeoutMs: 1000 }),
   );
   assert.deepEqual(
-    calls.map((c) => c.body.method),
+    calls.filter((c) => c.body).map((c) => c.body.method),
     ["server/discover", "initialize", "notifications/initialized", "tools/list"],
   );
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 1);
   assert.equal(results[0].specVersion, SPEC_2025_06_18);
   assert.equal(results[0].toolSnapshot.tools[0].name, "legacy");
   assert.doesNotMatch(JSON.stringify(results[0].toolSnapshot), /hidden/);
@@ -275,6 +281,37 @@ test("the fallback records the protocolVersion the server returned", async () =>
   assert.equal(calls[1].body.params.protocolVersion, SPEC_2025_06_18);
   assert.equal(results[0].specVersion, "2025-11-25");
   assert.equal(results[0].toolSnapshot.specVersion, "2025-11-25");
+});
+
+test("a legacy 404 with method-not-found falls back to initialize", async () => {
+  const { calls } = await withFetch(
+    (call) => {
+      if (call.body?.method === "server/discover") {
+        return json({ jsonrpc: "2.0", id: call.body.id, error: { code: -32601, message: "Method not found" } }, 404);
+      }
+      if (call.body?.method === "initialize") {
+        return json({ jsonrpc: "2.0", id: 1, result: { protocolVersion: SPEC_2025_06_18, capabilities: {} } });
+      }
+      if (call.body?.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (!call.body) return new Response(null, { status: 202 });
+      return json({ jsonrpc: "2.0", id: 2, result: { tools: [] } });
+    },
+    () => watchRemotes([{ url: URL, type: "streamable-http" }], { timeoutMs: 1000 }),
+  );
+  assert.equal(calls[1].body.method, "initialize");
+});
+
+test("an SSE URL is only a GET, even when the status is 404", async () => {
+  const { calls, results } = await withFetch(
+    (call) => {
+      assert.equal(call.method, "GET");
+      return new Response("no", { status: 404 });
+    },
+    () => watchRemotes([{ url: URL, type: "sse" }], { timeoutMs: 1000 }),
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(results[0].httpStatus, 404);
+  assert.equal(results[0].toolSnapshot, null);
 });
 
 test("a sign-in challenge stops after one request and does not read a tool list", async () => {

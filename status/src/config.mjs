@@ -1,9 +1,8 @@
 // Limits and constants for the status Worker. The Cloudflare account is on
 // Workers Paid (10,000 subrequests per invocation, no daily request cap).
-// D1 stays on the free D1 allowance: 50 queries per invocation, 100 bound
-// parameters per query, 100,000 rows written per day, 5,000,000 rows read
-// per day. The probe cap below is set by that D1 write budget, not by the
-// paid subrequest cap. Fetch wait time does not count as CPU.
+// The probe batch is 80 because that plan can make the calls. D1 still has
+// 50 queries and 100 bound parameters per invocation. Fetch wait does not
+// count as CPU.
 
 export const ORIGIN = "https://mcp.nodewright.com";
 export const MCP_ENDPOINT = `${ORIGIN}/mcp`;
@@ -12,11 +11,9 @@ export const STATUS_USER_AGENT = `NodeWright-MCP-Status/1.0 (+${ABOUT_URL})`;
 export const REPO_URL = "https://github.com/nodewright-llc/mcp-registry";
 export const GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.nodewright-llc/mcp-registry";
 
-// Logical checks per scheduled run, canaries included. 80 per 5 minutes is
-// about 23,000 checks a day. Each check writes a checks row and a remote
-// update; open servers also store a tool-list hash. That stays under D1's
-// 100,000 rows written per day, and well under Workers Paid's 10,000
-// subrequests per run (a tool list is a few HTTP calls, not one).
+// Logical checks per scheduled run, canaries included. 80 per 5 minutes on
+// Workers Paid. A tool list is a few HTTP calls on top of the reachability
+// request, still far under 10,000 subrequests. At most 2 remotes per host.
 export const MAX_PROBES_PER_RUN = 80;
 export const MAX_PER_HOST_PER_RUN = 2;
 // Due rows read per run before the per-host cap and opt-outs are applied.

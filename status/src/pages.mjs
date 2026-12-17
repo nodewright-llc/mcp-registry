@@ -356,7 +356,7 @@ export function renderAbout({ publicKey = null } = {}) {
   const optout = `${REPO_URL}/issues/new?template=status-optout.yml`;
   const keyBlock = publicKey
     ? `<p>Current public key (raw Ed25519, standard base64):</p><pre>${esc(publicKey)}</pre>`
-    : `<p>The public key is not on this page until the signing secret is set on the status Worker. Until then the signature header is <code>unsigned</code>. After it is set, the key is also the <code>X-NodeWright-Public-Key</code> header on each feed.</p>`;
+    : `<p>The public key is not on this page until the signing secret is set on the status Worker. Until then the signature header is <code>unsigned</code>. After it is set, pin the key printed here. The response header is not a source of trust.</p>`;
   const body = `<nav class="crumbs"><a href="/status">Status</a> › About</nav>
 <h1>How NodeWright checks MCP servers</h1>
 <p class="muted">Change note, 17 December 2026. The previous text said response bodies were never read. That was true then. The tool-list read below is new, and this page describes it before those checks store anything.</p>
@@ -367,7 +367,6 @@ export function renderAbout({ publicKey = null } = {}) {
 <h2>What a tool-list read stores</h2>
 <p>When <code>tools/list</code> returns a complete list, we store:</p>
 <ul>
-<li>a SHA-256 hash of the full list, in the order the server returned</li>
 <li>five SHA-256 hashes per tool: name and title together, the description, the input schema, the output schema, and the annotations (each missing value is hashed as null)</li>
 <li>a SHA-256 of those five hashes, and a SHA-256 of the full list in the order the server returned</li>
 <li>the tool count, the time, and the protocol version the server returned</li>
@@ -376,7 +375,7 @@ export function renderAbout({ publicKey = null } = {}) {
 <p>Description text, schemas and annotations are not stored and are not put in the feeds. Only the hashes are kept. A later check compares them. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded, and a changed tool names the fields whose hashes differ. A protocol error or a partial list does not count as tools disappearing.</p>
 <p>Feeds: <a href="/status/feeds/changes.json">JSON</a> (paged with a <code>next</code> link), <a href="/status/feeds/changes.atom">Atom</a>, <a href="/status/feeds/changes.rss">RSS</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type, the changed field names and timestamps only.</p>
 <h2>Signatures</h2>
-<p>Feed bodies are signed with Ed25519. The private key stays in the Worker secret <code>FEED_SIGNING_PRIVATE_KEY</code> and is not in the source repository. Each signed response has <code>X-NodeWright-Ed25519</code> (standard base64 signature of the exact response body) and <code>X-NodeWright-Public-Key</code> (raw 32-byte public key, standard base64). The same public key is printed below when the secret is set, and at <a href="/status/feeds/public-key.txt"><code>/status/feeds/public-key.txt</code></a>. Verify the GET body bytes against that published key, not a re-serialized copy. Steps: <a href="https://github.com/nodewright-llc/mcp-registry/blob/main/docs/feed-signing.md">docs/feed-signing.md</a>.</p>
+<p>Feed bodies are signed with Ed25519. The private key stays in the Worker secret <code>FEED_SIGNING_PRIVATE_KEY</code> and is not in the source repository. Pin the public key printed below, or the fingerprint in the repository README, before you trust a signature. Do not trust the <code>X-NodeWright-Public-Key</code> header on its own: a response can carry any key. <code>X-NodeWright-Key-Id</code> is the first 16 hex characters of the SHA-256 of the raw public key, and the same id is the <code>keyId</code> field inside a signed JSON feed. Check that it matches the pinned fingerprint, then verify the exact GET body. Also check <code>generatedAt</code> and reject a feed that is older than you accept. Steps: <a href="https://github.com/nodewright-llc/mcp-registry/blob/main/docs/feed-signing.md">docs/feed-signing.md</a>.</p>
 ${keyBlock}
 <h2>What the states mean</h2>
 <ul>
@@ -387,7 +386,7 @@ ${keyBlock}
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Vendors' own servers about every 30 minutes, other tracked servers every 2 to 12 hours, at most 2 remotes per host per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The batch is sized for the Workers Paid plan so more than the original set of about 59 servers can be watched, while D1 stays inside its free daily write budget.</p>
+<p>Vendors' own servers about every 30 minutes, other tracked servers every 2 to 12 hours, at most 2 remotes per host per run, 80 checks per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>

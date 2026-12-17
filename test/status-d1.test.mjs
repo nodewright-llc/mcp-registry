@@ -926,6 +926,65 @@ test("a missing tool-watch migration does not fail checks, feeds or the correcti
   assert.ok(daily.statements >= 5);
 });
 
+test("a failed tool-watch batch does not undo the status write", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/mcp", slug: "com-example--mcp", remotes: ["https://tools.example.com/mcp"] });
+  const real = d.batch.bind(d);
+  let n = 0;
+  d.batch = async (statements) => {
+    n += 1;
+    if (n === 2) throw new Error("tool batch failed");
+    return real(statements);
+  };
+  const summary = await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (remotes) => ({
+      results: remotes.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 5,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: {
+          specVersion: "2026-07-28",
+          toolCount: 1,
+          listHash: "a".repeat(64),
+          tools: [{ name: "alpha", hash: "b".repeat(64), fields: { name: "c".repeat(64) } }],
+        },
+      })),
+    }),
+  });
+  assert.equal(summary.selected, 1);
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
+test("the daily job deletes tool rows for an opted-out host", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.hidden/mcp", slug: "com-hidden--mcp", remotes: ["https://api.hidden.example.com/mcp"] });
+  const remoteId = d.raw.prepare("SELECT id FROM remotes").get().id;
+  d.raw
+    .prepare(
+      `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+       VALUES (?, 'com.hidden/mcp', ?, '2026-07-28', 'added', 'alpha', ?, 'cc', 1)`,
+    )
+    .run(remoteId, iso(T0), "a".repeat(64));
+  d.raw
+    .prepare(
+      `INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json)
+       VALUES (?, 'com.hidden/mcp', ?, '2026-07-28', 1, 'cc', '[]')`,
+    )
+    .run(remoteId, iso(T0));
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('hidden.example.com', ?)").run(iso(T0));
+  await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 0);
+});
+
 test("an uncached server page reads few D1 rows", { skip }, async () => {
   const d = siteDb();
   d.resetStats();

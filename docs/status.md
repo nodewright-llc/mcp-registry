@@ -24,9 +24,8 @@ endpoints of a curated set of MCP Registry servers answer.
 - Cadence: Tier 1 (vendors' own namespaces) every 30 min, Tier 2 every 2 h,
   Tier 3 every 12 h, ±10% jitter; at most 80 checks per run and 2 remotes per
   host per run. A tool-list read adds a few HTTP calls to that same host.
-  The account is on Workers Paid. The cap is set so D1 stays inside its free
-  daily write budget, which is enough for many more than the original ~59
-  servers.
+  The account is on Workers Paid, which is why a run can do 80 checks. That
+  is enough for many more than the original ~59 servers.
 
 ## What a check means
 
