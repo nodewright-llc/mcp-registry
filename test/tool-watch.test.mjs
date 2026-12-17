@@ -135,6 +135,24 @@ test("the first stored list is a baseline and a later list records changes witho
   assert.equal(follow.changes[0].change_type, "changed");
   assert.equal(follow.changes[0].tool_name, "alpha");
   assert.doesNotMatch(JSON.stringify(follow.changes), /do not store/);
+  const same = planToolWrite(
+    { ...remote, list_hash: second.listHash, tools_json: follow.state.tools_json },
+    { specVersion: SPEC_2026_07_28, ...second },
+    "2026-12-17T02:00:00.000Z",
+  );
+  assert.equal(same, null, "an unchanged hash is not rewritten");
+  const skipped = planToolWrite(
+    {
+      ...remote,
+      list_hash: first.listHash,
+      tools_json: JSON.stringify({ skipped: true, listHash: first.listHash }),
+    },
+    { specVersion: SPEC_2026_07_28, ...second },
+    "2026-12-17T03:00:00.000Z",
+  );
+  assert.equal(skipped.changes.length, 1);
+  assert.equal(skipped.changes[0].change_type, "changed");
+  assert.equal(skipped.changes[0].fields_json, "{}");
 });
 
 test("buildRpc refuses tools/call and the allowlist is the four read methods", () => {

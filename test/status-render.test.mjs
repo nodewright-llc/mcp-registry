@@ -90,11 +90,20 @@ test("the feed cache key keeps only normalized paging fields", () => {
   const url = new URL(
     "https://mcp.nodewright.com/status/feeds/changes.json?utm=campaign&limit=2&before=2026-12-01T00:00:00Z&before_id=0009&since=2026-12-01T00:00:00Z&evil=1",
   );
+  const nowMs = Date.parse("2026-12-17T00:00:30.000Z");
   assert.equal(
-    feedCacheSuffix(url),
+    feedCacheSuffix(url, nowMs),
     "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A00%3A00.000Z&before_id=9&limit=2",
   );
-  assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.atom?utm=1")), "");
+  const fine = new URL(
+    "https://mcp.nodewright.com/status/feeds/changes.json?since=2026-12-01T00:00:37.500Z&before=2026-12-01T00:01:59.100Z",
+  );
+  assert.equal(
+    feedCacheSuffix(fine, nowMs),
+    "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A01%3A00.000Z",
+  );
+  assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.atom?utm=1&since=2026-12-01T00:00:37.500Z"), nowMs), "");
+  assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.rss?since=1999-01-01T00:00:01.000Z"), nowMs), "");
 });
 
 test("esc escapes every HTML-significant character", () => {

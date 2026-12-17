@@ -237,6 +237,70 @@ function shrinkToolPayloads(toolStates, snapshots, valueBudget, batchBudget) {
   for (const snap of snapshots) fitRow(snap, `tool snapshot for ${snap.server_name}`, valueBudget, batchBudget);
 }
 
+function groupToolWrites(toolStates, snapshots, toolChanges) {
+  const map = new Map();
+  const slot = (id) => {
+    if (!map.has(id)) map.set(id, { id, state: null, snapshots: [], changes: [] });
+    return map.get(id);
+  };
+  for (const state of toolStates) slot(state.id).state = state;
+  for (const snap of snapshots) slot(snap.remote_id).snapshots.push(snap);
+  for (const change of toolChanges) slot(change.remote_id).changes.push(change);
+  return [...map.values()];
+}
+
+function statementParts(server, batchBudget) {
+  return [
+    ...chunkByBytes(server.changes, batchBudget).map((part) => ({ sql: INSERT_CHANGES_SQL, part })),
+    ...chunkByBytes(server.snapshots, batchBudget).map((part) => ({ sql: INSERT_SNAPSHOTS_SQL, part })),
+    ...(server.state ? chunkByBytes([server.state], batchBudget).map((part) => ({ sql: UPDATE_TOOL_STATE_SQL, part })) : []),
+  ];
+}
+
+async function flushParts(db, parts, batchBudget) {
+  let group = [];
+  let bytes = 0;
+  const flush = async () => {
+    if (!group.length) return;
+    await db.batch(group);
+    group = [];
+    bytes = 0;
+  };
+  for (const part of parts) {
+    const payload = JSON.stringify(part.part);
+    const size = byteLength(payload);
+    if (group.length && bytes + size > batchBudget) await flush();
+    group.push(db.prepare(part.sql).bind(payload));
+    bytes += size;
+  }
+  await flush();
+}
+
+// Change and snapshot rows are bound before the hash update. When they fit
+// with the hash update, one batch makes the three writes atomic. When they
+// do not, the hash update runs only after the history batches return.
+async function writeToolFeeds(db, servers, batchBudget) {
+  for (const server of servers) {
+    const parts = statementParts(server, batchBudget);
+    if (!parts.length) continue;
+    const history = parts.filter((part) => part.sql !== UPDATE_TOOL_STATE_SQL);
+    const state = parts.filter((part) => part.sql === UPDATE_TOOL_STATE_SQL);
+    const total = parts.reduce((sum, part) => sum + byteLength(JSON.stringify(part.part)), 0);
+    try {
+      if (total <= batchBudget) {
+        await flushParts(db, parts, batchBudget);
+      } else {
+        await flushParts(db, history, batchBudget);
+        await flushParts(db, state, batchBudget);
+      }
+    } catch (err) {
+      // Status is already stored. This server's hash stays put when the
+      // history write fails, so the next check emits the event again.
+      console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
+}
+
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`;
 
@@ -353,32 +417,10 @@ export async function runProbeCycle(db, options = {}) {
     const valueBudget = options.toolValueBudget ?? TOOL_VALUE_BUDGET;
     const batchBudget = options.toolBatchBudget ?? TOOL_BATCH_BUDGET;
     shrinkToolPayloads(toolStates, snapshots, valueBudget, batchBudget);
-    const queued = [
-      ...chunkByBytes(toolStates, batchBudget).map((part) => ({ sql: UPDATE_TOOL_STATE_SQL, part })),
-      ...chunkByBytes(snapshots, batchBudget).map((part) => ({ sql: INSERT_SNAPSHOTS_SQL, part })),
-      ...chunkByBytes(toolChanges, batchBudget).map((part) => ({ sql: INSERT_CHANGES_SQL, part })),
-    ];
-    try {
-      let group = [];
-      let bytes = 0;
-      const flush = async () => {
-        if (!group.length) return;
-        await db.batch(group);
-        group = [];
-        bytes = 0;
-      };
-      for (const item of queued) {
-        const payload = JSON.stringify(item.part);
-        const size = byteLength(payload);
-        if (group.length && bytes + size > batchBudget) await flush();
-        group.push(db.prepare(item.sql).bind(payload));
-        bytes += size;
-      }
-      await flush();
-    } catch (err) {
-      // Status is already stored. A tool-feed write must not undo it.
-      console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));
-    }
+    // History first. The stored hash moves only after that server's change
+    // and snapshot rows have been written, so a failed feed batch is retried
+    // on the next check instead of being forgotten.
+    await writeToolFeeds(db, groupToolWrites(toolStates, snapshots, toolChanges), batchBudget);
   }
 
   return {

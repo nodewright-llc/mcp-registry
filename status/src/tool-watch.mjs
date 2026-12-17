@@ -22,8 +22,10 @@ export const MAX_NAME_CHARS = 256;
 export const PUBLISHED_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 export const MAX_CURSOR_CHARS = 512;
 export const MAX_TOOL_PAGES = 2;
-// server/discover, optional fallback initialize, optional notification, and
-// at most two tools/list pages. A check never sends more than this.
+// Counted requests: server/discover, an optional initialize, an optional
+// notifications/initialized, and at most two tools/list pages. A legacy
+// session is then closed with DELETE, which is not part of this count, so a
+// legacy server with two tool pages is 6 requests.
 export const MAX_HTTP_PER_REMOTE = 5;
 
 export const ALLOWED_METHODS = Object.freeze([
@@ -202,8 +204,22 @@ export function diffToolLists(previous, next) {
 // What to write after a successful tool-list read. A first list is a baseline
 // (no change events). A later list emits added, removed and changed. An
 // unchanged hash does not insert another snapshot row.
+function storedToolList(toolsJson) {
+  if (typeof toolsJson !== "string" || !toolsJson) return { tools: null, skipped: false };
+  try {
+    const parsed = JSON.parse(toolsJson);
+    if (Array.isArray(parsed)) return { tools: parsed, skipped: false };
+    if (parsed && parsed.skipped === true) return { tools: null, skipped: true };
+  } catch {
+    // Not a list. Treat it as no baseline rather than a diff against garbage.
+  }
+  return { tools: null, skipped: false };
+}
+
 export function planToolWrite(remote, snapshot, checkedAt) {
   if (!snapshot?.listHash || !Array.isArray(snapshot.tools)) return null;
+  // Same hash: nothing to record, and the stored list is left as it is.
+  if (remote.list_hash === snapshot.listHash) return null;
   const tools = snapshot.tools
     .filter((tool) => tool && typeof tool.name === "string" && typeof tool.hash === "string")
     .map((tool) => ({ name: tool.name, hash: tool.hash, fields: sanitizeFields(tool.fields) }));
@@ -215,7 +231,6 @@ export function planToolWrite(remote, snapshot, checkedAt) {
     tools_json: JSON.stringify(tools),
     tools_checked_at: checkedAt,
   };
-  if (remote.list_hash === snapshot.listHash) return { state, snapshot: null, changes: [] };
   const row = {
     remote_id: remote.id,
     server_name: remote.server_name,
@@ -225,30 +240,37 @@ export function planToolWrite(remote, snapshot, checkedAt) {
     list_hash: snapshot.listHash,
     tools_json: state.tools_json,
   };
-  let previous = null;
-  if (typeof remote.list_hash === "string" && remote.list_hash && typeof remote.tools_json === "string") {
-    try {
-      const parsed = JSON.parse(remote.tools_json);
-      previous = Array.isArray(parsed) ? parsed : null;
-    } catch {
-      previous = null;
-    }
-  }
-  const changes =
-    previous === null
+  const previous = storedToolList(remote.tools_json);
+  const base = {
+    remote_id: remote.id,
+    server_name: remote.server_name,
+    seen_at: checkedAt,
+    spec_version: snapshot.specVersion,
+    list_hash: snapshot.listHash,
+    previous_list_hash: remote.list_hash ?? null,
+    tool_count: snapshot.toolCount,
+  };
+  // A skipped marker has a hash but no tool rows, so it cannot be diffed.
+  // One changed event, with no field list, records that the list moved on.
+  const changes = previous.skipped
+    ? [
+        {
+          ...base,
+          change_type: "changed",
+          tool_name: "",
+          tool_hash: null,
+          previous_hash: null,
+          fields_json: "{}",
+        },
+      ]
+    : previous.tools === null
       ? []
-      : diffToolLists(previous, tools).map((event) => ({
-          remote_id: remote.id,
-          server_name: remote.server_name,
-          seen_at: checkedAt,
-          spec_version: snapshot.specVersion,
+      : diffToolLists(previous.tools, tools).map((event) => ({
+          ...base,
           change_type: event.changeType,
           tool_name: event.toolName,
           tool_hash: event.toolHash,
           previous_hash: event.previousHash,
-          list_hash: snapshot.listHash,
-          previous_list_hash: remote.list_hash,
-          tool_count: snapshot.toolCount,
           fields_json: JSON.stringify(event.fieldHashes ?? {}),
         }));
   return { state, snapshot: row, changes };

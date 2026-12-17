@@ -177,13 +177,25 @@ async function loadServerPage(db, slug, nowMs) {
   return { server: d, stats, daily, related };
 }
 
+function floorMinuteIso(ms) {
+  return new Date(Math.floor(ms / 60_000) * 60_000).toISOString();
+}
+
+// since/before collapse to a UTC minute so distinct millisecond values do not
+// each become a cache entry. The query uses this same value.
+function normalizeFeedInstant(text, nowMs) {
+  if (!text || text.length > 40) return null;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return null;
+  return floorMinuteIso(Math.min(ms, nowMs));
+}
+
 function parseSince(url, fallback, nowMs) {
   const text = url.searchParams.get("since");
-  if (!text || text.length > 40) return fallback;
-  const ms = Date.parse(text);
-  if (!Number.isFinite(ms) || ms > nowMs) return fallback;
-  const oldest = nowMs - DAILY_RETENTION_DAYS * 24 * 3600_000;
-  return new Date(Math.max(ms, oldest)).toISOString();
+  const parsed = normalizeFeedInstant(text, nowMs);
+  if (!parsed || Date.parse(text) > nowMs) return floorMinuteIso(Date.parse(fallback));
+  const oldest = floorMinuteIso(nowMs - DAILY_RETENTION_DAYS * 24 * 3600_000);
+  return parsed < oldest ? oldest : parsed;
 }
 
 function parseFeedLimit(url) {
@@ -196,17 +208,16 @@ function parseFeedLimit(url) {
 
 // Cache key for the paged JSON feed. Only the parsed paging fields, so an
 // extra query parameter cannot create a new cache entry or change the page.
-export function feedCacheSuffix(url) {
+// Atom and RSS ignore the query string. since and before are minute buckets.
+export function feedCacheSuffix(url, nowMs = Date.now()) {
   if (url.pathname !== "/status/feeds/changes.json") return "";
   const params = new URLSearchParams();
-  const since = url.searchParams.get("since");
-  if (since && since.length <= 40 && Number.isFinite(Date.parse(since))) {
-    params.set("since", new Date(Date.parse(since)).toISOString());
+  if (url.searchParams.get("since")) {
+    const fallback = floorMinuteIso(nowMs - Math.min(7, DAILY_RETENTION_DAYS) * 24 * 3600_000);
+    params.set("since", parseSince(url, fallback, nowMs));
   }
-  const before = url.searchParams.get("before");
-  if (before && before.length <= 40 && Number.isFinite(Date.parse(before))) {
-    params.set("before", new Date(Date.parse(before)).toISOString());
-  }
+  const before = normalizeFeedInstant(url.searchParams.get("before"), nowMs);
+  if (before) params.set("before", before);
   const idText = url.searchParams.get("before_id");
   if (idText && /^\d+$/.test(idText)) params.set("before_id", String(Number(idText)));
   const limitText = url.searchParams.get("limit");
@@ -218,12 +229,12 @@ export function feedCacheSuffix(url) {
   return query ? `?${query}` : "";
 }
 
-function parseFeedCursor(url) {
-  const before = url.searchParams.get("before");
-  if (!before || before.length > 40 || !Number.isFinite(Date.parse(before))) return null;
+function parseFeedCursor(url, nowMs) {
+  const before = normalizeFeedInstant(url.searchParams.get("before"), nowMs);
+  if (!before) return null;
   const idText = url.searchParams.get("before_id");
   const beforeId = idText && /^\d+$/.test(idText) ? Number(idText) : null;
-  return { before: new Date(Date.parse(before)).toISOString(), beforeId };
+  return { before, beforeId };
 }
 
 // --- router ------------------------------------------------------------------------
@@ -271,11 +282,14 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
   }
   if (path === "/status/feeds/changes.json" || path === "/status/feeds/changes.atom" || path === "/status/feeds/changes.rss") {
     const windowMs = Math.min(7, DAILY_RETENTION_DAYS) * 24 * 3600_000;
-    const sinceDefault = new Date(nowMs - windowMs).toISOString();
-    const since = parseSince(url, sinceDefault, nowMs);
+    const sinceDefault = floorMinuteIso(nowMs - windowMs);
     const jsonFeed = path.endsWith(".json");
+    // Atom and RSS always use the default window. Honoring ?since= there
+    // would cache one caller's empty feed for everyone, because that query
+    // is not part of their cache key.
+    const since = jsonFeed ? parseSince(url, sinceDefault, nowMs) : sinceDefault;
     const limit = jsonFeed ? parseFeedLimit(url) : 100;
-    const cursor = jsonFeed ? parseFeedCursor(url) : null;
+    const cursor = jsonFeed ? parseFeedCursor(url, nowMs) : null;
     const { rows, next } = await listToolChanges(db, { sinceIso: since, before: cursor?.before, beforeId: cursor?.beforeId, limit });
     const generatedAt = new Date(nowMs).toISOString();
     let body;
@@ -424,9 +438,11 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const cache = options.cache !== undefined ? options.cache : globalThis.caches?.default;
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
+  const nowFn = options.now ?? (() => Date.now());
+  const nowMs = nowFn();
   // Feed pages are paged by the query string. Other pages ignore it so a
-  // query cannot bust the cache.
-  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${feedCacheSuffix(url)}` : url.pathname;
+  // query cannot bust the cache. Atom and RSS ignore the query entirely.
+  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${feedCacheSuffix(url, nowMs)}` : url.pathname;
   const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cache && (method === "GET" || method === "HEAD");
   try {
@@ -434,7 +450,7 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
       const hit = await cache.match(new Request(cacheKey));
       if (hit) return method === "HEAD" ? new Response(null, hit) : hit;
     }
-    const response = await route(request, env, options);
+    const response = await route(request, env, { ...options, now: () => nowMs });
     // 404s (for example unknown /status/<slug> pages) are cached too, for their
     // short max-age, so repeated hits on a missing slug don't each read D1.
     if (cacheable && (response.status === 200 || response.status === 404) && /public/.test(response.headers.get("cache-control") ?? "")) {

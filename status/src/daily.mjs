@@ -31,6 +31,15 @@ const OPTED_OUT_REMOTE = `remote_id IN (
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
+const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
+WHERE id IN (
+  SELECT r.id FROM remotes r
+  WHERE EXISTS (
+    SELECT 1 FROM optouts o
+    WHERE lower(r.host) = lower(trim(o.host, '.'))
+       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
+  )
+) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const MAX_TRACKED_REMOTES = 1000;
 const MAX_REMOTES_PER_SERVER = 5;
 
@@ -75,6 +84,7 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
       db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(old),
       db.prepare(PURGE_OPTED_OUT_CHANGES_SQL),
       db.prepare(PURGE_OPTED_OUT_SNAPSHOTS_SQL),
+      db.prepare(CLEAR_OPTED_OUT_TOOLS_SQL),
     );
   }
   statements.push(db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()));

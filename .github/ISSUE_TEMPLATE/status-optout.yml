@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        We check only the public `remotes[]` URLs listed in the official MCP Registry. A streamable HTTP check is up to 5 unauthenticated requests, starting with `server/discover` and including `tools/list` (never a tool call). A legacy session is closed with DELETE. An SSE URL gets one GET and nothing else. The User-Agent is `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`. We honor opt-outs within 48 hours: all checks to the host and its subdomains stop, stored tool-change rows for that host are deleted, and the status page says the owner asked not to be monitored. Please don't post secrets here; this issue is public.
+        We check only the public `remotes[]` URLs listed in the official MCP Registry. A streamable HTTP check is at most 6 unauthenticated requests: `server/discover`, then up to two `tools/list` pages. A legacy server also gets `initialize`, `notifications/initialized`, those pages, and a DELETE that closes the session. It never calls a tool. An SSE URL gets one GET and nothing else. The User-Agent is `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`. We honor opt-outs within 48 hours: all checks to the host and its subdomains stop, stored tool-change rows and the stored tool list for that host are deleted, and the status page says the owner asked not to be monitored. Please don't post secrets here; this issue is public.
   - type: input
     id: host
     attributes:
