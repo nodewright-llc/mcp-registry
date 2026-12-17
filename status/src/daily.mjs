@@ -14,9 +14,32 @@ import {
   SYNC_MAX_PAGES,
 } from "./config.mjs";
 import { INDEXABLE_SQL } from "./db.mjs";
+import { toolWatchReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 
 const DAY_MS = 24 * 3600_000;
+
+// Drop stored tool text-hashes for a host that asked not to be monitored,
+// including its subdomains, and for a server flagged opted_out.
+const OPTED_OUT_REMOTE = `remote_id IN (
+  SELECT r.id FROM remotes r
+  WHERE EXISTS (
+    SELECT 1 FROM optouts o
+    WHERE lower(r.host) = lower(trim(o.host, '.'))
+       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
+  )
+) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
+const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
+const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
+const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
+WHERE id IN (
+  SELECT r.id FROM remotes r
+  WHERE EXISTS (
+    SELECT 1 FROM optouts o
+    WHERE lower(r.host) = lower(trim(o.host, '.'))
+       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
+  )
+) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const MAX_TRACKED_REMOTES = 1000;
 const MAX_REMOTES_PER_SERVER = 5;
 
@@ -40,7 +63,7 @@ const rfc3339 = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // Statements for the rollup of the last `days` complete UTC days (re-running
 // is harmless: INSERT OR REPLACE), the prune, and the indexable recompute.
-export function maintenanceStatements(db, nowMs, { days = 2 } = {}) {
+export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } = {}) {
   const today = dayStart(nowMs);
   const statements = [];
   for (let d = days; d >= 1; d--) {
@@ -53,8 +76,18 @@ export function maintenanceStatements(db, nowMs, { days = 2 } = {}) {
     db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString()),
     db.prepare("DELETE FROM daily WHERE day < ?1").bind(isoDay(nowMs - DAILY_RETENTION_DAYS * DAY_MS)),
     db.prepare("DELETE FROM runs WHERE started_at < ?1").bind(new Date(nowMs - RUNS_RETENTION_DAYS * DAY_MS).toISOString()),
-    db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()),
   );
+  if (toolWatch) {
+    const old = new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString();
+    statements.push(
+      db.prepare("DELETE FROM tool_changes WHERE seen_at < ?1").bind(old),
+      db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(old),
+      db.prepare(PURGE_OPTED_OUT_CHANGES_SQL),
+      db.prepare(PURGE_OPTED_OUT_SNAPSHOTS_SQL),
+      db.prepare(CLEAR_OPTED_OUT_TOOLS_SQL),
+    );
+  }
+  statements.push(db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()));
   return statements;
 }
 
@@ -209,7 +242,8 @@ export async function runDaily(db, options = {}) {
     syncError = err instanceof Error ? err.message : String(err);
   }
   // Metadata first, so the indexable recompute sees it.
-  const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs)];
+  const ready = await toolWatchReady(db);
+  const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
   await db.batch(statements);
   return { sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done }, syncError, statements: statements.length };
 }

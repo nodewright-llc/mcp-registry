@@ -3,6 +3,7 @@
 
 import { runDaily } from "./daily.mjs";
 import { parseCanaries, runProbeCycle } from "./scheduler.mjs";
+import { watchRemotes } from "./tool-watch.mjs";
 
 export const DAILY_CRON = "17 3 * * *";
 
@@ -36,7 +37,11 @@ export async function scheduled(event, env, options = {}) {
       console.log("mcp-status: daily", JSON.stringify(summary));
       return summary;
     }
-    const summary = await runProbeCycle(db, { canaries: parseCanaries(env?.STATUS_CANARY_URLS), ...options });
+    const summary = await runProbeCycle(db, {
+      ...options,
+      canaries: options.canaries ?? parseCanaries(env?.STATUS_CANARY_URLS),
+      probe: options.probe ?? watchRemotes,
+    });
     recordRun(env, "probe", summary, Date.now() - started);
     if (summary.breaker.tripped) console.warn("mcp-status: circuit breaker:", summary.breaker.reason);
     return summary;

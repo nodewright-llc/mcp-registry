@@ -79,7 +79,7 @@ pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 <p>Read-only MCP server for the official MCP Registry: search, browse, and inspect servers, and live-check their remote endpoints. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
 <p>Endpoint (Streamable HTTP):</p>
 <pre><code>${e(endpoint)}</code></pre>
-<p>Rate limit: 60 requests per minute per client IP. Anonymous aggregate query analytics are recorded; see <a href="https://github.com/nodewright-llc/mcp-registry#privacy">Privacy</a>.</p>
+<p>Rate limit: 60 requests per minute per client IP. Anonymous aggregate query analytics are recorded. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status">Live status</a>.</p>
 
 <h2>One-click install</h2>
 <div class="buttons">

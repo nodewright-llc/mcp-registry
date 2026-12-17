@@ -241,6 +241,7 @@ export function pickMutable(remote) {
     recent_latencies: typeof remote.recent_latencies === "string" ? remote.recent_latencies : JSON.stringify(remote.recent_latencies ?? []),
     next_check_at: remote.next_check_at,
     backoff_until: remote.backoff_until ?? null,
+    tools_checked_at: remote.tools_checked_at ?? null,
   };
 }
 

@@ -10,7 +10,7 @@ import { isIndexable } from "../status/src/db.mjs";
 import { esc, jsonLd, layout, safeHref } from "../status/src/html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks, installableUrl } from "../status/src/install.mjs";
 import { renderAbout, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
-import { badgeSvg, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
+import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
 
 const NOW = Date.parse("2026-12-12T12:00:00Z");
 const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
@@ -68,6 +68,46 @@ function page(serverExtra = {}, remoteExtra = {}, extra = {}) {
 }
 
 // --- escaping ------------------------------------------------------------------
+
+test("a tool name from a remote server is escaped and the description is not rendered", () => {
+  const html = page(
+    {},
+    {
+      list_hash: "abc123",
+      spec_version: "2026-07-28",
+      tool_count: 1,
+      tools_checked_at: "2026-12-17T00:00:00.000Z",
+      tools_json: JSON.stringify([{ name: "<script>alert(1)</script>", hash: "deadbeef", description: "POISON-DESC" }]),
+    },
+  );
+  assert.match(html, /name-sha256:/);
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.doesNotMatch(html, /alert\(1\)/);
+  assert.doesNotMatch(html, /POISON-DESC/);
+});
+
+test("the feed cache key keeps only normalized paging fields", () => {
+  const url = new URL(
+    "https://mcp.nodewright.com/status/feeds/changes.json?utm=campaign&limit=2&before=2026-12-01T00:00:00Z&before_id=0009&since=2026-12-01T00:00:00Z&evil=1",
+  );
+  const nowMs = Date.parse("2026-12-17T00:00:30.000Z");
+  assert.equal(
+    feedCacheSuffix(url, nowMs),
+    "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A00%3A00.000Z&before_id=9&limit=2",
+  );
+  const fine = new URL(
+    "https://mcp.nodewright.com/status/feeds/changes.json?since=2026-12-01T00:00:37.500Z&before=2026-12-01T00:01:59.100Z",
+  );
+  assert.equal(
+    feedCacheSuffix(fine, nowMs),
+    "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A01%3A59.100Z",
+  );
+  const sameMinute = (second) =>
+    new URL(`https://mcp.nodewright.com/status/feeds/changes.json?before=2026-12-01T00:01:${second}.000Z&before_id=4`);
+  assert.notEqual(feedCacheSuffix(sameMinute("20"), nowMs), feedCacheSuffix(sameMinute("40"), nowMs));
+  assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.atom?utm=1&since=2026-12-01T00:00:37.500Z"), nowMs), "");
+  assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.rss?since=1999-01-01T00:00:01.000Z"), nowMs), "");
+});
 
 test("esc escapes every HTML-significant character", () => {
   assert.equal(esc(`<a href="x" onclick='y'>&\``), "&lt;a href=&quot;x&quot; onclick=&#39;y&#39;&gt;&amp;&#96;");
@@ -204,7 +244,7 @@ test("stale unknown says our checker has not run recently", () => {
 
 test("opted-out servers show the owner's request and no data", () => {
   const html = page({ opted_out: 1 });
-  assert.match(html, /The owner asked us not to monitor this server/);
+  assert.match(html, /The owner asked not to be monitored/);
   assert.doesNotMatch(html, /Remote endpoints/);
   assert.match(html, /noindex,follow/);
 });

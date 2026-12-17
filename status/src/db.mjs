@@ -2,6 +2,8 @@
 // number of queries (no per-server N+1). Rendered output is cached for 300 s.
 
 import { INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS } from "./config.mjs";
+import { toolWatchReady } from "./schema.mjs";
+import { isOptedOut } from "./scheduler.mjs";
 
 const MAX_REMOTES_PER_PAGE = 20;
 
@@ -166,6 +168,103 @@ export async function getOptouts(db) {
 
 export async function getLastRun(db) {
   return db.prepare("SELECT * FROM runs ORDER BY started_at DESC LIMIT 1").first();
+}
+
+export async function listCorrections(db) {
+  if (!(await toolWatchReady(db)).corrections) return [];
+  try {
+    const { results = [] } = await db
+      .prepare("SELECT id, published_at, summary FROM corrections ORDER BY published_at DESC, id DESC LIMIT 100")
+      .all();
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+// Page of change events, newest first. Host opt-outs (the host and its
+// subdomains) are left out the same way status pages are. before/beforeId
+// walk older rows. Returns one extra row's worth of signal in `next`.
+export async function listToolChanges(db, { sinceIso, before = null, beforeId = null, limit = 100 } = {}) {
+  if (!(await toolWatchReady(db)).watch) return { rows: [], next: null };
+  const optouts = await getOptouts(db);
+  const out = [];
+  let cursorAt = typeof before === "string" && before ? before : null;
+  let cursorId = Number.isInteger(beforeId) ? beforeId : null;
+  const batch = Math.min(200, Math.max(limit + 1, 50));
+  for (let hop = 0; hop < 20 && out.length <= limit; hop++) {
+    const binds = [sinceIso];
+    let cursorSql = "";
+    if (cursorAt) {
+      binds.push(cursorAt);
+      const at = binds.length;
+      if (cursorId !== null) {
+        binds.push(cursorId);
+        const id = binds.length;
+        cursorSql = ` AND (c.seen_at < ?${at} OR (c.seen_at = ?${at} AND c.id < ?${id}))`;
+      } else {
+        cursorSql = ` AND c.seen_at < ?${at}`;
+      }
+    }
+    binds.push(batch);
+    const lim = binds.length;
+    const sql = `SELECT c.id, c.seen_at, c.server_name, c.spec_version, c.change_type, c.tool_name, c.tool_hash,
+            c.previous_hash, c.list_hash, c.previous_list_hash, c.tool_count, c.fields_json, s.slug, r.host
+     FROM tool_changes c
+     JOIN servers s ON s.name = c.server_name
+     JOIN remotes r ON r.id = c.remote_id
+     WHERE c.seen_at >= ?1 AND s.opted_out = 0 AND s.removed_at IS NULL${cursorSql}
+     ORDER BY c.seen_at DESC, c.id DESC
+     LIMIT ?${lim}`;
+    let results = [];
+    try {
+      ({ results = [] } = await db.prepare(sql).bind(...binds).all());
+    } catch {
+      return { rows: [], next: null };
+    }
+    if (!results.length) break;
+    for (const row of results) {
+      cursorAt = row.seen_at;
+      cursorId = row.id;
+      if (isOptedOut(row.host, optouts)) continue;
+      out.push(row);
+      if (out.length > limit) break;
+    }
+    if (results.length < batch) break;
+  }
+  const rows = out.slice(0, limit);
+  const last = rows[rows.length - 1];
+  return { rows, next: out.length > limit && last ? { before: last.seen_at, beforeId: last.id } : null };
+}
+
+export async function getToolHistory(db, serverName) {
+  if (!(await toolWatchReady(db)).watch) return { snapshots: [], changes: [] };
+  const optouts = await getOptouts(db);
+  try {
+    const [snaps, changes] = await Promise.all([
+      db
+        .prepare(
+          `SELECT s.checked_at, s.spec_version, s.tool_count, s.list_hash, s.tools_json, r.host
+           FROM tool_snapshots s JOIN remotes r ON r.id = s.remote_id
+           WHERE s.server_name = ?1 ORDER BY s.checked_at DESC LIMIT 100`,
+        )
+        .bind(serverName)
+        .all(),
+      db
+        .prepare(
+          `SELECT c.id, c.seen_at, c.server_name, c.spec_version, c.change_type, c.tool_name, c.tool_hash, c.previous_hash,
+                  c.list_hash, c.previous_list_hash, c.tool_count, c.fields_json, r.host
+           FROM tool_changes c JOIN remotes r ON r.id = c.remote_id
+           WHERE c.server_name = ?1 ORDER BY c.seen_at DESC, c.id DESC LIMIT 200`,
+        )
+        .bind(serverName)
+        .all(),
+    ]);
+    const keep = (row) => !isOptedOut(row.host, optouts);
+    return { snapshots: (snaps.results ?? []).filter(keep), changes: (changes.results ?? []).filter(keep) };
+  } catch {
+    return { snapshots: [], changes: [] };
+  }
 }
 
 // SEO quality bar (spec §6.4), the same rule as INDEXABLE_SQL below:

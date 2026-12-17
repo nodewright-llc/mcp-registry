@@ -5,7 +5,7 @@
 // the canonical URL without the query string, so query strings can't bust it.
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
-import { CACHE_TTL, MAX_INDEXABLE, ORIGIN, TIER_LABEL } from "./config.mjs";
+import { CACHE_TTL, DAILY_RETENTION_DAYS, MAX_INDEXABLE, ORIGIN, TIER_LABEL } from "./config.mjs";
 import {
   getDaily,
   getLastRun,
@@ -14,12 +14,17 @@ import {
   getRemoteStats,
   getRemotes,
   getServerBySlug,
+  getToolHistory,
   groupServers,
   isIndexable,
+  listCorrections,
+  listToolChanges,
   listTracked,
 } from "./db.mjs";
+import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-sign.mjs";
+import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
-import { displayName, renderAbout, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
 import { isValidSlug } from "./slug.mjs";
@@ -57,8 +62,9 @@ async function loadServers(db, nowMs) {
 }
 
 function decorate(server, nowMs, optouts) {
-  const remotes = server.remotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
-  const hostOptedOut = remotes.length > 0 && remotes.every((r) => isOptedOut(r.host, optouts));
+  const all = server.remotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
+  const remotes = all.filter((r) => !isOptedOut(r.host, optouts));
+  const hostOptedOut = all.length > 0 && remotes.length === 0;
   const state = serverState(remotes.map((r) => r.effective));
   const changes = remotes.map((r) => r.last_state_change_at).filter(Boolean).sort();
   const checked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort();
@@ -105,6 +111,7 @@ export function sitemapStatus(servers) {
   const urls = [
     { loc: `${ORIGIN}/status`, lastmod: null },
     { loc: `${ORIGIN}/status/about`, lastmod: null },
+    { loc: `${ORIGIN}/status/corrections`, lastmod: null },
   ];
   const vendorKeys = new Set();
   for (const s of servers.filter((x) => x.indexable && !x.opted_out).slice(0, MAX_INDEXABLE)) {
@@ -170,6 +177,76 @@ async function loadServerPage(db, slug, nowMs) {
   return { server: d, stats, daily, related };
 }
 
+function floorMinuteIso(ms) {
+  return new Date(Math.floor(ms / 60_000) * 60_000).toISOString();
+}
+
+// since is a window start. Rounding it to a minute widens the window by less
+// than a minute and keeps arbitrary timestamps from each becoming a cache entry.
+// before is a cursor. Rounding it skips events between the minute start and
+// the cursor, so the query and the cache key both keep the exact instant.
+function minuteFeedInstant(text, nowMs) {
+  if (!text || text.length > 40) return null;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return null;
+  return floorMinuteIso(Math.min(ms, nowMs));
+}
+
+function exactFeedInstant(text) {
+  if (!text || text.length > 40) return null;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function parseSince(url, fallback, nowMs) {
+  const text = url.searchParams.get("since");
+  const parsed = minuteFeedInstant(text, nowMs);
+  if (!parsed || Date.parse(text) > nowMs) return floorMinuteIso(Date.parse(fallback));
+  const oldest = floorMinuteIso(nowMs - DAILY_RETENTION_DAYS * 24 * 3600_000);
+  return parsed < oldest ? oldest : parsed;
+}
+
+function parseFeedLimit(url) {
+  const text = url.searchParams.get("limit");
+  if (!text) return 100;
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 1) return 100;
+  return Math.min(100, n);
+}
+
+// Cache key for the paged JSON feed. Only the parsed paging fields, so an
+// extra query parameter cannot create a new cache entry or change the page.
+// Atom and RSS ignore the query string. since is a minute bucket. before and
+// before_id stay exact, so two cursors never share a response.
+export function feedCacheSuffix(url, nowMs = Date.now()) {
+  if (url.pathname !== "/status/feeds/changes.json") return "";
+  const params = new URLSearchParams();
+  if (url.searchParams.get("since")) {
+    const fallback = floorMinuteIso(nowMs - Math.min(7, DAILY_RETENTION_DAYS) * 24 * 3600_000);
+    params.set("since", parseSince(url, fallback, nowMs));
+  }
+  const before = exactFeedInstant(url.searchParams.get("before"));
+  if (before) params.set("before", before);
+  const idText = url.searchParams.get("before_id");
+  if (idText && /^\d+$/.test(idText)) params.set("before_id", String(Number(idText)));
+  const limitText = url.searchParams.get("limit");
+  if (limitText && /^\d+$/.test(limitText)) {
+    const n = Math.min(100, Math.max(1, Number(limitText)));
+    if (n !== 100) params.set("limit", String(n));
+  }
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+function parseFeedCursor(url) {
+  const before = exactFeedInstant(url.searchParams.get("before"));
+  if (!before) return null;
+  const idText = url.searchParams.get("before_id");
+  const beforeId = idText && /^\d+$/.test(idText) ? Number(idText) : null;
+  return { before, beforeId };
+}
+
 // --- router ------------------------------------------------------------------------
 
 export async function route(request, env, { now = () => Date.now() } = {}) {
@@ -189,7 +266,14 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
   if (canonical !== path) return redirect(canonical || "/status");
 
   if (path === "/robots.txt") return respond(robotsTxt(), { type: "text/plain; charset=utf-8", maxAge: CACHE_TTL.robots });
-  if (path === "/status/about") return html(renderAbout().html, CACHE_TTL.about);
+  if (path === "/status/about") {
+    return html(renderAbout({ publicKey: publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) }).html, 300);
+  }
+  if (path === "/status/feeds/public-key.txt") {
+    const publicKey = publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY);
+    const body = publicKey ? `${publicKey}\n` : "unsigned\n";
+    return respond(body, { type: "text/plain; charset=utf-8", maxAge: 300, cors: true });
+  }
 
   const db = env?.STATUS_DB;
   if (!db) return respond(renderError(), { status: 503, extra: { "retry-after": "300" } });
@@ -201,6 +285,46 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
   if (path === "/sitemap-status.xml") {
     const servers = await loadServers(db, nowMs);
     return respond(sitemapStatus(servers), { type: "application/xml; charset=utf-8", maxAge: CACHE_TTL.sitemap });
+  }
+  if (path === "/status/corrections") {
+    const rows = await listCorrections(db);
+    return html(renderCorrections(rows).html, CACHE_TTL.page);
+  }
+  if (path === "/status/feeds/changes.json" || path === "/status/feeds/changes.atom" || path === "/status/feeds/changes.rss") {
+    const windowMs = Math.min(7, DAILY_RETENTION_DAYS) * 24 * 3600_000;
+    const sinceDefault = floorMinuteIso(nowMs - windowMs);
+    const jsonFeed = path.endsWith(".json");
+    // Atom and RSS always use the default window. Honoring ?since= there
+    // would cache one caller's empty feed for everyone, because that query
+    // is not part of their cache key.
+    const since = jsonFeed ? parseSince(url, sinceDefault, nowMs) : sinceDefault;
+    const limit = jsonFeed ? parseFeedLimit(url) : 100;
+    const cursor = jsonFeed ? parseFeedCursor(url) : null;
+    const { rows, next } = await listToolChanges(db, { sinceIso: since, before: cursor?.before, beforeId: cursor?.beforeId, limit });
+    const generatedAt = new Date(nowMs).toISOString();
+    let body;
+    let type;
+    if (path.endsWith(".atom")) {
+      body = changesAtom(rows, generatedAt);
+      type = "application/atom+xml; charset=utf-8";
+    } else if (path.endsWith(".rss")) {
+      body = changesRss(rows, generatedAt);
+      type = "application/rss+xml; charset=utf-8";
+    } else {
+      const nextUrl = next ? feedNextUrl({ since, before: next.before, beforeId: next.beforeId, limit }) : null;
+      const keyId = keyIdFromPublicKey(publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) ?? "");
+      body = JSON.stringify(changesFeed(rows, generatedAt, { next: nextUrl, keyId }));
+      type = "application/json; charset=utf-8";
+    }
+    return respond(body, {
+      type,
+      maxAge: 60,
+      cors: true,
+      extra: {
+        ...signatureHeaders(env?.FEED_SIGNING_PRIVATE_KEY, body),
+        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Key-Id, X-NodeWright-Public-Key",
+      },
+    });
   }
   if (path === "/status") {
     const [servers, lastRun] = await Promise.all([loadServers(db, nowMs), getLastRun(db)]);
@@ -235,7 +359,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     if (data.redirectTo) return redirect(`/status/api/${data.redirectTo}.json`);
     if (!data.server) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
     const s = data.server;
-    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked us not to monitor this server." });
+    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked not to be monitored." });
     return json({
       notice: UNTRUSTED_THIRD_PARTY_LABEL,
       name: s.name,
@@ -250,6 +374,36 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       state: s.state,
       remotes: s.remotes.map((r) => publicRemote(r, data.stats)),
       url: `${ORIGIN}/status/${s.slug}`,
+    });
+  }
+  m = /^\/status\/feeds\/servers\/([a-z0-9-]+)\.json$/.exec(path);
+  if (m) {
+    if (!isValidSlug(m[1])) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
+    const data = await loadServerPage(db, m[1], nowMs);
+    if (data.redirectTo) return redirect(`/status/feeds/servers/${data.redirectTo}.json`);
+    if (!data.server) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
+    const s = data.server;
+    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked not to be monitored." });
+    const history = await getToolHistory(db, s.name);
+    const keyId = keyIdFromPublicKey(publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) ?? "");
+    const body = JSON.stringify(
+      historyFeed({
+        server: s.name,
+        slug: s.slug,
+        generatedAt: new Date(nowMs).toISOString(),
+        keyId,
+        snapshots: history.snapshots,
+        changes: history.changes.map((row) => ({ ...row, slug: s.slug })),
+      }),
+    );
+    return respond(body, {
+      type: "application/json; charset=utf-8",
+      maxAge: 60,
+      cors: true,
+      extra: {
+        ...signatureHeaders(env?.FEED_SIGNING_PRIVATE_KEY, body),
+        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Key-Id, X-NodeWright-Public-Key",
+      },
     });
   }
   m = /^\/status\/badge\/([a-z0-9-]+)\.svg$/.exec(path);
@@ -294,14 +448,19 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const cache = options.cache !== undefined ? options.cache : globalThis.caches?.default;
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
-  const cacheKey = `${ORIGIN}${url.pathname}`;
+  const nowFn = options.now ?? (() => Date.now());
+  const nowMs = nowFn();
+  // Feed pages are paged by the query string. Other pages ignore it so a
+  // query cannot bust the cache. Atom and RSS ignore the query entirely.
+  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${feedCacheSuffix(url, nowMs)}` : url.pathname;
+  const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cache && (method === "GET" || method === "HEAD");
   try {
     if (cacheable) {
       const hit = await cache.match(new Request(cacheKey));
       if (hit) return method === "HEAD" ? new Response(null, hit) : hit;
     }
-    const response = await route(request, env, options);
+    const response = await route(request, env, { ...options, now: () => nowMs });
     // 404s (for example unknown /status/<slug> pages) are cached too, for their
     // short max-age, so repeated hits on a missing slug don't each read D1.
     if (cacheable && (response.status === 200 || response.status === 404) && /public/.test(response.headers.get("cache-control") ?? "")) {

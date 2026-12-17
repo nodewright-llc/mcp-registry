@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { STATUS_USER_AGENT } from "../status/src/config.mjs";
+import { MAX_PROBES_PER_RUN, STATUS_USER_AGENT } from "../status/src/config.mjs";
 import { DAILY_CRON, scheduled } from "../status/src/cron.mjs";
 import { runDaily, syncRegistry } from "../status/src/daily.mjs";
 import { isIndexable } from "../status/src/db.mjs";
@@ -90,7 +90,7 @@ test("schema constraints: unique slug, unique (server, url), tier 1-3", { skip }
 
 // --- cron: budgets -----------------------------------------------------------------
 
-test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 footprint", { skip }, async () => {
+test("one cron run stays inside the probe budget, at most 2 per host, with a tiny D1 footprint", { skip }, async () => {
   const d = db();
   for (let i = 0; i < 100; i++) {
     const host = i < 30 ? "shared.example.com" : `h${i}.example.com`;
@@ -101,8 +101,10 @@ test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 
   const calls = await withFetch(oauth, async () => {
     summary = await runProbeCycle(d, { now: () => T0, rng });
   });
-  assert.equal(calls.length, 40);
-  assert.equal(summary.fetches, 40);
+  // 30 remotes share a host (cap 2) and 70 have their own host: 72, under the cap.
+  assert.equal(calls.length, 72);
+  assert.equal(summary.fetches, 72);
+  assert.ok(calls.length <= MAX_PROBES_PER_RUN);
   const perHost = new Map();
   for (const c of calls) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
   assert.equal(perHost.get("shared.example.com"), 2);
@@ -113,27 +115,28 @@ test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // 2 selects + 1 batch of 3 statements; one bound JSON parameter per write.
-  assert.ok(d.stats.queries <= 5, `${d.stats.queries} D1 queries`);
+  // Schema probe + 2 selects + 1 batch of 3 statements.
+  assert.ok(d.stats.queries <= 6, `${d.stats.queries} D1 queries`);
   assert.equal(d.stats.batches, 1);
   assert.ok(d.stats.maxParams <= 9);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 40);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
   const run = d.raw.prepare("SELECT * FROM runs").get();
-  assert.equal(run.selected, 40);
+  assert.equal(run.selected, 72);
   assert.equal(run.breaker, 0);
   // Tier 1 goes first.
   const firstTier = d.raw.prepare("SELECT s.tier FROM remotes r JOIN servers s ON s.name = r.server_name WHERE r.last_checked_at IS NOT NULL GROUP BY s.tier").all().map((r) => r.tier);
   assert.ok(firstTier.includes(1));
 });
 
-test("canaries count toward the 40-fetch budget", { skip }, async () => {
+test("canaries count toward the probe budget", { skip }, async () => {
   const d = db();
-  for (let i = 0; i < 60; i++) addServer(d, { name: `x.v${i}/m`, slug: `x-v${i}--m`, remotes: [`https://c${i}.example.com/mcp`] });
+  const n = MAX_PROBES_PER_RUN + 10;
+  for (let i = 0; i < n; i++) addServer(d, { name: `x.v${i}/m`, slug: `x-v${i}--m`, remotes: [`https://c${i}.example.com/mcp`] });
   const calls = await withFetch(oauth, async () => {
     const s = await runProbeCycle(d, { now: () => T0, rng, canaries: ["https://canary1.example.net/mcp", "https://canary2.example.net/mcp"] });
-    assert.equal(s.selected, 38);
+    assert.equal(s.selected, MAX_PROBES_PER_RUN - 2);
   });
-  assert.equal(calls.length, 40);
+  assert.equal(calls.length, MAX_PROBES_PER_RUN);
 });
 
 test("a full simulated day stays inside D1 free write limits", { skip }, async () => {
@@ -151,8 +154,8 @@ test("a full simulated day stays inside D1 free write limits", { skip }, async (
     fetches = calls.length;
   });
   const checks = d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n;
-  assert.ok(maxPerRun <= 40);
-  assert.ok(fetches <= 288 * 40);
+  assert.ok(maxPerRun <= MAX_PROBES_PER_RUN);
+  assert.ok(fetches <= 288 * MAX_PROBES_PER_RUN);
   // Rows written per day: checks + remote updates + runs, far under 100k.
   const rowsWritten = checks * 2 + 288;
   assert.ok(rowsWritten < 100_000, `${rowsWritten} rows written`);
@@ -626,7 +629,7 @@ test("opted-out, removed, unknown and renamed slugs", { skip }, async () => {
   const d = siteDb();
   const oo = await get(d, "/status/io-github-x--oo");
   assert.equal(oo.status, 200);
-  assert.match(oo.body, /The owner asked us not to monitor this server/);
+  assert.match(oo.body, /The owner asked not to be monitored/);
   assert.match(oo.body, /noindex/);
   assert.equal((await get(d, "/status/io-github-x--gone")).status, 410);
   const missing = await get(d, "/status/nope--nope");
@@ -664,12 +667,20 @@ test("GET /status/vendor/<key> lists a vendor's servers; unknown vendors 404", {
   assert.match((await get(d, "/status/vendor/github")).body, /noindex/);
 });
 
-test("GET /status/about works without D1 and is cached for a day", { skip }, async () => {
+test("GET /status/about works without D1 and states what the tool watch stores", { skip }, async () => {
   const { status: code, body, res } = await get(null, "/status/about", { env: {} });
   assert.equal(code, 200);
-  assert.equal(res.headers.get("cache-control"), "public, max-age=86400");
+  assert.equal(res.headers.get("cache-control"), "public, max-age=300");
   assert.match(body, /NodeWright-MCP-Status\/1\.0/);
   assert.match(body, /opt-out issue/);
+  assert.match(body, /2026-07-28/);
+  assert.match(body, /2025-06-18/);
+  assert.match(body, /No paid placement or paid ranking, ever/);
+  assert.match(body, /no cookies and no tracking scripts/);
+  assert.doesNotMatch(body, /never read or store response bodies/);
+  assert.match(body, /href="\/privacy"/);
+  assert.match(body, /href="\/terms"/);
+  assert.match(body, /href="\/support"/);
 });
 
 test("JSON API: summary and per-server, with CORS and the untrusted notice", { skip }, async () => {
@@ -794,6 +805,480 @@ test("an unknown server slug 404 is publicly cacheable and cached, so repeats sk
   assert.equal(d.stats.queries, 0, "served from cache without D1");
   // Without a cache the header is still there.
   assert.equal((await get(d, "/status/nope--nope")).res.headers.get("cache-control"), "public, max-age=60");
+});
+
+test("a tool-list change is stored as hashes and the signed feed omits descriptions", { skip }, async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { verifyUtf8 } = await import("../status/src/feed-sign.mjs");
+  const { hashToolList } = await import("../status/src/tool-watch.mjs");
+  const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+  const d = db();
+  addServer(d, { name: "com.example/mcp", slug: "com-example--mcp", remotes: ["https://tools.example.com/mcp"] });
+  const poison = "POISON-DESC-not-in-the-feed";
+  const first = hashToolList([{ name: "alpha", description: poison, inputSchema: { type: "object" } }]);
+  const second = hashToolList([{ name: "alpha", description: "edited", inputSchema: { type: "object" } }]);
+  let generation = 0;
+  const probe = async (remotes) => ({
+    results: remotes.map((remote) => {
+      const snap = generation === 0 ? first : second;
+      return {
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 12,
+        authHint: "open",
+        redirectHost: null,
+        specVersion: "2026-07-28",
+        toolSnapshot: { specVersion: "2026-07-28", toolCount: snap.toolCount, listHash: snap.listHash, tools: snap.tools },
+      };
+    }),
+  });
+  await runProbeCycle(d, { now: () => T0, rng, probe });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0, "first list is a baseline");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 1);
+  assert.doesNotMatch(d.raw.prepare("SELECT tools_json FROM tool_snapshots").get().tools_json, /POISON/);
+  generation = 1;
+  await runProbeCycle(d, { now: () => T0 + 40 * MIN, rng, probe });
+  const change = d.raw.prepare("SELECT change_type, tool_name FROM tool_changes").get();
+  assert.equal(change.change_type, "changed");
+  assert.equal(change.tool_name, "alpha");
+  const env = { STATUS_DB: d, FEED_SIGNING_PRIVATE_KEY: pem };
+  const feed = await get(d, "/status/feeds/changes.json", { env });
+  assert.equal(feed.status, 200);
+  assert.doesNotMatch(feed.body, /POISON/);
+  assert.match(feed.body, /"changeType":"changed"/);
+  assert.equal(verifyUtf8(feed.res.headers.get("x-nodewright-public-key"), feed.body, feed.res.headers.get("x-nodewright-ed25519")), true);
+  const atom = await get(d, "/status/feeds/changes.atom", { env });
+  assert.match(atom.type, /application\/atom\+xml/);
+  assert.doesNotMatch(atom.body, /POISON/);
+  assert.equal(verifyUtf8(atom.res.headers.get("x-nodewright-public-key"), atom.body, atom.res.headers.get("x-nodewright-ed25519")), true);
+  const history = await get(d, "/status/feeds/servers/com-example--mcp.json", { env });
+  assert.equal(history.status, 200);
+  assert.doesNotMatch(history.body, /POISON/);
+  assert.match(history.body, /"listHash"/);
+  const page = await get(d, "/status/com-example--mcp", { env });
+  assert.match(page.body, /alpha/);
+  assert.doesNotMatch(page.body, /POISON/);
+});
+
+test("paging with sub-minute timestamps returns every event once", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/pages", slug: "com-example--pages", remotes: ["https://pages.example.com/mcp"] });
+  const insert = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+    SELECT id, server_name, ?, '2026-07-28', 'added', ?, ?, 'cc', 1 FROM remotes WHERE server_name = ?`;
+  const names = [];
+  for (let i = 0; i < 120; i++) {
+    const name = `e${String(i).padStart(3, "0")}`;
+    names.push(name);
+    d.raw.prepare(insert).run(new Date(T0 - (120 - i) * 20_000).toISOString(), name, "a".repeat(64), "com.example/pages");
+  }
+  async function walk(limit) {
+    const seen = [];
+    let path = `/status/feeds/changes.json?limit=${limit}`;
+    for (let page = 0; page < 40; page++) {
+      const body = JSON.parse((await get(d, path)).body);
+      assert.ok(body.events.length <= limit);
+      for (const event of body.events) seen.push(event.toolName);
+      if (!body.next) break;
+      const next = new URL(body.next);
+      assert.match(next.searchParams.get("before"), /T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+      path = `${next.pathname}${next.search}`;
+    }
+    return seen;
+  }
+  for (const limit of [100, 10, 7]) {
+    const seen = await walk(limit);
+    assert.equal(seen.length, 120, `limit ${limit} returned ${seen.length}`);
+    assert.equal(new Set(seen).size, 120, `limit ${limit} repeated an event`);
+    assert.deepEqual([...seen].sort(), [...names].sort());
+  }
+});
+
+test("an unchanged tool list still updates the read time", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/same", slug: "com-example--same", remotes: ["https://same.example.com/mcp"] });
+  const snapshot = manyTools(2);
+  const probe = async (remotes) => ({
+    results: remotes.map((remote) => ({
+      url: remote.url,
+      transport: "streamable-http",
+      reachable: true,
+      httpStatus: 200,
+      latencyMs: 5,
+      authHint: "open",
+      redirectHost: null,
+      toolSnapshot: snapshot,
+    })),
+  });
+  await runProbeCycle(d, { now: () => T0, rng, probe });
+  const firstJson = d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json;
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, { now: () => T0 + MIN, rng, probe });
+  assert.equal(d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json, firstJson);
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0 + MIN));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
+test("a failed check keeps the previous tool read time", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/keep", slug: "com-example--keep", remotes: ["https://keep.example.com/mcp"] });
+  const snapshot = manyTools(2);
+  const outcome = (extra) => async (remotes) => ({
+    results: remotes.map((remote) => ({
+      url: remote.url,
+      transport: "streamable-http",
+      redirectHost: null,
+      toolSnapshot: null,
+      ...extra,
+    })),
+  });
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: outcome({ reachable: true, httpStatus: 200, latencyMs: 5, authHint: "open", toolSnapshot: snapshot }),
+  });
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, {
+    now: () => T0 + MIN,
+    rng,
+    probe: outcome({ reachable: true, httpStatus: 500, latencyMs: 5, authHint: "http_error" }),
+  });
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, {
+    now: () => T0 + 2 * MIN,
+    rng,
+    probe: outcome({ reachable: false, httpStatus: null, latencyMs: null, authHint: "unreachable" }),
+  });
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  assert.match(d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json, /tool-0/);
+});
+
+test("opted-out hosts are left out of the change feeds, and the JSON feed pages", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.visible/mcp", slug: "com-visible--mcp", remotes: ["https://visible.example.com/mcp"] });
+  addServer(d, { name: "com.hidden/mcp", slug: "com-hidden--mcp", remotes: ["https://api.hidden.example.com/mcp"] });
+  const insert = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+    SELECT id, server_name, ?, '2026-07-28', 'added', 'alpha', ?, 'cc', 1 FROM remotes WHERE server_name = ?`;
+  d.raw.prepare(insert).run("2026-12-12T00:00:00.000Z", "a".repeat(64), "com.visible/mcp");
+  d.raw.prepare(insert).run("2026-12-11T00:00:00.000Z", "b".repeat(64), "com.visible/mcp");
+  d.raw.prepare(insert).run("2026-12-12T01:00:00.000Z", "c".repeat(64), "com.hidden/mcp");
+  d.raw.prepare("INSERT INTO optouts (host, added_at, note) VALUES ('hidden.example.com', ?, 'owner')").run(iso(T0));
+  const first = JSON.parse((await get(d, "/status/feeds/changes.json?limit=1")).body);
+  assert.equal(first.events.length, 1);
+  assert.equal(first.events[0].server, "com.visible/mcp");
+  assert.equal(first.events[0].seenAt, "2026-12-12T00:00:00.000Z");
+  assert.ok(first.next?.includes("before="));
+  assert.doesNotMatch(JSON.stringify(first), /com\.hidden/);
+  assert.doesNotMatch(JSON.stringify(first), /hidden\.example/);
+  const nextUrl = new URL(first.next);
+  const second = JSON.parse((await get(d, `${nextUrl.pathname}${nextUrl.search}`)).body);
+  assert.equal(second.events.length, 1);
+  assert.equal(second.events[0].seenAt, "2026-12-11T00:00:00.000Z");
+  assert.equal(second.next, null);
+  for (const path of ["/status/feeds/changes.atom", "/status/feeds/changes.rss"]) {
+    const res = await get(d, path);
+    assert.equal(res.status, 200, path);
+    assert.doesNotMatch(res.body, /com\.hidden/);
+    assert.match(res.body, /com\.visible/);
+  }
+  assert.match((await get(d, "/status/feeds/changes.rss")).body, /<rss version="2.0">/);
+});
+
+test("a missing tool-watch migration does not fail checks, feeds or the correction log", { skip }, async () => {
+  const d = createFakeD1(sqlite, { migrate: false });
+  d.raw.exec(migrationFiles().find((file) => file.name.startsWith("0001")).sql);
+  addServer(d, { name: "com.example/mcp", slug: "com-example--mcp", remotes: ["https://tools.example.com/mcp"] });
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (remotes) => ({
+      results: remotes.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 5,
+        authHint: "open",
+        redirectHost: null,
+        specVersion: "2026-07-28",
+        toolSnapshot: { specVersion: "2026-07-28", toolCount: 1, listHash: "abc", tools: [{ name: "alpha", hash: "abc" }] },
+      })),
+    }),
+  });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  const feed = JSON.parse((await get(d, "/status/feeds/changes.json")).body);
+  assert.deepEqual(feed.events, []);
+  assert.equal(feed.next, null);
+  const corrections = await get(d, "/status/corrections");
+  assert.equal(corrections.status, 200);
+  assert.match(corrections.body, /No corrections have been published/);
+  const daily = await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.ok(daily.statements >= 5);
+});
+
+test("a failed tool-watch batch does not undo the status write", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/mcp", slug: "com-example--mcp", remotes: ["https://tools.example.com/mcp"] });
+  const real = d.batch.bind(d);
+  let n = 0;
+  d.batch = async (statements) => {
+    n += 1;
+    if (n === 2) throw new Error("tool batch failed");
+    return real(statements);
+  };
+  const summary = await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (remotes) => ({
+      results: remotes.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 5,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: {
+          specVersion: "2026-07-28",
+          toolCount: 1,
+          listHash: "a".repeat(64),
+          tools: [{ name: "alpha", hash: "b".repeat(64), fields: { name: "c".repeat(64) } }],
+        },
+      })),
+    }),
+  });
+  assert.equal(summary.selected, 1);
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
+function rejectOversizedBinds(d, max = 2_000_000) {
+  const prepare = d.prepare.bind(d);
+  d.prepare = (sql) => {
+    const stmt = prepare(sql);
+    const bind = stmt.bind.bind(stmt);
+    stmt.bind = (...params) => {
+      for (const param of params) {
+        if (typeof param === "string" && new TextEncoder().encode(param).length > max) {
+          throw new Error(`bound value exceeds ${max}`);
+        }
+      }
+      return bind(...params);
+    };
+    return stmt;
+  };
+}
+
+function manyTools(count) {
+  const hash = "cd".repeat(32);
+  const tools = [];
+  for (let i = 0; i < count; i++) {
+    tools.push({
+      name: `tool-${i}`,
+      hash,
+      fields: { name: hash, description: hash, inputSchema: hash, outputSchema: hash, annotations: hash },
+    });
+  }
+  return {
+    specVersion: "2026-07-28",
+    toolCount: count,
+    listHash: "ef".repeat(32),
+    tools,
+  };
+}
+
+test("a large tool list does not drop the status rows", { skip }, async () => {
+  const d = db();
+  rejectOversizedBinds(d);
+  for (let i = 0; i < 30; i++) {
+    addServer(d, {
+      name: `com.example/wide-${i}`,
+      slug: `com-example--wide-${i}`,
+      remotes: [`https://wide-${i}.example.com/mcp`],
+    });
+  }
+  const snapshot = manyTools(400);
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (remotes) => ({
+      results: remotes.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 5,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: snapshot,
+      })),
+    }),
+  });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 30);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE last_checked_at IS NULL").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE state = 'up'").get().n, 30);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 30);
+  const stored = d.raw.prepare("SELECT tools_json, list_hash FROM remotes").all();
+  assert.equal(stored.length, 30);
+  for (const row of stored) {
+    assert.equal(row.list_hash, snapshot.listHash);
+    assert.match(row.tools_json, /tool-399/);
+    assert.doesNotMatch(row.tools_json, /"skipped":true/);
+  }
+});
+
+test("one oversized tool list is stored as a marker and status rows still land", { skip }, async () => {
+  const d = db();
+  rejectOversizedBinds(d);
+  addServer(d, { name: "com.example/huge", slug: "com-example--huge", remotes: ["https://huge.example.com/mcp"] });
+  const errors = [];
+  const realError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    await runProbeCycle(d, {
+      now: () => T0,
+      rng,
+      toolValueBudget: 80,
+      toolBatchBudget: 1_500_000,
+      probe: async (remotes) => ({
+        results: remotes.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 5,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: manyTools(3),
+        })),
+      }),
+    });
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 1);
+  const row = d.raw.prepare("SELECT tools_json, list_hash FROM remotes").get();
+  assert.equal(row.list_hash, "ef".repeat(32));
+  assert.deepEqual(JSON.parse(row.tools_json), { skipped: true, listHash: "ef".repeat(32) });
+  const snap = d.raw.prepare("SELECT tools_json FROM tool_snapshots").get();
+  assert.deepEqual(JSON.parse(snap.tools_json), { skipped: true, listHash: "ef".repeat(32) });
+  assert.match(errors.join("\n"), /skipped marker/);
+});
+
+test("a failed change-row batch is emitted again on the next check", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/retry", slug: "com-example--retry", remotes: ["https://retry.example.com/mcp"] });
+  const first = manyTools(2);
+  const second = manyTools(3);
+  second.listHash = "ab".repeat(32);
+  const probeFor = (snapshot) => async (remotes) => ({
+    results: remotes.map((remote) => ({
+      url: remote.url,
+      transport: "streamable-http",
+      reachable: true,
+      httpStatus: 200,
+      latencyMs: 5,
+      authHint: "open",
+      redirectHost: null,
+      toolSnapshot: snapshot,
+    })),
+  });
+  await runProbeCycle(d, { now: () => T0, rng, probe: probeFor(first) });
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, first.listHash);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+  const real = d.batch.bind(d);
+  d.batch = async (statements) => {
+    if (statements.some((statement) => statement.sql.includes("INSERT INTO tool_changes"))) {
+      throw new Error("change batch failed");
+    }
+    return real(statements);
+  };
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, { now: () => T0 + MIN, rng, probe: probeFor(second) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 2);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, first.listHash);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+  d.batch = real;
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, { now: () => T0 + 2 * MIN, rng, probe: probeFor(second) });
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, second.listHash);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT change_type, tool_name FROM tool_changes").get().tool_name, "tool-2");
+});
+
+test("Atom and RSS ignore since so one caller cannot cache an empty feed", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/feed", slug: "com-example--feed", remotes: ["https://feed.example.com/mcp"] });
+  const remoteId = d.raw.prepare("SELECT id FROM remotes").get().id;
+  d.raw
+    .prepare(
+      `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+       VALUES (?, 'com.example/feed', ?, '2026-07-28', 'added', 'alpha', ?, 'cc', 1)`,
+    )
+    .run(remoteId, iso(T0), "a".repeat(64));
+  const store = new Map();
+  const cache = {
+    async match(req) {
+      return store.get(req.url)?.clone();
+    },
+    async put(req, res) {
+      store.set(req.url, res);
+    },
+  };
+  const waits = [];
+  const ctx = { waitUntil: (p) => waits.push(p) };
+  const narrow = await handleStatusRequest(
+    new Request("https://mcp.nodewright.com/status/feeds/changes.atom?since=2026-12-12T01:00:00.000Z"),
+    { STATUS_DB: d },
+    ctx,
+    { now: () => T0 + 2 * HOUR, cache },
+  );
+  await Promise.all(waits);
+  const narrowBody = await narrow.text();
+  assert.match(narrowBody, /alpha/);
+  const again = await handleStatusRequest(
+    new Request("https://mcp.nodewright.com/status/feeds/changes.atom"),
+    { STATUS_DB: d },
+    ctx,
+    { now: () => T0 + 2 * HOUR, cache },
+  );
+  assert.match(await again.text(), /alpha/);
+  assert.equal([...store.keys()].some((key) => key.includes("since=")), false);
+});
+
+test("the daily job deletes tool rows for an opted-out host", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.hidden/mcp", slug: "com-hidden--mcp", remotes: ["https://api.hidden.example.com/mcp"] });
+  const remoteId = d.raw.prepare("SELECT id FROM remotes").get().id;
+  d.raw
+    .prepare(
+      `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+       VALUES (?, 'com.hidden/mcp', ?, '2026-07-28', 'added', 'alpha', ?, 'cc', 1)`,
+    )
+    .run(remoteId, iso(T0), "a".repeat(64));
+  d.raw
+    .prepare(
+      `INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json)
+       VALUES (?, 'com.hidden/mcp', ?, '2026-07-28', 1, 'cc', '[]')`,
+    )
+    .run(remoteId, iso(T0));
+  d.raw.prepare("UPDATE remotes SET tools_json = ?, list_hash = 'cc' WHERE id = ?").run("[{\"name\":\"alpha\"}]", remoteId);
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('hidden.example.com', ?)").run(iso(T0));
+  await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json, null);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, null);
 });
 
 test("an uncached server page reads few D1 rows", { skip }, async () => {

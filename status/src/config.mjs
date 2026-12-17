@@ -1,10 +1,8 @@
-// Limits and constants for the status Worker. Every number here is chosen to
-// stay inside Cloudflare Workers Free (checked 2026-12-12 against
-// developers.cloudflare.com/workers/platform/limits and /d1/platform/limits):
-// - 50 external subrequests per invocation (fetch to the Internet)
-// - 50 D1 queries per invocation, 100 bound parameters per query
-// - 100k D1 rows written per day, 5M rows read per day
-// - 10 ms CPU per invocation (fetch wait time does not count)
+// Limits and constants for the status Worker. The Cloudflare account is on
+// Workers Paid (10,000 subrequests per invocation, no daily request cap).
+// The probe batch is 80 because that plan can make the calls. D1 still has
+// 50 queries and 100 bound parameters per invocation. Fetch wait does not
+// count as CPU.
 
 export const ORIGIN = "https://mcp.nodewright.com";
 export const MCP_ENDPOINT = `${ORIGIN}/mcp`;
@@ -13,12 +11,13 @@ export const STATUS_USER_AGENT = `NodeWright-MCP-Status/1.0 (+${ABOUT_URL})`;
 export const REPO_URL = "https://github.com/nodewright-llc/mcp-registry";
 export const GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.nodewright-llc/mcp-registry";
 
-// Probes per scheduled run, canaries included. 40 of the 50 external
-// subrequests, leaving headroom; D1 calls are internal and counted separately.
-export const MAX_PROBES_PER_RUN = 40;
+// Logical checks per scheduled run, canaries included. 80 per 5 minutes on
+// Workers Paid. A tool list is a few HTTP calls on top of the reachability
+// request, still far under 10,000 subrequests. At most 2 remotes per host.
+export const MAX_PROBES_PER_RUN = 80;
 export const MAX_PER_HOST_PER_RUN = 2;
 // Due rows read per run before the per-host cap and opt-outs are applied.
-export const CANDIDATE_POOL = 200;
+export const CANDIDATE_POOL = 400;
 export const PROBE_CONCURRENCY = 6;
 export const PROBE_TIMEOUT_MS = 4000;
 

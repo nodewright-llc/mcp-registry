@@ -20,6 +20,7 @@ import {
   rpcError,
 } from "../lib/core.mjs";
 import { installLinks, landingHtml } from "./landing.mjs";
+import { SITE_SECURITY_HEADERS, sitePage } from "./site-pages.mjs";
 
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
@@ -371,6 +372,20 @@ async function handleMcpHttp(request, options = {}) {
     const method = request.method.toUpperCase();
 
     if (method === "OPTIONS") return emptyResponse(204);
+
+    if (method === "GET" || method === "HEAD") {
+      const siteHtml = sitePage(path);
+      if (siteHtml) {
+        return new Response(method === "HEAD" ? null : siteHtml, {
+          status: 200,
+          headers: withCors({
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+            ...SITE_SECURITY_HEADERS,
+          }),
+        });
+      }
+    }
 
     const limited = await checkRateLimit(request, options);
     if (limited) return limited;
