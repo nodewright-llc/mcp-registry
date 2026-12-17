@@ -78,6 +78,7 @@ test("JSON and Atom feeds carry names, hashes and change type, never a descripti
   const fffe = "\uFFFE";
   const rtl = "alpha\u202E";
   assert.equal(xmlEscape(`a${fffe}b\uFFFF`), "ab");
+  assert.equal(publishedToolName(""), "(tool list)");
   assert.equal(publishedToolName(rtl).startsWith("name-sha256:"), true);
   assert.equal(publishedToolName(`a${fffe}`).startsWith("name-sha256:"), true);
   const hostile = changesAtom([{ ...row, id: 7, tool_name: rtl }], generatedAt);
@@ -107,4 +108,27 @@ test("JSON and Atom feeds carry names, hashes and change type, never a descripti
   assert.equal(JSON.parse(history).snapshots[0].tools[0].name, "alpha");
   assert.equal(JSON.parse(history).snapshots[0].tools[0].description, undefined);
   assert.doesNotMatch(history, /POISON-DESC/);
+});
+
+test("an empty tool name is published as (tool list), not a hash", () => {
+  const generatedAt = "2026-12-17T00:00:01.000Z";
+  const listRow = { ...row, id: 4, tool_name: "", change_type: "changed", fields_json: "{}" };
+  const json = JSON.stringify(changesFeed([listRow], generatedAt));
+  assert.equal(JSON.parse(json).events[0].toolName, "(tool list)");
+  assert.doesNotMatch(json, /name-sha256:e3b0c442/);
+  assert.match(changesAtom([listRow], generatedAt), /\(tool list\)/);
+  assert.doesNotMatch(changesAtom([listRow], generatedAt), /name-sha256:e3b0c442/);
+  assert.match(changesRss([listRow], generatedAt), /\(tool list\)/);
+  assert.doesNotMatch(changesRss([listRow], generatedAt), /name-sha256:e3b0c442/);
+  const history = JSON.stringify(
+    historyFeed({
+      server: "com.example/mcp",
+      slug: "com-example--mcp",
+      generatedAt,
+      snapshots: [],
+      changes: [listRow],
+    }),
+  );
+  assert.equal(JSON.parse(history).changes[0].toolName, "(tool list)");
+  assert.doesNotMatch(history, /e3b0c442/);
 });

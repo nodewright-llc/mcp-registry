@@ -100,8 +100,11 @@ test("the feed cache key keeps only normalized paging fields", () => {
   );
   assert.equal(
     feedCacheSuffix(fine, nowMs),
-    "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A01%3A00.000Z",
+    "?since=2026-12-01T00%3A00%3A00.000Z&before=2026-12-01T00%3A01%3A59.100Z",
   );
+  const sameMinute = (second) =>
+    new URL(`https://mcp.nodewright.com/status/feeds/changes.json?before=2026-12-01T00:01:${second}.000Z&before_id=4`);
+  assert.notEqual(feedCacheSuffix(sameMinute("20"), nowMs), feedCacheSuffix(sameMinute("40"), nowMs));
   assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.atom?utm=1&since=2026-12-01T00:00:37.500Z"), nowMs), "");
   assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.rss?since=1999-01-01T00:00:01.000Z"), nowMs), "");
 });

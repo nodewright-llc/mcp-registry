@@ -862,6 +862,66 @@ test("a tool-list change is stored as hashes and the signed feed omits descripti
   assert.doesNotMatch(page.body, /POISON/);
 });
 
+test("paging with sub-minute timestamps returns every event once", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/pages", slug: "com-example--pages", remotes: ["https://pages.example.com/mcp"] });
+  const insert = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+    SELECT id, server_name, ?, '2026-07-28', 'added', ?, ?, 'cc', 1 FROM remotes WHERE server_name = ?`;
+  const names = [];
+  for (let i = 0; i < 120; i++) {
+    const name = `e${String(i).padStart(3, "0")}`;
+    names.push(name);
+    d.raw.prepare(insert).run(new Date(T0 - (120 - i) * 20_000).toISOString(), name, "a".repeat(64), "com.example/pages");
+  }
+  async function walk(limit) {
+    const seen = [];
+    let path = `/status/feeds/changes.json?limit=${limit}`;
+    for (let page = 0; page < 40; page++) {
+      const body = JSON.parse((await get(d, path)).body);
+      assert.ok(body.events.length <= limit);
+      for (const event of body.events) seen.push(event.toolName);
+      if (!body.next) break;
+      const next = new URL(body.next);
+      assert.match(next.searchParams.get("before"), /T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
+      path = `${next.pathname}${next.search}`;
+    }
+    return seen;
+  }
+  for (const limit of [100, 10, 7]) {
+    const seen = await walk(limit);
+    assert.equal(seen.length, 120, `limit ${limit} returned ${seen.length}`);
+    assert.equal(new Set(seen).size, 120, `limit ${limit} repeated an event`);
+    assert.deepEqual([...seen].sort(), [...names].sort());
+  }
+});
+
+test("an unchanged tool list still updates the read time", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/same", slug: "com-example--same", remotes: ["https://same.example.com/mcp"] });
+  const snapshot = manyTools(2);
+  const probe = async (remotes) => ({
+    results: remotes.map((remote) => ({
+      url: remote.url,
+      transport: "streamable-http",
+      reachable: true,
+      httpStatus: 200,
+      latencyMs: 5,
+      authHint: "open",
+      redirectHost: null,
+      toolSnapshot: snapshot,
+    })),
+  });
+  await runProbeCycle(d, { now: () => T0, rng, probe });
+  const firstJson = d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json;
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, { now: () => T0 + MIN, rng, probe });
+  assert.equal(d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json, firstJson);
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0 + MIN));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
 test("opted-out hosts are left out of the change feeds, and the JSON feed pages", { skip }, async () => {
   const d = db();
   addServer(d, { name: "com.visible/mcp", slug: "com-visible--mcp", remotes: ["https://visible.example.com/mcp"] });

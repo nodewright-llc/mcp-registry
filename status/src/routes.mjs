@@ -181,18 +181,27 @@ function floorMinuteIso(ms) {
   return new Date(Math.floor(ms / 60_000) * 60_000).toISOString();
 }
 
-// since/before collapse to a UTC minute so distinct millisecond values do not
-// each become a cache entry. The query uses this same value.
-function normalizeFeedInstant(text, nowMs) {
+// since is a window start. Rounding it to a minute widens the window by less
+// than a minute and keeps arbitrary timestamps from each becoming a cache entry.
+// before is a cursor. Rounding it skips events between the minute start and
+// the cursor, so the query and the cache key both keep the exact instant.
+function minuteFeedInstant(text, nowMs) {
   if (!text || text.length > 40) return null;
   const ms = Date.parse(text);
   if (!Number.isFinite(ms)) return null;
   return floorMinuteIso(Math.min(ms, nowMs));
 }
 
+function exactFeedInstant(text) {
+  if (!text || text.length > 40) return null;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
 function parseSince(url, fallback, nowMs) {
   const text = url.searchParams.get("since");
-  const parsed = normalizeFeedInstant(text, nowMs);
+  const parsed = minuteFeedInstant(text, nowMs);
   if (!parsed || Date.parse(text) > nowMs) return floorMinuteIso(Date.parse(fallback));
   const oldest = floorMinuteIso(nowMs - DAILY_RETENTION_DAYS * 24 * 3600_000);
   return parsed < oldest ? oldest : parsed;
@@ -208,7 +217,8 @@ function parseFeedLimit(url) {
 
 // Cache key for the paged JSON feed. Only the parsed paging fields, so an
 // extra query parameter cannot create a new cache entry or change the page.
-// Atom and RSS ignore the query string. since and before are minute buckets.
+// Atom and RSS ignore the query string. since is a minute bucket. before and
+// before_id stay exact, so two cursors never share a response.
 export function feedCacheSuffix(url, nowMs = Date.now()) {
   if (url.pathname !== "/status/feeds/changes.json") return "";
   const params = new URLSearchParams();
@@ -216,7 +226,7 @@ export function feedCacheSuffix(url, nowMs = Date.now()) {
     const fallback = floorMinuteIso(nowMs - Math.min(7, DAILY_RETENTION_DAYS) * 24 * 3600_000);
     params.set("since", parseSince(url, fallback, nowMs));
   }
-  const before = normalizeFeedInstant(url.searchParams.get("before"), nowMs);
+  const before = exactFeedInstant(url.searchParams.get("before"));
   if (before) params.set("before", before);
   const idText = url.searchParams.get("before_id");
   if (idText && /^\d+$/.test(idText)) params.set("before_id", String(Number(idText)));
@@ -229,8 +239,8 @@ export function feedCacheSuffix(url, nowMs = Date.now()) {
   return query ? `?${query}` : "";
 }
 
-function parseFeedCursor(url, nowMs) {
-  const before = normalizeFeedInstant(url.searchParams.get("before"), nowMs);
+function parseFeedCursor(url) {
+  const before = exactFeedInstant(url.searchParams.get("before"));
   if (!before) return null;
   const idText = url.searchParams.get("before_id");
   const beforeId = idText && /^\d+$/.test(idText) ? Number(idText) : null;
@@ -289,7 +299,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     // is not part of their cache key.
     const since = jsonFeed ? parseSince(url, sinceDefault, nowMs) : sinceDefault;
     const limit = jsonFeed ? parseFeedLimit(url) : 100;
-    const cursor = jsonFeed ? parseFeedCursor(url, nowMs) : null;
+    const cursor = jsonFeed ? parseFeedCursor(url) : null;
     const { rows, next } = await listToolChanges(db, { sinceIso: since, before: cursor?.before, beforeId: cursor?.beforeId, limit });
     const generatedAt = new Date(nowMs).toISOString();
     let body;

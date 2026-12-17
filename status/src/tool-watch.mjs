@@ -63,7 +63,12 @@ export function sha256Hex(text) {
 
 // A name is published only when it is a short token. Anything else, including
 // bidi controls and non-characters, is replaced with a hash of the raw name.
+// An empty name is the list-level change emitted when the previous list was
+// only a skipped marker, not a tool.
+export const LIST_LEVEL_NAME = "(tool list)";
+
 export function publishedToolName(name) {
+  if (name === "") return LIST_LEVEL_NAME;
   if (typeof name === "string" && PUBLISHED_NAME.test(name)) return name;
   const basis = typeof name === "string" ? name : "";
   return `name-sha256:${sha256Hex(basis)}`;

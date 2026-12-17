@@ -152,6 +152,10 @@ WHERE remotes.id = json_extract(u.value, '$.id')`;
 // Status columns only. Tool-list JSON is never in this statement: a large
 // list must not be able to fail the checks, remote state, or run write.
 export const UPDATE_REMOTES_SQL = remotesUpdateSql(UPDATE_COLUMNS);
+// tools_checked_at is a timestamp. It rides in the status batch so a repeat
+// read of an unchanged list still moves the "read" time, without rewriting
+// tools_json. Only used once migration 0002 has added the column.
+export const UPDATE_REMOTES_READ_SQL = remotesUpdateSql([...UPDATE_COLUMNS, "tools_checked_at"]);
 
 export const UPDATE_TOOL_STATE_SQL = remotesUpdateSql(["id", "spec_version", "tool_count", "list_hash", "tools_json", "tools_checked_at"].filter((c) => c !== "id"));
 
@@ -375,6 +379,7 @@ export async function runProbeCycle(db, options = {}) {
       return;
     }
     const { update, check } = applyOutcome(remote, result, { now: finishedMs, rng });
+    if (watchReady && check && result.toolSnapshot?.listHash) update.tools_checked_at = check.checked_at;
     updates.push(update);
     if (watchReady && check && result.toolSnapshot) {
       check.spec_version = result.toolSnapshot.specVersion ?? null;
@@ -397,7 +402,9 @@ export async function runProbeCycle(db, options = {}) {
   if (checks.length) {
     statements.push(db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(checks)));
   }
-  if (updates.length) statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(JSON.stringify(updates)));
+  if (updates.length) {
+    statements.push(db.prepare(watchReady ? UPDATE_REMOTES_READ_SQL : UPDATE_REMOTES_SQL).bind(JSON.stringify(updates)));
+  }
   statements.push(
     db.prepare(INSERT_RUN_SQL).bind(
       startedAt,
