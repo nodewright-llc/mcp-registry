@@ -73,8 +73,9 @@ live status in structured data.
 when a list was read) for 8 days, `daily` rollups for 90 days, `runs` for
 8 days, tool-list snapshots and change events for 90 days. No cookies, no
 tracking scripts, no visitor counts, no raw IP addresses. Each tool has
-four SHA-256 hashes: name and title together, description, input schema, and
-annotations. A change event names which of those hashes changed. Description
+five SHA-256 hashes: name and title together, description, input schema,
+output schema, and annotations. A change event names which of those hashes
+changed. Description
 text is not stored. Feeds (`changes.json`, `changes.atom`, `changes.rss`)
 carry hashes, tool names, the change type, the changed field names and
 timestamps only. The JSON feed is paged with a `next` link.

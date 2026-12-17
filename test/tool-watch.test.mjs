@@ -73,6 +73,18 @@ test("a tool hash ignores object key order and changes when the description chan
   const schemaChanged = hashTool({ ...alpha, inputSchema: { type: "object" } });
   assert.notEqual(schemaChanged.fields.inputSchema, a.fields.inputSchema);
   assert.doesNotMatch(JSON.stringify(a.fields), /do not store/);
+  const outputOnly = hashTool({ ...alpha, outputSchema: { type: "object", properties: { ok: { type: "boolean" } } } });
+  assert.notEqual(outputOnly.fields.outputSchema, a.fields.outputSchema);
+  assert.equal(outputOnly.fields.name, a.fields.name);
+  assert.equal(outputOnly.fields.description, a.fields.description);
+  assert.equal(outputOnly.fields.inputSchema, a.fields.inputSchema);
+  assert.equal(outputOnly.fields.annotations, a.fields.annotations);
+  const [event] = diffToolLists([a], [outputOnly]);
+  assert.equal(event.changeType, "changed");
+  assert.deepEqual(event.fields, ["outputSchema"]);
+  assert.equal(event.fieldHashes.outputSchema.hash, outputOnly.fields.outputSchema);
+  assert.equal(event.fieldHashes.outputSchema.previous, a.fields.outputSchema);
+  assert.doesNotMatch(JSON.stringify(event), /boolean/);
 });
 
 test("the list hash covers order, and diff reports added, removed and changed", () => {

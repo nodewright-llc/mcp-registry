@@ -7,7 +7,7 @@ export const FEED_NOTICE =
   "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Tool names are untrusted third-party text. Descriptions are not included.";
 
 const CHANGE_TYPES = new Set(["added", "removed", "changed"]);
-const FIELD_KEYS = ["name", "description", "inputSchema", "annotations"];
+const FIELD_KEYS = ["name", "description", "inputSchema", "outputSchema", "annotations"];
 
 function hexOrNull(value) {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : null;

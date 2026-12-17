@@ -39,7 +39,7 @@ const MODERN_ERROR_CODES = new Set([-32020, -32021, -32022, -32601]);
 const CLIENT_INFO = { name: "nodewright-mcp-status", version: "1" };
 
 // Separate hashes. "name" covers the tool name and title together.
-export const FIELD_KEYS = ["name", "description", "inputSchema", "annotations"];
+export const FIELD_KEYS = ["name", "description", "inputSchema", "outputSchema", "annotations"];
 
 export function recordedProtocolVersion(value, fallback = SPEC_2025_06_18) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
@@ -100,6 +100,7 @@ export function hashTool(tool) {
     name: sha256Hex(canonical({ name, title })),
     description: sha256Hex(canonical(description)),
     inputSchema: sha256Hex(canonical(jsonValue(tool?.inputSchema))),
+    outputSchema: sha256Hex(canonical(jsonValue(tool?.outputSchema))),
     annotations: sha256Hex(canonical(jsonValue(tool?.annotations))),
   };
   return { name, hash: sha256Hex(canonical(fields)), fields };

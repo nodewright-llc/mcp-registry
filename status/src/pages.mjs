@@ -368,10 +368,10 @@ export function renderAbout({ publicKey = null } = {}) {
 <p>When <code>tools/list</code> returns a complete list, we store:</p>
 <ul>
 <li>a SHA-256 hash of the full list, in the order the server returned</li>
-<li>four SHA-256 hashes per tool: name and title together, the description, the input schema, and the annotations (each missing value is hashed as null)</li>
-<li>a SHA-256 of those four hashes, and a SHA-256 of the full list in the order the server returned</li>
+<li>five SHA-256 hashes per tool: name and title together, the description, the input schema, the output schema, and the annotations (each missing value is hashed as null)</li>
+<li>a SHA-256 of those five hashes, and a SHA-256 of the full list in the order the server returned</li>
 <li>the tool count, the time, and the protocol version the server returned</li>
-<li>the tool names, so a feed can say which name was added, removed or changed, and which of those four fields changed</li>
+<li>the tool names, so a feed can say which name was added, removed or changed, and which of those five fields changed</li>
 </ul>
 <p>Description text, schemas and annotations are not stored and are not put in the feeds. Only the hashes are kept. A later check compares them. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded, and a changed tool names the fields whose hashes differ. A protocol error or a partial list does not count as tools disappearing.</p>
 <p>Feeds: <a href="/status/feeds/changes.json">JSON</a> (paged with a <code>next</code> link), <a href="/status/feeds/changes.atom">Atom</a>, <a href="/status/feeds/changes.rss">RSS</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type, the changed field names and timestamps only.</p>
