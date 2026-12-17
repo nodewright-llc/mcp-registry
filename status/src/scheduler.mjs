@@ -2,13 +2,14 @@
 // (the check_server_health engine and its SSRF guard, unchanged), advance each
 // remote's state, and write everything back in one D1 batch.
 //
-// Budget per run (Workers Free): at most MAX_PROBES_PER_RUN (40) external
-// fetches including canaries, at most 2 per host, and 4 D1 queries
-// (due select, opt-out select, one batch of 3 statements). Writes use
-// json_each(?) so a whole run is one bound parameter per statement, far under
-// D1's 100 bound parameters and 50 queries per invocation.
+// Budget per run (Workers Paid subrequests, D1 still on its free row budget):
+// at most MAX_PROBES_PER_RUN logical checks including canaries, at most 2 per
+// host. A tool-list read adds a few HTTP calls on top of the reachability
+// request, still far under the paid subrequest cap. Writes use json_each(?)
+// so a whole run is one bound parameter per statement.
 
 import { blockedReason, probeRemotes } from "../../lib/health.mjs";
+import { planToolWrite } from "./tool-watch.mjs";
 import {
   BREAKER_FAILURE_RATIO,
   BREAKER_MIN_SAMPLE,
@@ -142,9 +143,32 @@ ${UPDATE_COLUMNS.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\
 FROM json_each(?1) AS u
 WHERE remotes.id = json_extract(u.value, '$.id')`;
 
-export const INSERT_CHECKS_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
+export const INSERT_CHECKS_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
-       json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok')
+       json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok'),
+       json_extract(value, '$.spec_version'), json_extract(value, '$.tool_count'), json_extract(value, '$.list_hash')
+FROM json_each(?1)`;
+
+export const UPDATE_TOOL_STATE_SQL = `UPDATE remotes SET
+  spec_version = json_extract(u.value, '$.spec_version'),
+  tool_count = json_extract(u.value, '$.tool_count'),
+  list_hash = json_extract(u.value, '$.list_hash'),
+  tools_json = json_extract(u.value, '$.tools_json'),
+  tools_checked_at = json_extract(u.value, '$.tools_checked_at')
+FROM json_each(?1) AS u
+WHERE remotes.id = json_extract(u.value, '$.id')`;
+
+export const INSERT_SNAPSHOTS_SQL = `INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json)
+SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.checked_at'),
+       json_extract(value, '$.spec_version'), json_extract(value, '$.tool_count'), json_extract(value, '$.list_hash'),
+       json_extract(value, '$.tools_json')
+FROM json_each(?1)`;
+
+export const INSERT_CHANGES_SQL = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count)
+SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.seen_at'),
+       json_extract(value, '$.spec_version'), json_extract(value, '$.change_type'), json_extract(value, '$.tool_name'),
+       json_extract(value, '$.tool_hash'), json_extract(value, '$.previous_hash'), json_extract(value, '$.list_hash'),
+       json_extract(value, '$.previous_list_hash'), json_extract(value, '$.tool_count')
 FROM json_each(?1)`;
 
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
@@ -181,8 +205,8 @@ export async function runProbeCycle(db, options = {}) {
   const batchKeys = new Set(batch.map((r) => `${r.transport === "sse" ? "sse" : "streamable-http"} ${String(r.url).trim()}`));
   const canaryTargets = canaries.filter((url) => !batchKeys.has(`streamable-http ${url.trim()}`));
   const targets = [
-    ...batch.map((r) => ({ url: String(r.url).trim(), type: r.transport })),
-    ...canaryTargets.map((url) => ({ url: url.trim(), type: "streamable-http" })),
+    ...batch.map((r) => ({ url: String(r.url).trim(), type: r.transport, watchTools: true })),
+    ...canaryTargets.map((url) => ({ url: url.trim(), type: "streamable-http", watchTools: false })),
   ];
   let results = [];
   if (targets.length > 0) {
@@ -195,6 +219,9 @@ export async function runProbeCycle(db, options = {}) {
 
   const updates = [];
   const checks = [];
+  const toolStates = [];
+  const snapshots = [];
+  const toolChanges = [];
   const counts = { probed: 0, ok: 0, failed: 0, rateLimited: 0 };
   const finishedMs = now();
   batch.forEach((remote, i) => {
@@ -218,6 +245,17 @@ export async function runProbeCycle(db, options = {}) {
     }
     const { update, check } = applyOutcome(remote, result, { now: finishedMs, rng });
     updates.push(update);
+    if (check && result.toolSnapshot) {
+      check.spec_version = result.toolSnapshot.specVersion ?? null;
+      check.tool_count = result.toolSnapshot.toolCount ?? null;
+      check.list_hash = result.toolSnapshot.listHash ?? null;
+      const planned = planToolWrite(remote, result.toolSnapshot, check.checked_at);
+      if (planned) {
+        toolStates.push(planned.state);
+        if (planned.snapshot) snapshots.push(planned.snapshot);
+        toolChanges.push(...planned.changes);
+      }
+    }
     if (check) checks.push(check);
   });
   for (const remote of optedOut) {
@@ -227,6 +265,9 @@ export async function runProbeCycle(db, options = {}) {
   const statements = [];
   if (checks.length) statements.push(db.prepare(INSERT_CHECKS_SQL).bind(JSON.stringify(checks)));
   if (updates.length) statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(JSON.stringify(updates)));
+  if (toolStates.length) statements.push(db.prepare(UPDATE_TOOL_STATE_SQL).bind(JSON.stringify(toolStates)));
+  if (snapshots.length) statements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(snapshots)));
+  if (toolChanges.length) statements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(toolChanges)));
   statements.push(
     db.prepare(INSERT_RUN_SQL).bind(
       startedAt,

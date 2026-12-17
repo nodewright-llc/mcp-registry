@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { STATUS_USER_AGENT } from "../status/src/config.mjs";
+import { MAX_PROBES_PER_RUN, STATUS_USER_AGENT } from "../status/src/config.mjs";
 import { DAILY_CRON, scheduled } from "../status/src/cron.mjs";
 import { runDaily, syncRegistry } from "../status/src/daily.mjs";
 import { isIndexable } from "../status/src/db.mjs";
@@ -90,7 +90,7 @@ test("schema constraints: unique slug, unique (server, url), tier 1-3", { skip }
 
 // --- cron: budgets -----------------------------------------------------------------
 
-test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 footprint", { skip }, async () => {
+test("one cron run stays inside the probe budget, at most 2 per host, with a tiny D1 footprint", { skip }, async () => {
   const d = db();
   for (let i = 0; i < 100; i++) {
     const host = i < 30 ? "shared.example.com" : `h${i}.example.com`;
@@ -101,8 +101,10 @@ test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 
   const calls = await withFetch(oauth, async () => {
     summary = await runProbeCycle(d, { now: () => T0, rng });
   });
-  assert.equal(calls.length, 40);
-  assert.equal(summary.fetches, 40);
+  // 30 remotes share a host (cap 2) and 70 have their own host: 72, under the cap.
+  assert.equal(calls.length, 72);
+  assert.equal(summary.fetches, 72);
+  assert.ok(calls.length <= MAX_PROBES_PER_RUN);
   const perHost = new Map();
   for (const c of calls) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
   assert.equal(perHost.get("shared.example.com"), 2);
@@ -117,23 +119,24 @@ test("one cron run makes at most 40 fetches, at most 2 per host, with a tiny D1 
   assert.ok(d.stats.queries <= 5, `${d.stats.queries} D1 queries`);
   assert.equal(d.stats.batches, 1);
   assert.ok(d.stats.maxParams <= 9);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 40);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
   const run = d.raw.prepare("SELECT * FROM runs").get();
-  assert.equal(run.selected, 40);
+  assert.equal(run.selected, 72);
   assert.equal(run.breaker, 0);
   // Tier 1 goes first.
   const firstTier = d.raw.prepare("SELECT s.tier FROM remotes r JOIN servers s ON s.name = r.server_name WHERE r.last_checked_at IS NOT NULL GROUP BY s.tier").all().map((r) => r.tier);
   assert.ok(firstTier.includes(1));
 });
 
-test("canaries count toward the 40-fetch budget", { skip }, async () => {
+test("canaries count toward the probe budget", { skip }, async () => {
   const d = db();
-  for (let i = 0; i < 60; i++) addServer(d, { name: `x.v${i}/m`, slug: `x-v${i}--m`, remotes: [`https://c${i}.example.com/mcp`] });
+  const n = MAX_PROBES_PER_RUN + 10;
+  for (let i = 0; i < n; i++) addServer(d, { name: `x.v${i}/m`, slug: `x-v${i}--m`, remotes: [`https://c${i}.example.com/mcp`] });
   const calls = await withFetch(oauth, async () => {
     const s = await runProbeCycle(d, { now: () => T0, rng, canaries: ["https://canary1.example.net/mcp", "https://canary2.example.net/mcp"] });
-    assert.equal(s.selected, 38);
+    assert.equal(s.selected, MAX_PROBES_PER_RUN - 2);
   });
-  assert.equal(calls.length, 40);
+  assert.equal(calls.length, MAX_PROBES_PER_RUN);
 });
 
 test("a full simulated day stays inside D1 free write limits", { skip }, async () => {
@@ -151,8 +154,8 @@ test("a full simulated day stays inside D1 free write limits", { skip }, async (
     fetches = calls.length;
   });
   const checks = d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n;
-  assert.ok(maxPerRun <= 40);
-  assert.ok(fetches <= 288 * 40);
+  assert.ok(maxPerRun <= MAX_PROBES_PER_RUN);
+  assert.ok(fetches <= 288 * MAX_PROBES_PER_RUN);
   // Rows written per day: checks + remote updates + runs, far under 100k.
   const rowsWritten = checks * 2 + 288;
   assert.ok(rowsWritten < 100_000, `${rowsWritten} rows written`);
@@ -626,7 +629,7 @@ test("opted-out, removed, unknown and renamed slugs", { skip }, async () => {
   const d = siteDb();
   const oo = await get(d, "/status/io-github-x--oo");
   assert.equal(oo.status, 200);
-  assert.match(oo.body, /The owner asked us not to monitor this server/);
+  assert.match(oo.body, /The owner asked not to be monitored/);
   assert.match(oo.body, /noindex/);
   assert.equal((await get(d, "/status/io-github-x--gone")).status, 410);
   const missing = await get(d, "/status/nope--nope");
@@ -664,12 +667,20 @@ test("GET /status/vendor/<key> lists a vendor's servers; unknown vendors 404", {
   assert.match((await get(d, "/status/vendor/github")).body, /noindex/);
 });
 
-test("GET /status/about works without D1 and is cached for a day", { skip }, async () => {
+test("GET /status/about works without D1 and states what the tool watch stores", { skip }, async () => {
   const { status: code, body, res } = await get(null, "/status/about", { env: {} });
   assert.equal(code, 200);
-  assert.equal(res.headers.get("cache-control"), "public, max-age=86400");
+  assert.equal(res.headers.get("cache-control"), "public, max-age=300");
   assert.match(body, /NodeWright-MCP-Status\/1\.0/);
   assert.match(body, /opt-out issue/);
+  assert.match(body, /2026-07-28/);
+  assert.match(body, /2025-06-18/);
+  assert.match(body, /No paid placement or paid ranking, ever/);
+  assert.match(body, /no cookies and no tracking scripts/);
+  assert.doesNotMatch(body, /never read or store response bodies/);
+  assert.match(body, /href="\/privacy"/);
+  assert.match(body, /href="\/terms"/);
+  assert.match(body, /href="\/support"/);
 });
 
 test("JSON API: summary and per-server, with CORS and the untrusted notice", { skip }, async () => {
@@ -794,6 +805,61 @@ test("an unknown server slug 404 is publicly cacheable and cached, so repeats sk
   assert.equal(d.stats.queries, 0, "served from cache without D1");
   // Without a cache the header is still there.
   assert.equal((await get(d, "/status/nope--nope")).res.headers.get("cache-control"), "public, max-age=60");
+});
+
+test("a tool-list change is stored as hashes and the signed feed omits descriptions", { skip }, async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { verifyUtf8 } = await import("../status/src/feed-sign.mjs");
+  const { hashToolList } = await import("../status/src/tool-watch.mjs");
+  const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" });
+  const d = db();
+  addServer(d, { name: "com.example/mcp", slug: "com-example--mcp", remotes: ["https://tools.example.com/mcp"] });
+  const poison = "POISON-DESC-not-in-the-feed";
+  const first = hashToolList([{ name: "alpha", description: poison, inputSchema: { type: "object" } }]);
+  const second = hashToolList([{ name: "alpha", description: "edited", inputSchema: { type: "object" } }]);
+  let generation = 0;
+  const probe = async (remotes) => ({
+    results: remotes.map((remote) => {
+      const snap = generation === 0 ? first : second;
+      return {
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 12,
+        authHint: "open",
+        redirectHost: null,
+        specVersion: "2026-07-28",
+        toolSnapshot: { specVersion: "2026-07-28", toolCount: snap.toolCount, listHash: snap.listHash, tools: snap.tools },
+      };
+    }),
+  });
+  await runProbeCycle(d, { now: () => T0, rng, probe });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0, "first list is a baseline");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 1);
+  assert.doesNotMatch(d.raw.prepare("SELECT tools_json FROM tool_snapshots").get().tools_json, /POISON/);
+  generation = 1;
+  await runProbeCycle(d, { now: () => T0 + 40 * MIN, rng, probe });
+  const change = d.raw.prepare("SELECT change_type, tool_name FROM tool_changes").get();
+  assert.equal(change.change_type, "changed");
+  assert.equal(change.tool_name, "alpha");
+  const env = { STATUS_DB: d, FEED_SIGNING_PRIVATE_KEY: pem };
+  const feed = await get(d, "/status/feeds/changes.json", { env });
+  assert.equal(feed.status, 200);
+  assert.doesNotMatch(feed.body, /POISON/);
+  assert.match(feed.body, /"changeType":"changed"/);
+  assert.equal(verifyUtf8(feed.res.headers.get("x-nodewright-public-key"), feed.body, feed.res.headers.get("x-nodewright-ed25519")), true);
+  const atom = await get(d, "/status/feeds/changes.atom", { env });
+  assert.match(atom.type, /application\/atom\+xml/);
+  assert.doesNotMatch(atom.body, /POISON/);
+  assert.equal(verifyUtf8(atom.res.headers.get("x-nodewright-public-key"), atom.body, atom.res.headers.get("x-nodewright-ed25519")), true);
+  const history = await get(d, "/status/feeds/servers/com-example--mcp.json", { env });
+  assert.equal(history.status, 200);
+  assert.doesNotMatch(history.body, /POISON/);
+  assert.match(history.body, /"listHash"/);
+  const page = await get(d, "/status/com-example--mcp", { env });
+  assert.match(page.body, /alpha/);
+  assert.doesNotMatch(page.body, /POISON/);
 });
 
 test("an uncached server page reads few D1 rows", { skip }, async () => {

@@ -1,8 +1,12 @@
 # Cloudflare Workers config for the Live MCP Server Status & Directory
 # (status/README.md). A separate Worker from the /mcp endpoint, whose
-# wrangler.toml at the repo root stays unchanged. Free plan only: D1 (free
-# tier), Cron Triggers (2 of the 5 free), optional Analytics Engine. No KV,
-# R2 or Durable Objects. Run every wrangler command from this status/ folder.
+# wrangler.toml at the repo root stays unchanged. The account is on Workers
+# Paid, which raises the subrequest cap so more servers can be checked. D1
+# stays on its free allowance. Bindings: D1, two cron triggers, optional
+# Analytics Engine. No KV, R2 or Durable Objects. The Ed25519 feed key is a
+# Worker secret named FEED_SIGNING_PRIVATE_KEY (PKCS#8 PEM). It is not in
+# this file. Set it through the Cloudflare API. Without it, feeds are served
+# with the signature header "unsigned". Run commands from this status/ folder.
 # Do not deploy until reviewed; see status/README.md for the exact steps.
 name = "nodewright-mcp-status"
 main = "worker.mjs"

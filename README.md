@@ -8,7 +8,7 @@ Author: NodeWright LLC. License: MIT.
 
 ## Live MCP server status
 
-The Live MCP Server Status & Directory is at https://mcp.nodewright.com/status. It checks whether the remote endpoints of tracked servers from the official MCP Registry answer, as often as every 30 minutes for vendors' own servers, and each page has one-click installs. Methodology and opt-out: [docs/status.md](docs/status.md). To check one server on demand, use the [`check_server_health`](#live-health-checks-with-check_server_health) tool.
+The Live MCP Server Status & Directory is at https://mcp.nodewright.com/status. It checks whether the remote endpoints of tracked servers from the official MCP Registry answer, as often as every 30 minutes for vendors' own servers, and each page has one-click installs. The scheduled checker also reads each server's tool list (never `tools/call`) and publishes a signed JSON feed and an Atom feed of tool-name changes. Hashes and names only; descriptions are not in the feed. Methodology and opt-out: [docs/status.md](docs/status.md). How to verify a feed: [docs/feed-signing.md](docs/feed-signing.md). To check one server on demand, use the [`check_server_health`](#live-health-checks-with-check_server_health) tool, which still does not read response bodies.
 
 ## Quick start
 
@@ -114,11 +114,13 @@ This server is listed on Glama: https://glama.ai/mcp/servers/nodewright-llc/mcp-
 
 ## Tools
 
-1. `search_servers`: find the latest matching servers by a name substring (3 to 100 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below).
-2. `get_server`: inspect one exact server name. Version defaults to latest.
-3. `list_server_versions`: list published versions of one named server. The default is the 20 newest. The maximum is 100.
-4. `list_servers`: browse the latest servers with no search query, in the registry's name order. Every argument is optional. See [Browsing with list_servers](#browsing-with-list_servers).
-5. `check_server_health`: live-check the remote endpoints one named server lists in the registry: is it up, how fast, and does it want OAuth. The official registry does not offer this. See [Live health checks](#live-health-checks-with-check_server_health).
+Each tool has a human-readable `title` for client directories. Calling a tool returns the same fields as before.
+
+1. `search_servers` (Search MCP servers): find the latest matching servers by a name substring (3 to 100 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below).
+2. `get_server` (Get an MCP server): inspect one exact server name. Version defaults to latest.
+3. `list_server_versions` (List MCP server versions): list published versions of one named server. The default is the 20 newest. The maximum is 100.
+4. `list_servers` (Browse MCP servers): browse the latest servers with no search query, in the registry's name order. Every argument is optional. See [Browsing with list_servers](#browsing-with-list_servers).
+5. `check_server_health` (Check MCP server health): live-check the remote endpoints one named server lists in the registry: is it up, how fast, and does it want OAuth. The official registry does not offer this. See [Live health checks](#live-health-checks-with-check_server_health).
 
 ### Live health checks with check_server_health
 
@@ -142,7 +144,11 @@ SSRF protection: a remote is `blocked` unless it is `https:` on port 443 or 8443
 
 ## Privacy
 
-The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the lowercased search text (the query, server name, or filters, with whitespace collapsed, emails and 32+ character token-like strings masked, cut to 100 characters), the result count, a zero-result flag, the latency, and a status class. It never records IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry`) and the Node runner record nothing. The lowercased search text is stored in Cloudflare Analytics Engine for up to about 3 months. Details and the SQL used to read it: [docs/analytics.md](docs/analytics.md).
+The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the lowercased search text (the query, server name, or filters, with whitespace collapsed, emails and 32+ character token-like strings masked, cut to 100 characters), the result count, a zero-result flag, the latency, a status class, and (for `search_servers`) a match tier. It never records IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry`) and the Node runner record nothing.
+
+The Worker does not set its own expiry. Cloudflare Workers Analytics Engine keeps each data point for up to about 3 months, which is that product's retention, and then deletes it. The search text is not written anywhere else by this project. The rate limiter reads the client IP to count requests and does not store it.
+
+On the site: [Privacy](https://mcp.nodewright.com/privacy), [Terms](https://mcp.nodewright.com/terms), [Support](https://mcp.nodewright.com/support) (support@nodewright.com). Details and the SQL used to read analytics: [docs/analytics.md](docs/analytics.md).
 
 ### Browsing with list_servers
 

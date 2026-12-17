@@ -119,6 +119,30 @@ test("the landing page escapes the endpoint", () => {
   assert.ok(!html.includes("<script>"));
 });
 
+test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
+  for (const path of ["/privacy", "/terms", "/support"]) {
+    const res = await handleMcpHttp(new Request(`https://mcp.nodewright.com${path}`));
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get("content-type"), /text\/html/);
+    const html = await res.text();
+    assert.match(html, /No paid placement or paid ranking, ever/);
+    assert.doesNotMatch(html, /<script/);
+    if (path === "/privacy") {
+      assert.match(html, /about 3 months/);
+      assert.match(html, /does not store raw IP addresses/);
+      assert.match(html, /no cookies and no tracking scripts/i);
+    }
+    if (path === "/terms") {
+      assert.match(html, /point-in-time/);
+      assert.match(html, /not a security certification/);
+      assert.match(html, /no warranty/);
+    }
+    if (path === "/support") assert.match(html, /support@nodewright\.com/);
+  }
+  const missing = await handleMcpHttp(new Request("https://mcp.nodewright.com/missing"));
+  assert.equal(missing.status, 404);
+});
+
 test("GET /health is static JSON with a short public cache", async () => {
   assert.equal(HEALTH_PATH, "/health");
   await withNoFetch(async () => {

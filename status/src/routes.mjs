@@ -14,12 +14,17 @@ import {
   getRemoteStats,
   getRemotes,
   getServerBySlug,
+  getToolHistory,
   groupServers,
   isIndexable,
+  listCorrections,
+  listToolChanges,
   listTracked,
 } from "./db.mjs";
+import { signatureHeaders, publicKeyFromPem } from "./feed-sign.mjs";
+import { changesAtom, changesFeed, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
-import { displayName, renderAbout, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
 import { isValidSlug } from "./slug.mjs";
@@ -105,6 +110,7 @@ export function sitemapStatus(servers) {
   const urls = [
     { loc: `${ORIGIN}/status`, lastmod: null },
     { loc: `${ORIGIN}/status/about`, lastmod: null },
+    { loc: `${ORIGIN}/status/corrections`, lastmod: null },
   ];
   const vendorKeys = new Set();
   for (const s of servers.filter((x) => x.indexable && !x.opted_out).slice(0, MAX_INDEXABLE)) {
@@ -189,7 +195,14 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
   if (canonical !== path) return redirect(canonical || "/status");
 
   if (path === "/robots.txt") return respond(robotsTxt(), { type: "text/plain; charset=utf-8", maxAge: CACHE_TTL.robots });
-  if (path === "/status/about") return html(renderAbout().html, CACHE_TTL.about);
+  if (path === "/status/about") {
+    return html(renderAbout({ publicKey: publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) }).html, 300);
+  }
+  if (path === "/status/feeds/public-key.txt") {
+    const publicKey = publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY);
+    const body = publicKey ? `${publicKey}\n` : "unsigned\n";
+    return respond(body, { type: "text/plain; charset=utf-8", maxAge: 300, cors: true });
+  }
 
   const db = env?.STATUS_DB;
   if (!db) return respond(renderError(), { status: 503, extra: { "retry-after": "300" } });
@@ -201,6 +214,26 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
   if (path === "/sitemap-status.xml") {
     const servers = await loadServers(db, nowMs);
     return respond(sitemapStatus(servers), { type: "application/xml; charset=utf-8", maxAge: CACHE_TTL.sitemap });
+  }
+  if (path === "/status/corrections") {
+    const rows = await listCorrections(db);
+    return html(renderCorrections(rows).html, CACHE_TTL.page);
+  }
+  if (path === "/status/feeds/changes.json" || path === "/status/feeds/changes.atom") {
+    const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
+    const rows = await listToolChanges(db, since, 100);
+    const generatedAt = new Date(nowMs).toISOString();
+    const body = path.endsWith(".atom") ? changesAtom(rows, generatedAt) : JSON.stringify(changesFeed(rows, generatedAt));
+    const type = path.endsWith(".atom") ? "application/atom+xml; charset=utf-8" : "application/json; charset=utf-8";
+    return respond(body, {
+      type,
+      maxAge: 60,
+      cors: true,
+      extra: {
+        ...signatureHeaders(env?.FEED_SIGNING_PRIVATE_KEY, body),
+        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Public-Key",
+      },
+    });
   }
   if (path === "/status") {
     const [servers, lastRun] = await Promise.all([loadServers(db, nowMs), getLastRun(db)]);
@@ -235,7 +268,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     if (data.redirectTo) return redirect(`/status/api/${data.redirectTo}.json`);
     if (!data.server) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
     const s = data.server;
-    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked us not to monitor this server." });
+    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked not to be monitored." });
     return json({
       notice: UNTRUSTED_THIRD_PARTY_LABEL,
       name: s.name,
@@ -250,6 +283,35 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       state: s.state,
       remotes: s.remotes.map((r) => publicRemote(r, data.stats)),
       url: `${ORIGIN}/status/${s.slug}`,
+    });
+  }
+  m = /^\/status\/feeds\/servers\/([a-z0-9-]+)\.json$/.exec(path);
+  if (m) {
+    if (!isValidSlug(m[1])) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
+    const data = await loadServerPage(db, m[1], nowMs);
+    if (data.redirectTo) return redirect(`/status/feeds/servers/${data.redirectTo}.json`);
+    if (!data.server) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
+    const s = data.server;
+    if (s.opted_out) return json({ name: s.name, slug: s.slug, optedOut: true, note: "The owner asked not to be monitored." });
+    const history = await getToolHistory(db, s.name);
+    const host = s.remotes[0]?.host ?? null;
+    const body = JSON.stringify(
+      historyFeed({
+        server: s.name,
+        slug: s.slug,
+        generatedAt: new Date(nowMs).toISOString(),
+        snapshots: history.snapshots,
+        changes: history.changes.map((row) => ({ ...row, slug: s.slug, host })),
+      }),
+    );
+    return respond(body, {
+      type: "application/json; charset=utf-8",
+      maxAge: 60,
+      cors: true,
+      extra: {
+        ...signatureHeaders(env?.FEED_SIGNING_PRIVATE_KEY, body),
+        "access-control-expose-headers": "X-NodeWright-Ed25519, X-NodeWright-Public-Key",
+      },
     });
   }
   m = /^\/status\/badge\/([a-z0-9-]+)\.svg$/.exec(path);

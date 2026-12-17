@@ -220,11 +220,11 @@ function candidates(n, hostOf = (i) => `h${i}.example.com`) {
   return Array.from({ length: n }, (_, i) => ({ id: i + 1, url: `https://${hostOf(i)}/mcp/${i}`, host: hostOf(i), transport: "streamable-http", tier: 1 }));
 }
 
-test("a batch never exceeds the 40-probe budget", () => {
+test("a batch never exceeds the probe budget", () => {
   const { batch, deferred } = selectBatch(candidates(200));
-  assert.equal(MAX_PROBES_PER_RUN, 40);
-  assert.equal(batch.length, 40);
-  assert.equal(deferred.length, 160);
+  assert.equal(MAX_PROBES_PER_RUN, 80);
+  assert.equal(batch.length, MAX_PROBES_PER_RUN);
+  assert.equal(deferred.length, 200 - MAX_PROBES_PER_RUN);
   assert.equal(selectBatch(candidates(200), { budget: 37 }).batch.length, 37);
 });
 

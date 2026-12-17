@@ -89,6 +89,9 @@ test("every read-only registry tool advertises readOnlyHint and openWorldHint", 
   for (const tool of TOOLS) {
     assert.equal(tool.annotations.readOnlyHint, true, tool.name);
     assert.equal(tool.annotations.openWorldHint, true, tool.name);
+    assert.equal(typeof tool.title, "string", tool.name);
+    assert.ok(tool.title.trim().length > 0, tool.name);
+    assert.notEqual(tool.title, tool.name, tool.name);
   }
 });
 

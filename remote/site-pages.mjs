@@ -1,0 +1,102 @@
+// Static pages for the hosted endpoint at mcp.nodewright.com: /privacy, /terms
+// and /support. No cookies, no scripts, no third-party requests.
+
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+const STYLE = `:root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
+body{max-width:46rem;margin:2rem auto;padding:0 1rem}
+code{font-family:ui-monospace,monospace;font-size:.9em}
+footer{margin-top:2rem;border-top:1px solid #8884;padding-top:1rem;font-size:.9rem}`;
+
+function page({ title, description, body }) {
+  const e = escapeHtml;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${e(title)}</title>
+<meta name="description" content="${e(description)}">
+<style>${STYLE}</style>
+</head>
+<body>
+${body}
+<footer>
+<p><a href="/">Home</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status">Status</a> · <a href="/status/about">How checks work</a> · <a href="/status/corrections">Correction log</a></p>
+<p>Run by NodeWright LLC. No paid placement or paid ranking, ever.</p>
+</footer>
+</body>
+</html>`;
+}
+
+export function privacyHtml() {
+  return page({
+    title: "Privacy | NodeWright MCP Registry",
+    description: "What the hosted MCP endpoint at mcp.nodewright.com logs, how long it is kept, and what the status checks store.",
+    body: `<h1>Privacy</h1>
+<p>This page covers the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. The pages use no cookies and no tracking scripts. This project does not store raw IP addresses.</p>
+<h2>Hosted MCP endpoint</h2>
+<p>Each <code>tools/call</code> on the hosted endpoint writes one aggregate data point to Cloudflare Workers Analytics Engine. The point contains:</p>
+<ul>
+<li>the tool name</li>
+<li>the lowercased search text: the search query, the server name, or the <code>list_servers</code> filters, with whitespace collapsed, email addresses and token-like strings of 32 or more characters masked, cut to 100 characters</li>
+<li>how many results came back, and whether that number was zero</li>
+<li>how long the tool took, and a status class (ok, input error, not found, registry error, and similar)</li>
+<li>for <code>search_servers</code> only, a number for how closely the best of the top results matched the query</li>
+<li>the package version of the Worker</li>
+</ul>
+<p>The Worker does not set its own expiry on that data point. Cloudflare Workers Analytics Engine keeps each point for up to about 3 months, which is that product's retention, and then deletes it. The search text is not written to D1, to application logs, or to the status database. The code that writes the point never sees the HTTP request.</p>
+<p>The endpoint does not record IP addresses, request headers, the user agent, cookies, tokens, session ids, or result contents. The rate limiter reads the client IP only to count requests in memory at Cloudflare's edge. That count is not stored by this project.</p>
+<p>The local stdio server (<code>npx -y nodewright-mcp-registry</code>) and the Node runner record nothing.</p>
+<h2>Status checks</h2>
+<p>The status checker reads a tool list from public MCP servers and stores a hash of that list, a hash of each tool's name, title, description, input schema, output schema and annotations, the tool count, the time, and the protocol version. It stores tool names and those hashes. It does not store description text. Details: <a href="/status/about">how checks work</a>.</p>
+<p>Status pages do not count visitors and do not set cookies.</p>`,
+  });
+}
+
+export function termsHtml() {
+  return page({
+    title: "Terms | NodeWright MCP Registry",
+    description: "Terms for the hosted MCP endpoint and the status observations: point-in-time checks, no warranty, no security certification.",
+    body: `<h1>Terms</h1>
+<p>The hosted MCP endpoint and the status pages are provided as-is, with no warranty. NodeWright LLC does not promise that they are complete, current, or fit for any purpose.</p>
+<h2>Status observations</h2>
+<p>A status result is what an anonymous client saw from Cloudflare's network at the time of that check. It is a point-in-time observation. It is not a security certification, not an audit, and not a statement that a server is safe or unsafe. Do not use a status page or a tool-change record as the only basis for a safety decision.</p>
+<p>Tool names in the change feed are untrusted text supplied by the other server. The feed does not include tool descriptions.</p>
+<h2>Hosted MCP endpoint</h2>
+<p>The endpoint is a read-only view of the official MCP Registry, which is a preview service with no SLA. Names, titles and descriptions returned by the tools are third-party text. NodeWright does not operate the servers the registry lists.</p>
+<h2>Neutrality</h2>
+<p>No paid placement or paid ranking, ever. Nobody can pay to be listed, ordered, badged, or left out.</p>
+<p>Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Corrections: <a href="/status/corrections">correction log</a>.</p>`,
+  });
+}
+
+export function supportHtml() {
+  return page({
+    title: "Support | NodeWright MCP Registry",
+    description: "Contact NodeWright about the hosted MCP endpoint and the status pages.",
+    body: `<h1>Support</h1>
+<p>Email <a href="mailto:support@nodewright.com">support@nodewright.com</a>.</p>
+<p>For a wrong status, or to ask for a correction, you can use that address or <a href="https://github.com/nodewright-llc/mcp-registry/issues/new?template=status-report.yml">open a status report</a>. Corrections are listed on the <a href="/status/corrections">correction log</a>.</p>
+<p>If you run a server and want the checker to stop contacting it, <a href="https://github.com/nodewright-llc/mcp-registry/issues/new?template=status-optout.yml">open an opt-out request</a>. Requests are honored within 48 hours.</p>
+<p><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/status/about">How checks work</a></p>`,
+  });
+}
+
+const PAGES = {
+  "/privacy": privacyHtml,
+  "/terms": termsHtml,
+  "/support": supportHtml,
+};
+
+export function sitePage(pathname) {
+  const render = PAGES[pathname];
+  return render ? render() : null;
+}

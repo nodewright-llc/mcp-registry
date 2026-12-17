@@ -53,6 +53,8 @@ export function maintenanceStatements(db, nowMs, { days = 2 } = {}) {
     db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString()),
     db.prepare("DELETE FROM daily WHERE day < ?1").bind(isoDay(nowMs - DAILY_RETENTION_DAYS * DAY_MS)),
     db.prepare("DELETE FROM runs WHERE started_at < ?1").bind(new Date(nowMs - RUNS_RETENTION_DAYS * DAY_MS).toISOString()),
+    db.prepare("DELETE FROM tool_changes WHERE seen_at < ?1").bind(new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString()),
+    db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString()),
     db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()),
   );
   return statements;

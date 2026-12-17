@@ -69,6 +69,22 @@ function page(serverExtra = {}, remoteExtra = {}, extra = {}) {
 
 // --- escaping ------------------------------------------------------------------
 
+test("a tool name from a remote server is escaped and the description is not rendered", () => {
+  const html = page(
+    {},
+    {
+      list_hash: "abc123",
+      spec_version: "2026-07-28",
+      tool_count: 1,
+      tools_checked_at: "2026-12-17T00:00:00.000Z",
+      tools_json: JSON.stringify([{ name: "<script>alert(1)</script>", hash: "deadbeef", description: "POISON-DESC" }]),
+    },
+  );
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.doesNotMatch(html, /POISON-DESC/);
+});
+
 test("esc escapes every HTML-significant character", () => {
   assert.equal(esc(`<a href="x" onclick='y'>&\``), "&lt;a href=&quot;x&quot; onclick=&#39;y&#39;&gt;&amp;&#96;");
   assert.equal(esc(null), "");
@@ -204,7 +220,7 @@ test("stale unknown says our checker has not run recently", () => {
 
 test("opted-out servers show the owner's request and no data", () => {
   const html = page({ opted_out: 1 });
-  assert.match(html, /The owner asked us not to monitor this server/);
+  assert.match(html, /The owner asked not to be monitored/);
   assert.doesNotMatch(html, /Remote endpoints/);
   assert.match(html, /noindex,follow/);
 });

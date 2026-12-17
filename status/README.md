@@ -21,7 +21,7 @@ the setup steps, for a redeploy or your own copy.
 | --- | --- |
 | `worker.mjs` | Worker entry: `fetch` (pages) and `scheduled` (crons) |
 | `src/cron.mjs` | Cron dispatch: `*/5 * * * *` probes, `17 3 * * *` daily job |
-| `src/scheduler.mjs` | Due query, ≤40 probes/run, ≤2 per host, opt-outs, circuit breaker, one batched D1 write |
+| `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
 | `src/daily.mjs` | Daily rollup (SQL window functions), pruning, indexable recompute, registry metadata sync |
 | `src/routes.mjs` | HTTP routes, canonical 301s, JSON API, sitemap, robots, badge, `caches.default` |
@@ -29,6 +29,7 @@ the setup steps, for a redeploy or your own copy.
 | `src/install.mjs` | `installLinks(name, url)` for Cursor, VS Code, Claude Desktop (`mcp-remote`), Claude Code |
 | `src/db.mjs` | Read queries for pages, and the SEO `isIndexable` rule |
 | `migrations/0001_init.sql` | D1 schema: `servers`, `remotes`, `checks`, `daily`, `runs`, `optouts`, `meta`, `slug_aliases` |
+| `migrations/0002_tool_changes.sql` | Tool-list hashes, change events, correction log |
 | `tracked.json` | The curated list of tracked servers (reviewed in PRs) |
 | `testing/fake-d1.mjs` | Test-only D1 look-alike over `node:sqlite` |
 | `../scripts/seed-tracked.mjs` | Builds `tracked.json` from the registry (read-only) and `seed.sql` from it |
@@ -43,7 +44,11 @@ Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
 | `/status` | Overview: counts, needs-attention, official vendors, recently changed | 300 s |
 | `/status/<slug>` | One server: state, per-remote uptime 24 h / 7 d, p50, auth, registry data, install + connect | 300 s |
 | `/status/vendor/<key>` | One allowlisted vendor's servers | 600 s |
-| `/status/about` | Methodology, User-Agent, opt-out | 1 day |
+| `/status/about` | Methodology, what the tool watch stores, User-Agent, opt-out, signing | 300 s |
+| `/status/corrections` | Public correction log | 300 s |
+| `/status/feeds/changes.json`, `/status/feeds/changes.atom` | Tool-change feeds (hashes and names only), Ed25519 signature headers | 60 s |
+| `/status/feeds/servers/<slug>.json` | One server's tool-list history | 60 s |
+| `/privacy`, `/terms`, `/support` | Hosted-endpoint privacy, terms and support. Served by the `/mcp` Worker, linked from every status page | 1 h |
 | `/status/api/summary.json`, `/status/api/<slug>.json` | JSON, CORS `*`, untrusted-data notice | 300 s |
 | `/status/badge/<slug>.svg` | Status badge | 300 s |
 | `/sitemap.xml` → `/sitemap-status.xml` | Indexable pages only, `lastmod` = last meaningful change | 1 h |
@@ -53,22 +58,23 @@ Slug: `io.github.owner/repo` → `io-github-owner--repo` (collisions get `-2`).
 Uppercase or trailing-slash URLs 301 to the canonical form. Old slugs in
 `slug_aliases` 301 to the new one.
 
-## Free-plan budget (checked against Cloudflare docs, 2026-12-12)
+## Budget (Workers Paid, D1 free allowance)
 
-| Limit (Workers Free) | Value | This Worker |
+The account is on Workers Paid: 10,000 subrequests per invocation and no daily
+request cap. D1 is not a new paid product. Its free allowance still applies
+(100,000 rows written per day).
+
+| Limit | Value | This Worker |
 | --- | --- | --- |
-| External subrequests / invocation | 50 | ≤ 40 probes per `*/5` run (canaries included); ≤ 5 registry pages (≤ 15 fetches with retries) per daily run |
-| D1 queries / invocation | 50 | Probe run: 2 selects + 1 batch of 3 statements. Writes use `json_each(?)`, one bound parameter each |
-| D1 bound parameters / query | 100 | Max 9 in practice |
-| D1 rows written / day | 100,000 | ≈ 2 per check + 1 per run: ≤ 288 × 40 × 2 + 288 ≈ 23,300 |
-| D1 rows read / day | 5,000,000 | Pages cached 300 s; overview reads ≤ ~1,000 rows uncached |
-| CPU / invocation | 10 ms | No HTML in cron; probe bodies never read; rollups in SQL |
-| Cron Triggers / account | 5 | Uses 2 |
-| Requests / day (account-wide) | 100,000 | Shared with `/mcp`. Cron = 289/day. Set a usage alert (below) |
+| External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per `*/5` run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages), so a run stays in the low hundreds of fetches |
+| D1 queries / invocation | 50 | Probe run: 2 selects + one batch. Writes use `json_each(?)`, one bound parameter each |
+| D1 bound parameters / query | 100 | One JSON parameter per write |
+| D1 rows written / day | 100,000 | 80 checks × 288 runs is the ceiling. Open servers also store a hash when the list changes. The cap is chosen to stay under 100,000 rows |
+| D1 rows read / day | 5,000,000 | Pages cached; feeds cached 60 s |
 
-At launch, `tracked.json` has the 59 Tier 1 servers (69 remotes) whose namespace
-exactly matches the official-vendor allowlist. That's well under the ~11,500
-probes/day the `*/5` cron can do. Tier 2 can grow to ~500 remotes total.
+At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch is what
+lets Tier 2 grow well past that without a new paid service. Per host, still at
+most 2 remotes per run, on the tier interval (30 min / 2 h / 12 h).
 
 ## Test locally (no Cloudflare account needed)
 
@@ -95,8 +101,9 @@ curl "http://localhost:8787/__scheduled?cron=17+3+*+*+*"               # the dai
 open http://localhost:8787/status
 ```
 
-`/__scheduled` sends real `initialize` probes to the tracked servers, exactly as
-production would. Run it a few times only.
+`/__scheduled` sends real checks to the tracked servers, exactly as production
+would (2026-07-28 first, then the 2025-06-18 initialize fallback, then
+`tools/list` when the server answers without a sign-in). Run it a few times only.
 
 ## Updating the tracked list
 
@@ -146,6 +153,11 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    - name `nodewright-mcp-status`, compatibility date and `nodejs_compat` flag;
    - `STATUS_DB` D1 binding, `STATUS_METRICS` Analytics Engine binding and the
      `STATUS_CANARY_URLS` var;
+   - secret `FEED_SIGNING_PRIVATE_KEY`: a PKCS#8 PEM Ed25519 private key,
+     set through the Cloudflare API, never committed. Feeds are unsigned
+     until it is set. The public key is derived and shown on
+     `/status/about` and `/status/feeds/public-key.txt`. See
+     [docs/feed-signing.md](../docs/feed-signing.md);
    - `workers_dev = false`: leave the `workers.dev` route off, so the Worker
      serves only on the routes below.
 
@@ -167,9 +179,9 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    ```
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.
-7. **Usage alert** (free): in the Cloudflare dashboard, set a notification for
-   Workers usage at about 60% of the daily request limit, because the status
-   pages and `/mcp` share the 100,000 requests/day.
+7. **Usage**: Workers Paid has no daily request cap. D1 writes are still the
+   limit to watch (100,000 rows a day on the free D1 allowance). Apply
+   `0002_tool_changes.sql` with the other migrations before the new checker runs.
 8. **Search Console**: after 1-2 weeks of history (pages only become
    indexable after 24 h, and uptime % gets meaningful after ~7 days), submit
    `https://mcp.nodewright.com/sitemap.xml` in Google Search Console and Bing
@@ -189,7 +201,7 @@ npx wrangler d1 execute nodewright-mcp-status --remote --command \
 ```
 
 The host and all its subdomains are never probed again, and their pages say
-the owner asked us not to monitor them (noindex). To opt out one server instead
+the owner asked not to be monitored (noindex). To opt out one server instead
 of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
 
 ### Roll back

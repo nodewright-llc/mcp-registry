@@ -8,15 +8,25 @@ endpoints of a curated set of MCP Registry servers answer.
 
 - Only the public `remotes[]` URLs that publishers list in the official MCP
   Registry, for servers in `status/tracked.json`. Never arbitrary URLs.
-- One unauthenticated request per remote per check: an MCP `initialize` POST
-  (or a GET for SSE), through the same code and SSRF guard as
+- Unauthenticated requests only, through the same SSRF guard as
   `check_server_health` (`lib/health.mjs`): https on 443/8443 only, no
-  credentials, no private or metadata hosts, redirects not followed, body
-  never read, 4 s timeout.
+  credentials, no private or metadata hosts, redirects not followed, 4 s
+  timeout per request, response bodies capped at 256 KiB.
+- Streamable HTTP tries MCP `2026-07-28` first (`server/discover`, then
+  `tools/list`, stateless, version and client capabilities in `_meta`,
+  `MCP-Protocol-Version` and `Mcp-Method` headers). If that is not a modern
+  MCP response, it falls back to `initialize` with protocol `2025-06-18` and
+  then `tools/list`. It never calls `tools/call`.
+- SSE endpoints get a GET for reachability only. Their bodies are not kept.
+- `check_server_health` is unchanged: one `initialize` (or SSE GET), body
+  unread. The tool-list read is only the status checker.
 - User-Agent: `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`.
 - Cadence: Tier 1 (vendors' own namespaces) every 30 min, Tier 2 every 2 h,
-  Tier 3 every 12 h, ±10% jitter; at most 40 probes per run and 2 per host
-  per run.
+  Tier 3 every 12 h, ±10% jitter; at most 80 checks per run and 2 remotes per
+  host per run. A tool-list read adds a few HTTP calls to that same host.
+  The account is on Workers Paid. The cap is set so D1 stays inside its free
+  daily write budget, which is enough for many more than the original ~59
+  servers.
 
 ## What a check means
 
@@ -59,15 +69,19 @@ live status in structured data.
 
 ## Data kept
 
-`checks` (raw results) for 8 days, `daily` rollups for 90 days, `runs` for
-8 days. No cookies, no tracking scripts, no visitor data. Probes store only
-status code, latency and the auth-hint class, never response bodies.
+`checks` (raw results, plus the list hash, tool count and protocol version
+when a list was read) for 8 days, `daily` rollups for 90 days, `runs` for
+8 days, tool-list snapshots and change events for 90 days. No cookies, no
+tracking scripts, no visitor counts, no raw IP addresses. A tool hash covers
+name, title, description, input schema, output schema and annotations.
+Description text is not stored. Feeds carry hashes, tool names, the change
+type and timestamps only.
 
 ## Opt-out
 
 Open a `status-optout` issue on `nodewright-llc/mcp-registry`. Within 48 h the
 host (and its subdomains) is added to `optouts` and never probed again; its
-pages say the owner asked us not to monitor it.
+pages say the owner asked not to be monitored.
 
 ## Known limits
 

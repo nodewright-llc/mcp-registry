@@ -168,6 +168,51 @@ export async function getLastRun(db) {
   return db.prepare("SELECT * FROM runs ORDER BY started_at DESC LIMIT 1").first();
 }
 
+export async function listCorrections(db) {
+  const { results = [] } = await db
+    .prepare("SELECT id, published_at, summary FROM corrections ORDER BY published_at DESC, id DESC LIMIT 100")
+    .all();
+  return results;
+}
+
+export async function listToolChanges(db, sinceIso, limit = 100) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT c.seen_at, c.server_name, c.spec_version, c.change_type, c.tool_name, c.tool_hash, c.previous_hash,
+              c.list_hash, c.previous_list_hash, c.tool_count, s.slug, r.host
+       FROM tool_changes c
+       JOIN servers s ON s.name = c.server_name
+       JOIN remotes r ON r.id = c.remote_id
+       WHERE c.seen_at >= ?1 AND s.opted_out = 0 AND s.removed_at IS NULL
+       ORDER BY c.seen_at DESC, c.id DESC
+       LIMIT ?2`,
+    )
+    .bind(sinceIso, limit)
+    .all();
+  return results;
+}
+
+export async function getToolHistory(db, serverName) {
+  const [snaps, changes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT checked_at, spec_version, tool_count, list_hash, tools_json
+         FROM tool_snapshots WHERE server_name = ?1 ORDER BY checked_at DESC LIMIT 100`,
+      )
+      .bind(serverName)
+      .all(),
+    db
+      .prepare(
+        `SELECT seen_at, server_name, spec_version, change_type, tool_name, tool_hash, previous_hash,
+                list_hash, previous_list_hash, tool_count
+         FROM tool_changes WHERE server_name = ?1 ORDER BY seen_at DESC, id DESC LIMIT 200`,
+      )
+      .bind(serverName)
+      .all(),
+  ]);
+  return { snapshots: snaps.results ?? [], changes: changes.results ?? [] };
+}
+
 // SEO quality bar (spec §6.4), the same rule as INDEXABLE_SQL below:
 // Tier 1 or 2, a description of at least 40 characters, at least 24 h of check
 // history, not opted out and not removed.

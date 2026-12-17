@@ -2,6 +2,7 @@
 // No D1 access here, so escaping, SEO and wording rules are unit-tested.
 
 import { ABOUT_URL, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT, TIER_LABEL } from "./config.mjs";
+import { parseStoredTools } from "./feeds.mjs";
 import { attr, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { STATE_LABEL } from "./state.mjs";
@@ -117,7 +118,7 @@ export function renderServerPage(data) {
       },
       `<nav class="crumbs"><a href="/status">Status</a> › ${esc(name)}</nav>
 <h1>${esc(name)}</h1>
-<p>The owner asked us not to monitor this server, so no status is shown.</p>
+<p>The owner asked not to be monitored, so no status is shown.</p>
 ${installBox(server.name)}`,
     );
     return { html, indexable: false };
@@ -182,6 +183,7 @@ ${stateLine}
 ${rows || `<tr><td colspan="9">No remote endpoints are tracked.</td></tr>`}
 </tbody></table>
 ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sparkline(daily)}</p>` : ""}
+${toolWatchSection(server, remotes)}
 <h2>Registry data</h2>
 <p class="muted">Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is.</p>
 <table><tbody>
@@ -247,7 +249,7 @@ export function renderOverview({ servers, nowMs, lastRun }) {
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
   const body = `<h1>Live MCP server status</h1>
-<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 30 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>.</p>
+<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 30 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
 <div class="tiles">
 <div class="tile"><b>${counts.up}</b>Up</div>
 <div class="tile"><b>${counts.upAuth}</b>Up, sign-in required</div>
@@ -324,15 +326,57 @@ ${installBox(null)}`;
   return { html, indexable };
 }
 
+function toolWatchSection(server, remotes) {
+  const watched = remotes.filter((r) => r.list_hash);
+  if (!watched.length) {
+    return `<h2>Tool list</h2>
+<p class="muted">No tool list stored yet. When a check can read one without signing in, the hash and the tool names show up here. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a>.</p>`;
+  }
+  const blocks = watched
+    .map((r) => {
+      const tools = parseStoredTools(r.tools_json);
+      const names = tools
+        .slice(0, 40)
+        .map((t) => `<li><code>${esc(t.name)}</code> <span class="muted">${esc(t.hash.slice(0, 12))}</span></li>`)
+        .join("");
+      const more = tools.length > 40 ? `<li class="muted">${tools.length - 40} more names in the history JSON</li>` : "";
+      return `<h3><code>${esc(r.url)}</code></h3>
+<p class="muted">Protocol ${esc(r.spec_version ?? "unknown")} · ${esc(r.tool_count ?? tools.length)} tools · list hash <code>${esc(r.list_hash)}</code> · read ${esc(r.tools_checked_at ?? "n/a")}. Names below are untrusted text from that server. Descriptions are not stored.</p>
+<ul>${names}${more}</ul>`;
+    })
+    .join("\n");
+  return `<h2>Tool list</h2>
+<p class="muted">What an anonymous client saw. Not a statement that the tools are safe. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a> · <a href="/status/feeds/changes.json">All changes</a></p>
+${blocks}`;
+}
+
 // --- About ----------------------------------------------------------------------
 
-export function renderAbout() {
+export function renderAbout({ publicKey = null } = {}) {
   const optout = `${REPO_URL}/issues/new?template=status-optout.yml`;
+  const keyBlock = publicKey
+    ? `<p>Current public key (raw Ed25519, standard base64):</p><pre>${esc(publicKey)}</pre>`
+    : `<p>The public key is not on this page until the signing secret is set on the status Worker. Until then the signature header is <code>unsigned</code>. After it is set, the key is also the <code>X-NodeWright-Public-Key</code> header on each feed.</p>`;
   const body = `<nav class="crumbs"><a href="/status">Status</a> › About</nav>
 <h1>How NodeWright checks MCP servers</h1>
+<p class="muted">Change note, 17 December 2026. The previous text said response bodies were never read. That was true then. The tool-list read below is new, and this page describes it before those checks store anything.</p>
 <h2>What we check</h2>
-<p>We track a curated set of remote MCP servers from the <a href="https://registry.modelcontextprotocol.io" rel="noopener">official MCP Registry</a>: vendors' own namespaces first, then active servers with a repository and a description. We only contact the public <code>remotes[]</code> URLs that publishers list in the registry.</p>
-<p>Each check is one unauthenticated request: an MCP <code>initialize</code> POST (or a GET for SSE). We never send credentials, never follow redirects, never read or store response bodies, and never call tools. The timeout is 4 seconds.</p>
+<p>We track remote MCP servers from the <a href="https://registry.modelcontextprotocol.io" rel="noopener">official MCP Registry</a>: vendors' own namespaces first, then other active servers with a public remote. We only contact the public <code>remotes[]</code> URLs that publishers list in the registry.</p>
+<p>Each check is unauthenticated. We never send credentials, never follow redirects, and never call <code>tools/call</code>. The timeout is 4 seconds per request. Response bodies are capped at 256 KiB; anything larger is discarded and is not treated as a tool-list change.</p>
+<p>For streamable HTTP, the checker speaks MCP <code>2026-07-28</code> first: a stateless <code>server/discover</code>, then <code>tools/list</code>, with the protocol version and client capabilities in <code>_meta</code> and the <code>MCP-Protocol-Version</code> and <code>Mcp-Method</code> headers. If that is not a modern MCP response, it falls back to <code>initialize</code> with protocol <code>2025-06-18</code> and then <code>tools/list</code>. Old SSE endpoints are checked with a GET for reachability only; their bodies are not kept.</p>
+<h2>What a tool-list read stores</h2>
+<p>When <code>tools/list</code> returns a complete list, we store:</p>
+<ul>
+<li>a SHA-256 hash of the full list, in the order the server returned</li>
+<li>a SHA-256 hash per tool of a canonical JSON object with <code>name</code>, <code>title</code>, <code>description</code>, <code>inputSchema</code>, <code>outputSchema</code> and <code>annotations</code> (missing fields are null)</li>
+<li>the tool count, the time, and the protocol version that answered</li>
+<li>the tool names, so a feed can say which name was added, removed or changed</li>
+</ul>
+<p>Description text, schemas and annotations are not stored and are not put in the feeds. The hashes are computed and the text is dropped. A later check compares hashes. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded. A protocol error or a partial list does not count as tools disappearing.</p>
+<p>Feeds: <a href="/status/feeds/changes.json">JSON</a>, <a href="/status/feeds/changes.atom">Atom</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type and timestamps only.</p>
+<h2>Signatures</h2>
+<p>Feed bodies are signed with Ed25519. The private key stays in the Worker secret <code>FEED_SIGNING_PRIVATE_KEY</code> and is not in the source repository. Each signed response has <code>X-NodeWright-Ed25519</code> (standard base64 signature of the exact response body) and <code>X-NodeWright-Public-Key</code> (raw 32-byte public key, standard base64). Verify the GET body bytes, not a re-serialized copy. Steps: <a href="https://github.com/nodewright-llc/mcp-registry/blob/main/docs/feed-signing.md">docs/feed-signing.md</a>.</p>
+${keyBlock}
 <h2>What the states mean</h2>
 <ul>
 <li><b>Up</b>: the endpoint answered, including an authentication challenge (401/403). It does not mean the server's tools work.</li>
@@ -342,13 +386,15 @@ export function renderAbout() {
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Vendors' own servers about every 30 minutes, other tracked servers every 2 to 12 hours, at most 2 requests per host per run. Checks run from Cloudflare's network, usually from one location per run.</p>
+<p>Vendors' own servers about every 30 minutes, other tracked servers every 2 to 12 hours, at most 2 remotes per host per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The batch is sized for the Workers Paid plan so more than the original set of about 59 servers can be watched, while D1 stays inside its free daily write budget.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>
-<p>If you run one of these servers and want us to stop, <a href="${safeHref(optout)}" rel="noopener">open an opt-out issue</a> with the host name. We honor requests within 48 hours: we stop all checks to that host and its subdomains and the page then says the owner asked us not to monitor it.</p>
+<p>If you run one of these servers and want the checker to stop, <a href="${safeHref(optout)}" rel="noopener">open an opt-out issue</a> with the host name. Requests are honored within 48 hours: checks to that host and its subdomains stop, and the page then says the owner asked not to be monitored.</p>
+<h2>Neutrality</h2>
+<p>No paid placement or paid ranking, ever. Listing, order and these observations are not for sale.</p>
 <h2>Privacy</h2>
-<p>Status pages use no cookies and no tracking scripts.</p>
+<p>Status pages use no cookies and no tracking scripts. They do not count visitors and do not store raw IP addresses. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status/corrections">Correction log</a>.</p>
 ${installBox(null)}`;
   const html = layout(
     {
@@ -361,6 +407,35 @@ ${installBox(null)}`;
     body,
   );
   return { html, indexable: true, aboutUrl: ABOUT_URL };
+}
+
+export function renderCorrections(rows = []) {
+  const items = rows.length
+    ? `<ul>${rows
+        .map(
+          (row) =>
+            `<li><time datetime="${attr(row.published_at)}">${esc(row.published_at)}</time> ${esc(row.summary)}</li>`,
+        )
+        .join("")}</ul>`
+    : `<p>No corrections have been published.</p>`;
+  const body = `<nav class="crumbs"><a href="/status">Status</a> › Corrections</nav>
+<h1>Correction log</h1>
+<p>Status observations and tool-change records can be wrong. This log is the public list of corrections. A correction is appended. A row already published here is not edited or removed to hide it.</p>
+<p>To ask for a correction, email <a href="mailto:support@nodewright.com">support@nodewright.com</a> or <a href="${safeHref(`${REPO_URL}/issues/new?template=status-report.yml`)}" rel="noopener">open a status report</a>. We aim to append a correction within 48 hours of confirming the mistake.</p>
+${items}
+<p class="muted">Observations are point-in-time and are not security certifications. <a href="/terms">Terms</a></p>
+${installBox(null)}`;
+  const html = layout(
+    {
+      title: "Correction log | NodeWright MCP status",
+      description: "Public corrections to NodeWright MCP status observations and tool-change records.",
+      canonical: "/status/corrections",
+      indexable: true,
+      jsonLd: [breadcrumbLd([{ name: "Status", path: "/status" }, { name: "Corrections", path: "/status/corrections" }])],
+    },
+    body,
+  );
+  return { html, indexable: true };
 }
 
 export function renderNotFound() {

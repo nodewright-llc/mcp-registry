@@ -98,7 +98,7 @@ ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 ${body}
 <footer>
 <p>${DISCLAIMER.map(esc).join(" ")}</p>
-<p>Run by NodeWright LLC. Registry text is publisher-supplied and shown as-is (escaped). <a href="${attr(ABOUT_URL)}">Methodology and opt-out</a> · <a href="/status">All status</a> · <a href="${attr(REPO_URL)}" rel="noopener">Source</a> · <a href="${attr(GLAMA_URL)}" rel="noopener">Glama</a></p>
+<p>Run by NodeWright LLC. No paid placement or paid ranking, ever. Registry text is publisher-supplied and shown as-is (escaped). <a href="${attr(ABOUT_URL)}">Methodology and opt-out</a> · <a href="/status/corrections">Correction log</a> · <a href="/status/feeds/changes.json">Tool-change JSON</a> · <a href="/status/feeds/changes.atom">Atom</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status">All status</a> · <a href="${attr(REPO_URL)}" rel="noopener">Source</a> · <a href="${attr(GLAMA_URL)}" rel="noopener">Glama</a></p>
 </footer>
 </body>
 </html>`;
