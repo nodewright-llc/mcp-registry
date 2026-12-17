@@ -143,10 +143,12 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
         html,
         /For <code>check_server_health<\/code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry/,
       );
-      assert.match(html, /NodeWright does not store personal data in its database/);
+      assert.match(html, /NodeWright does not knowingly store personal data in its database/);
+      assert.match(html, /5-minute search-results cache is kept briefly in memory and in Cloudflare's edge cache/);
+      assert.match(html, /Transient request metadata is kept in memory for short-window rate limiting/);
       assert.match(
         html,
-        /Transient request metadata is kept only in memory for short-window rate limiting and in Cloudflare's standard operational logs and analytics according to Cloudflare's retention periods/,
+        /Worker request logging is enabled in <code>wrangler\.toml<\/code>, so Cloudflare keeps this Worker's request logs in the NodeWright Cloudflare account according to Cloudflare's retention periods/,
       );
       assert.match(html, /support@nodewright\.com/);
       assert.match(html, /privacy questions or deletion inquiries/);

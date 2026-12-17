@@ -54,7 +54,7 @@ export function privacyHtml() {
 <h2>How personal data is used</h2>
 <p>The service has no user accounts or sign-in and does not build personal profiles. When someone calls <code>/mcp</code> or visits the site, standard HTTP request metadata (such as IP address and request headers) is processed by Cloudflare to route requests, enforce rate limits, and protect the service. Tool queries are sent to the public official MCP Registry. For <code>check_server_health</code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry.</p>
 <h2>How long personal data is retained</h2>
-<p>NodeWright does not store personal data in its database. Transient request metadata is kept only in memory for short-window rate limiting and in Cloudflare's standard operational logs and analytics according to Cloudflare's retention periods. Email <a href="mailto:support@nodewright.com">support@nodewright.com</a> with any privacy questions or deletion inquiries.</p>
+<p>NodeWright does not knowingly store personal data in its database. A 5-minute search-results cache is kept briefly in memory and in Cloudflare's edge cache. Transient request metadata is kept in memory for short-window rate limiting. Worker request logging is enabled in <code>wrangler.toml</code>, so Cloudflare keeps this Worker's request logs in the NodeWright Cloudflare account according to Cloudflare's retention periods. Email <a href="mailto:support@nodewright.com">support@nodewright.com</a> with any privacy questions or deletion inquiries.</p>
 <h2>Hosted MCP endpoint</h2>
 <p>Each <code>tools/call</code> on the hosted endpoint writes one aggregate data point to Cloudflare Workers Analytics Engine. The point contains:</p>
 <ul>
