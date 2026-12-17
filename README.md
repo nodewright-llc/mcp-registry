@@ -81,6 +81,12 @@ Each button opens the client, which shows the server and asks you to confirm bef
 claude mcp add --transport http mcp-registry https://mcp.nodewright.com/mcp
 ```
 
+**Gemini CLI:**
+
+```bash
+gemini extensions install https://github.com/nodewright-llc/mcp-registry
+```
+
 **Claude Desktop and Claude.ai:** Settings → Connectors → Add custom connector, then paste `https://mcp.nodewright.com/mcp`.
 
 **Other clients** (ChatGPT, Gemini custom apps, VS Code, Windsurf, and anything else that accepts a remote MCP server): add the same URL as a remote or Streamable HTTP server. A client that only speaks stdio can bridge to it with `npx -y mcp-remote https://mcp.nodewright.com/mcp`, or use the local server below.

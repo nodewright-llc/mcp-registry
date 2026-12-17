@@ -1,0 +1,21 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "nodewright-mcp-registry",
+  "displayName": "NodeWright MCP Registry",
+  "version": "0.3.0",
+  "description": "Search, browse and inspect servers in the official MCP Registry, and check whether a remote endpoint answers. Read-only, no API key.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Find MCP servers for GitHub",
+    "Is the Firecrawl remote MCP server up?",
+    "List servers published under com.stripe"
+  ],
+  "author": {
+    "name": "NodeWright LLC",
+    "url": "https://mcp.nodewright.com/status"
+  },
+  "homepage": "https://mcp.nodewright.com/status",
+  "repository": "https://github.com/nodewright-llc/mcp-registry",
+  "license": "MIT",
+  "keywords": ["mcp", "mcp-registry", "search", "registry", "developer-tools"]
+}
