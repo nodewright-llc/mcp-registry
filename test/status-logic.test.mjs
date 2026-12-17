@@ -15,7 +15,19 @@ import {
   STATUS_USER_AGENT,
   TIER_INTERVAL_MS,
 } from "../status/src/config.mjs";
-import { breakerTripped, inFailureStreak, isOptedOut, parseCanaries, selectBatch, wasHealthy } from "../status/src/scheduler.mjs";
+import {
+  TOOL_BATCH_BUDGET,
+  TOOL_VALUE_BUDGET,
+  UPDATE_REMOTES_SQL,
+  breakerTripped,
+  capToolJson,
+  chunkByBytes,
+  inFailureStreak,
+  isOptedOut,
+  parseCanaries,
+  selectBatch,
+  wasHealthy,
+} from "../status/src/scheduler.mjs";
 import { applyOutcome, classify, effectiveState, median, serverState } from "../status/src/state.mjs";
 import { assignSlugs, isValidSlug, slugify } from "../status/src/slug.mjs";
 
@@ -405,4 +417,26 @@ test("status probes send the polite User-Agent and never send credentials", asyn
 
 test("DOWN_MIN_SPAN_MS is 15 minutes", () => {
   assert.equal(DOWN_MIN_SPAN_MS, 15 * MIN);
+});
+
+test("tool writes stay under the D1 bound-value cap", () => {
+  assert.ok(TOOL_VALUE_BUDGET <= 1_000_000);
+  assert.ok(TOOL_BATCH_BUDGET < 2_000_000);
+  assert.doesNotMatch(UPDATE_REMOTES_SQL, /tools_json/);
+  const hash = "ab".repeat(32);
+  const small = capToolJson(JSON.stringify([{ name: "alpha", hash }]), hash);
+  assert.equal(small.skipped, false);
+  const huge = "x".repeat(TOOL_VALUE_BUDGET + 1);
+  const capped = capToolJson(huge, hash);
+  assert.equal(capped.skipped, true);
+  assert.ok(new TextEncoder().encode(capped.json).length < 200);
+  const marker = JSON.parse(capped.json);
+  assert.equal(marker.skipped, true);
+  assert.equal(marker.listHash, hash);
+  const items = Array.from({ length: 8 }, (_, i) => ({ id: i, tools_json: "y".repeat(40) }));
+  const groups = chunkByBytes(items, 100);
+  assert.ok(groups.length > 1);
+  for (const group of groups) {
+    assert.ok(new TextEncoder().encode(JSON.stringify(group)).length <= 100);
+  }
 });

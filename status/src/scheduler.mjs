@@ -119,8 +119,10 @@ WHERE r.next_check_at <= ?1
 ORDER BY s.tier, r.next_check_at
 LIMIT ?2`;
 
-const TOOL_STATE_COLUMNS = ["spec_version", "tool_count", "list_hash", "tools_json", "tools_checked_at"];
-export const TOOL_WRITE_CHUNK = 20;
+// D1 rejects a bound value or row over 2_000_000 bytes. Stay under that for
+// every tool-list statement and for each batch of them.
+export const TOOL_VALUE_BUDGET = 1_000_000;
+export const TOOL_BATCH_BUDGET = 1_500_000;
 
 const UPDATE_COLUMNS = [
   "state",
@@ -147,10 +149,11 @@ FROM json_each(?1) AS u
 WHERE remotes.id = json_extract(u.value, '$.id')`;
 }
 
-// Status columns only. Used when migration 0002 is not applied.
+// Status columns only. Tool-list JSON is never in this statement: a large
+// list must not be able to fail the checks, remote state, or run write.
 export const UPDATE_REMOTES_SQL = remotesUpdateSql(UPDATE_COLUMNS);
-// One statement for status and tool columns, so a remote is written once.
-export const UPDATE_REMOTES_WITH_TOOLS_SQL = remotesUpdateSql([...UPDATE_COLUMNS, ...TOOL_STATE_COLUMNS]);
+
+export const UPDATE_TOOL_STATE_SQL = remotesUpdateSql(["id", "spec_version", "tool_count", "list_hash", "tools_json", "tools_checked_at"].filter((c) => c !== "id"));
 
 export const INSERT_CHECKS_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
@@ -176,24 +179,62 @@ SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'),
        json_extract(value, '$.previous_list_hash'), json_extract(value, '$.tool_count'), json_extract(value, '$.fields_json')
 FROM json_each(?1)`;
 
-function chunks(items, size) {
-  const out = [];
-  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
-  return out;
+function byteLength(text) {
+  return new TextEncoder().encode(text).length;
 }
 
-// Keep the previous tool columns when this check has no new list, so the
-// merged UPDATE does not clear them.
-function withToolColumns(update, remote, fresh) {
-  const src = fresh ?? remote ?? {};
+// A list that cannot fit in one bound value becomes a small marker. The list
+// hash is kept so a later check can still see that the list changed.
+export function capToolJson(toolsJson, listHash, budget = TOOL_VALUE_BUDGET) {
+  const text = typeof toolsJson === "string" ? toolsJson : JSON.stringify(toolsJson ?? null);
+  if (byteLength(text) <= budget) return { json: text, skipped: false, bytes: byteLength(text) };
   return {
-    ...update,
-    spec_version: src.spec_version ?? null,
-    tool_count: src.tool_count ?? null,
-    list_hash: src.list_hash ?? null,
-    tools_json: src.tools_json ?? null,
-    tools_checked_at: src.tools_checked_at ?? null,
+    json: JSON.stringify({ skipped: true, listHash: listHash ?? null }),
+    skipped: true,
+    bytes: byteLength(text),
   };
+}
+
+// Groups whose JSON text stays within budget. A single item is its own group
+// even if it is large; callers cap items before grouping.
+export function chunkByBytes(items, budget = TOOL_BATCH_BUDGET) {
+  const groups = [];
+  let current = [];
+  for (const item of items) {
+    if (current.length === 0) {
+      current = [item];
+      continue;
+    }
+    const next = [...current, item];
+    if (byteLength(JSON.stringify(next)) > budget) {
+      groups.push(current);
+      current = [item];
+    } else {
+      current = next;
+    }
+  }
+  if (current.length) groups.push(current);
+  return groups;
+}
+
+function fitRow(row, label, valueBudget, batchBudget) {
+  const capped = capToolJson(row.tools_json, row.list_hash, valueBudget);
+  row.tools_json = capped.json;
+  // Quotes inside the list are escaped again when the row is bound, so check
+  // the size of the value D1 actually receives.
+  if (byteLength(JSON.stringify([row])) > batchBudget) {
+    row.tools_json = JSON.stringify({ skipped: true, listHash: row.list_hash ?? null });
+    console.error(`mcp-status: ${label} is ${capped.bytes} bytes; stored a skipped marker and list hash`);
+    return;
+  }
+  if (capped.skipped) {
+    console.error(`mcp-status: ${label} is ${capped.bytes} bytes; stored a skipped marker and list hash`);
+  }
+}
+
+function shrinkToolPayloads(toolStates, snapshots, valueBudget, batchBudget) {
+  for (const state of toolStates) fitRow(state, `tool list for remote ${state.id}`, valueBudget, batchBudget);
+  for (const snap of snapshots) fitRow(snap, `tool snapshot for ${snap.server_name}`, valueBudget, batchBudget);
 }
 
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
@@ -288,18 +329,11 @@ export async function runProbeCycle(db, options = {}) {
     updates.push({ ...pickMutable(remote), next_check_at: new Date(finishedMs + OPTOUT_RECHECK_MS).toISOString() });
   }
 
-  const remoteById = new Map([...batch, ...optedOut].map((remote) => [remote.id, remote]));
-  const toolById = new Map(toolStates.map((state) => [state.id, state]));
-  const remoteUpdates = watchReady
-    ? updates.map((update) => withToolColumns(update, remoteById.get(update.id), toolById.get(update.id)))
-    : updates;
   const statements = [];
   if (checks.length) {
     statements.push(db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(checks)));
   }
-  if (remoteUpdates.length) {
-    statements.push(db.prepare(watchReady ? UPDATE_REMOTES_WITH_TOOLS_SQL : UPDATE_REMOTES_SQL).bind(JSON.stringify(remoteUpdates)));
-  }
+  if (updates.length) statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(JSON.stringify(updates)));
   statements.push(
     db.prepare(INSERT_RUN_SQL).bind(
       startedAt,
@@ -315,18 +349,32 @@ export async function runProbeCycle(db, options = {}) {
   );
   await db.batch(statements);
 
-  const toolStatements = [];
   if (watchReady) {
-    for (const part of chunks(snapshots, TOOL_WRITE_CHUNK)) {
-      toolStatements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(part)));
-    }
-    for (const part of chunks(toolChanges, TOOL_WRITE_CHUNK)) {
-      toolStatements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(part)));
-    }
-  }
-  if (toolStatements.length) {
+    const valueBudget = options.toolValueBudget ?? TOOL_VALUE_BUDGET;
+    const batchBudget = options.toolBatchBudget ?? TOOL_BATCH_BUDGET;
+    shrinkToolPayloads(toolStates, snapshots, valueBudget, batchBudget);
+    const queued = [
+      ...chunkByBytes(toolStates, batchBudget).map((part) => ({ sql: UPDATE_TOOL_STATE_SQL, part })),
+      ...chunkByBytes(snapshots, batchBudget).map((part) => ({ sql: INSERT_SNAPSHOTS_SQL, part })),
+      ...chunkByBytes(toolChanges, batchBudget).map((part) => ({ sql: INSERT_CHANGES_SQL, part })),
+    ];
     try {
-      await db.batch(toolStatements);
+      let group = [];
+      let bytes = 0;
+      const flush = async () => {
+        if (!group.length) return;
+        await db.batch(group);
+        group = [];
+        bytes = 0;
+      };
+      for (const item of queued) {
+        const payload = JSON.stringify(item.part);
+        const size = byteLength(payload);
+        if (group.length && bytes + size > batchBudget) await flush();
+        group.push(db.prepare(item.sql).bind(payload));
+        bytes += size;
+      }
+      await flush();
     } catch (err) {
       // Status is already stored. A tool-feed write must not undo it.
       console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));

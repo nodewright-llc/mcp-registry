@@ -43,19 +43,21 @@ checked against the README fingerprint.
 ```sh
 KEY_ID="$(awk 'tolower($0) ~ /^x-nodewright-key-id:/ { print $2 }' headers.txt | tr -d '\r')"
 SIG_B64="$(awk 'tolower($0) ~ /^x-nodewright-ed25519:/ { print $2 }' headers.txt | tr -d '\r')"
-# KEY_ID must equal the first 16 hex characters of the README fingerprint.
-PINNED_KEY_B64="paste-the-pinned-key" SIG_B64="$SIG_B64" node --input-type=module -e '
+PINNED_KEY_B64="paste-the-pinned-key" KEY_ID="$KEY_ID" SIG_B64="$SIG_B64" node --input-type=module -e '
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 const raw = Buffer.from(process.env.PINNED_KEY_B64, "base64");
 if (raw.length !== 32) throw new Error("pinned key must be 32 bytes");
 const fingerprint = createHash("sha256").update(raw).digest("hex");
-console.log("fingerprint", fingerprint);
+const pinnedId = fingerprint.slice(0, 16);
+if (!process.env.KEY_ID || process.env.KEY_ID !== pinnedId) {
+  throw new Error(`key id ${process.env.KEY_ID || "(missing)"} does not match pinned ${pinnedId}`);
+}
 const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]);
 const key = createPublicKey({ key: spki, format: "der", type: "spki" });
 const ok = verify(null, readFileSync("feed.bin"), key, Buffer.from(process.env.SIG_B64, "base64"));
 if (!ok) process.exit(1);
-console.log("signature ok");
+console.log("signature ok", fingerprint);
 '
 ```
 

@@ -963,6 +963,122 @@ test("a failed tool-watch batch does not undo the status write", { skip }, async
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
 });
 
+function rejectOversizedBinds(d, max = 2_000_000) {
+  const prepare = d.prepare.bind(d);
+  d.prepare = (sql) => {
+    const stmt = prepare(sql);
+    const bind = stmt.bind.bind(stmt);
+    stmt.bind = (...params) => {
+      for (const param of params) {
+        if (typeof param === "string" && new TextEncoder().encode(param).length > max) {
+          throw new Error(`bound value exceeds ${max}`);
+        }
+      }
+      return bind(...params);
+    };
+    return stmt;
+  };
+}
+
+function manyTools(count) {
+  const hash = "cd".repeat(32);
+  const tools = [];
+  for (let i = 0; i < count; i++) {
+    tools.push({
+      name: `tool-${i}`,
+      hash,
+      fields: { name: hash, description: hash, inputSchema: hash, outputSchema: hash, annotations: hash },
+    });
+  }
+  return {
+    specVersion: "2026-07-28",
+    toolCount: count,
+    listHash: "ef".repeat(32),
+    tools,
+  };
+}
+
+test("a large tool list does not drop the status rows", { skip }, async () => {
+  const d = db();
+  rejectOversizedBinds(d);
+  for (let i = 0; i < 30; i++) {
+    addServer(d, {
+      name: `com.example/wide-${i}`,
+      slug: `com-example--wide-${i}`,
+      remotes: [`https://wide-${i}.example.com/mcp`],
+    });
+  }
+  const snapshot = manyTools(400);
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (remotes) => ({
+      results: remotes.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 5,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: snapshot,
+      })),
+    }),
+  });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 30);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE last_checked_at IS NULL").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE state = 'up'").get().n, 30);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 30);
+  const stored = d.raw.prepare("SELECT tools_json, list_hash FROM remotes").all();
+  assert.equal(stored.length, 30);
+  for (const row of stored) {
+    assert.equal(row.list_hash, snapshot.listHash);
+    assert.match(row.tools_json, /tool-399/);
+    assert.doesNotMatch(row.tools_json, /"skipped":true/);
+  }
+});
+
+test("one oversized tool list is stored as a marker and status rows still land", { skip }, async () => {
+  const d = db();
+  rejectOversizedBinds(d);
+  addServer(d, { name: "com.example/huge", slug: "com-example--huge", remotes: ["https://huge.example.com/mcp"] });
+  const errors = [];
+  const realError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    await runProbeCycle(d, {
+      now: () => T0,
+      rng,
+      toolValueBudget: 80,
+      toolBatchBudget: 1_500_000,
+      probe: async (remotes) => ({
+        results: remotes.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 5,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: manyTools(3),
+        })),
+      }),
+    });
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 1);
+  const row = d.raw.prepare("SELECT tools_json, list_hash FROM remotes").get();
+  assert.equal(row.list_hash, "ef".repeat(32));
+  assert.deepEqual(JSON.parse(row.tools_json), { skipped: true, listHash: "ef".repeat(32) });
+  const snap = d.raw.prepare("SELECT tools_json FROM tool_snapshots").get();
+  assert.deepEqual(JSON.parse(snap.tools_json), { skipped: true, listHash: "ef".repeat(32) });
+  assert.match(errors.join("\n"), /skipped marker/);
+});
+
 test("the daily job deletes tool rows for an opted-out host", { skip }, async () => {
   const d = db();
   addServer(d, { name: "com.hidden/mcp", slug: "com-hidden--mcp", remotes: ["https://api.hidden.example.com/mcp"] });
