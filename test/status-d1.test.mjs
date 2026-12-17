@@ -922,6 +922,42 @@ test("an unchanged tool list still updates the read time", { skip }, async () =>
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
 });
 
+test("a failed check keeps the previous tool read time", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.example/keep", slug: "com-example--keep", remotes: ["https://keep.example.com/mcp"] });
+  const snapshot = manyTools(2);
+  const outcome = (extra) => async (remotes) => ({
+    results: remotes.map((remote) => ({
+      url: remote.url,
+      transport: "streamable-http",
+      redirectHost: null,
+      toolSnapshot: null,
+      ...extra,
+    })),
+  });
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: outcome({ reachable: true, httpStatus: 200, latencyMs: 5, authHint: "open", toolSnapshot: snapshot }),
+  });
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, {
+    now: () => T0 + MIN,
+    rng,
+    probe: outcome({ reachable: true, httpStatus: 500, latencyMs: 5, authHint: "http_error" }),
+  });
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, {
+    now: () => T0 + 2 * MIN,
+    rng,
+    probe: outcome({ reachable: false, httpStatus: null, latencyMs: null, authHint: "unreachable" }),
+  });
+  assert.equal(d.raw.prepare("SELECT tools_checked_at FROM remotes").get().tools_checked_at, iso(T0));
+  assert.match(d.raw.prepare("SELECT tools_json FROM remotes").get().tools_json, /tool-0/);
+});
+
 test("opted-out hosts are left out of the change feeds, and the JSON feed pages", { skip }, async () => {
   const d = db();
   addServer(d, { name: "com.visible/mcp", slug: "com-visible--mcp", remotes: ["https://visible.example.com/mcp"] });

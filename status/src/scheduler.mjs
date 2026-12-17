@@ -154,8 +154,13 @@ WHERE remotes.id = json_extract(u.value, '$.id')`;
 export const UPDATE_REMOTES_SQL = remotesUpdateSql(UPDATE_COLUMNS);
 // tools_checked_at is a timestamp. It rides in the status batch so a repeat
 // read of an unchanged list still moves the "read" time, without rewriting
-// tools_json. Only used once migration 0002 has added the column.
-export const UPDATE_REMOTES_READ_SQL = remotesUpdateSql([...UPDATE_COLUMNS, "tools_checked_at"]);
+// tools_json. A missing value keeps the previous time, so a failed check
+// does not blank the "read" label. Only used once migration 0002 exists.
+export const UPDATE_REMOTES_READ_SQL = `UPDATE remotes SET
+${UPDATE_COLUMNS.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\n")},
+  tools_checked_at = COALESCE(json_extract(u.value, '$.tools_checked_at'), remotes.tools_checked_at)
+FROM json_each(?1) AS u
+WHERE remotes.id = json_extract(u.value, '$.id')`;
 
 export const UPDATE_TOOL_STATE_SQL = remotesUpdateSql(["id", "spec_version", "tool_count", "list_hash", "tools_json", "tools_checked_at"].filter((c) => c !== "id"));
 
@@ -379,7 +384,10 @@ export async function runProbeCycle(db, options = {}) {
       return;
     }
     const { update, check } = applyOutcome(remote, result, { now: finishedMs, rng });
-    if (watchReady && check && result.toolSnapshot?.listHash) update.tools_checked_at = check.checked_at;
+    if (watchReady) {
+      update.tools_checked_at =
+        check && result.toolSnapshot?.listHash ? check.checked_at : (remote.tools_checked_at ?? null);
+    }
     updates.push(update);
     if (watchReady && check && result.toolSnapshot) {
       check.spec_version = result.toolSnapshot.specVersion ?? null;
