@@ -154,7 +154,7 @@ On the site: [Privacy](https://mcp.nodewright.com/privacy), [Terms](https://mcp.
 
 Pin this before trusting a tool-change signature. Do not trust the `X-NodeWright-Public-Key` header by itself. The fingerprint is the SHA-256 hex of the raw 32-byte Ed25519 public key. `X-NodeWright-Key-Id` is the first 16 hex characters of that fingerprint. Also check each feed's `generatedAt` and reject one that is older than you accept.
 
-Fingerprint: `(fill in after the signing secret is set)`
+Fingerprint: `b3e65aa4395efce4bb81f3c5237c1d2907db6d55e75b523482aafcc077730fb0`
 
 ### Browsing with list_servers
 
