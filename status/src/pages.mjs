@@ -368,14 +368,15 @@ export function renderAbout({ publicKey = null } = {}) {
 <p>When <code>tools/list</code> returns a complete list, we store:</p>
 <ul>
 <li>a SHA-256 hash of the full list, in the order the server returned</li>
-<li>a SHA-256 hash per tool of a canonical JSON object with <code>name</code>, <code>title</code>, <code>description</code>, <code>inputSchema</code>, <code>outputSchema</code> and <code>annotations</code> (missing fields are null)</li>
-<li>the tool count, the time, and the protocol version that answered</li>
-<li>the tool names, so a feed can say which name was added, removed or changed</li>
+<li>four SHA-256 hashes per tool: name and title together, the description, the input schema, and the annotations (each missing value is hashed as null)</li>
+<li>a SHA-256 of those four hashes, and a SHA-256 of the full list in the order the server returned</li>
+<li>the tool count, the time, and the protocol version the server returned</li>
+<li>the tool names, so a feed can say which name was added, removed or changed, and which of those four fields changed</li>
 </ul>
-<p>Description text, schemas and annotations are not stored and are not put in the feeds. The hashes are computed and the text is dropped. A later check compares hashes. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded. A protocol error or a partial list does not count as tools disappearing.</p>
-<p>Feeds: <a href="/status/feeds/changes.json">JSON</a>, <a href="/status/feeds/changes.atom">Atom</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type and timestamps only.</p>
+<p>Description text, schemas and annotations are not stored and are not put in the feeds. Only the hashes are kept. A later check compares them. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded, and a changed tool names the fields whose hashes differ. A protocol error or a partial list does not count as tools disappearing.</p>
+<p>Feeds: <a href="/status/feeds/changes.json">JSON</a> (paged with a <code>next</code> link), <a href="/status/feeds/changes.atom">Atom</a>, <a href="/status/feeds/changes.rss">RSS</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type, the changed field names and timestamps only.</p>
 <h2>Signatures</h2>
-<p>Feed bodies are signed with Ed25519. The private key stays in the Worker secret <code>FEED_SIGNING_PRIVATE_KEY</code> and is not in the source repository. Each signed response has <code>X-NodeWright-Ed25519</code> (standard base64 signature of the exact response body) and <code>X-NodeWright-Public-Key</code> (raw 32-byte public key, standard base64). Verify the GET body bytes, not a re-serialized copy. Steps: <a href="https://github.com/nodewright-llc/mcp-registry/blob/main/docs/feed-signing.md">docs/feed-signing.md</a>.</p>
+<p>Feed bodies are signed with Ed25519. The private key stays in the Worker secret <code>FEED_SIGNING_PRIVATE_KEY</code> and is not in the source repository. Each signed response has <code>X-NodeWright-Ed25519</code> (standard base64 signature of the exact response body) and <code>X-NodeWright-Public-Key</code> (raw 32-byte public key, standard base64). The same public key is printed below when the secret is set, and at <a href="/status/feeds/public-key.txt"><code>/status/feeds/public-key.txt</code></a>. Verify the GET body bytes against that published key, not a re-serialized copy. Steps: <a href="https://github.com/nodewright-llc/mcp-registry/blob/main/docs/feed-signing.md">docs/feed-signing.md</a>.</p>
 ${keyBlock}
 <h2>What the states mean</h2>
 <ul>

@@ -41,7 +41,8 @@ CREATE TABLE tool_changes (
   previous_hash TEXT,
   list_hash TEXT NOT NULL,
   previous_list_hash TEXT,
-  tool_count INTEGER
+  tool_count INTEGER,
+  fields_json TEXT
 );
 CREATE INDEX tool_changes_seen ON tool_changes(seen_at);
 CREATE INDEX tool_changes_server ON tool_changes(server_name, seen_at);

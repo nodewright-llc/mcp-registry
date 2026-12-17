@@ -115,8 +115,8 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // 2 selects + 1 batch of 3 statements; one bound JSON parameter per write.
-  assert.ok(d.stats.queries <= 5, `${d.stats.queries} D1 queries`);
+  // Schema probe + 2 selects + 1 batch of 3 statements.
+  assert.ok(d.stats.queries <= 6, `${d.stats.queries} D1 queries`);
   assert.equal(d.stats.batches, 1);
   assert.ok(d.stats.maxParams <= 9);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
@@ -860,6 +860,70 @@ test("a tool-list change is stored as hashes and the signed feed omits descripti
   const page = await get(d, "/status/com-example--mcp", { env });
   assert.match(page.body, /alpha/);
   assert.doesNotMatch(page.body, /POISON/);
+});
+
+test("opted-out hosts are left out of the change feeds, and the JSON feed pages", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.visible/mcp", slug: "com-visible--mcp", remotes: ["https://visible.example.com/mcp"] });
+  addServer(d, { name: "com.hidden/mcp", slug: "com-hidden--mcp", remotes: ["https://api.hidden.example.com/mcp"] });
+  const insert = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+    SELECT id, server_name, ?, '2026-07-28', 'added', 'alpha', ?, 'cc', 1 FROM remotes WHERE server_name = ?`;
+  d.raw.prepare(insert).run("2026-12-12T00:00:00.000Z", "a".repeat(64), "com.visible/mcp");
+  d.raw.prepare(insert).run("2026-12-11T00:00:00.000Z", "b".repeat(64), "com.visible/mcp");
+  d.raw.prepare(insert).run("2026-12-12T01:00:00.000Z", "c".repeat(64), "com.hidden/mcp");
+  d.raw.prepare("INSERT INTO optouts (host, added_at, note) VALUES ('hidden.example.com', ?, 'owner')").run(iso(T0));
+  const first = JSON.parse((await get(d, "/status/feeds/changes.json?limit=1")).body);
+  assert.equal(first.events.length, 1);
+  assert.equal(first.events[0].server, "com.visible/mcp");
+  assert.equal(first.events[0].seenAt, "2026-12-12T00:00:00.000Z");
+  assert.ok(first.next?.includes("before="));
+  assert.doesNotMatch(JSON.stringify(first), /com\.hidden/);
+  assert.doesNotMatch(JSON.stringify(first), /hidden\.example/);
+  const nextUrl = new URL(first.next);
+  const second = JSON.parse((await get(d, `${nextUrl.pathname}${nextUrl.search}`)).body);
+  assert.equal(second.events.length, 1);
+  assert.equal(second.events[0].seenAt, "2026-12-11T00:00:00.000Z");
+  assert.equal(second.next, null);
+  for (const path of ["/status/feeds/changes.atom", "/status/feeds/changes.rss"]) {
+    const res = await get(d, path);
+    assert.equal(res.status, 200, path);
+    assert.doesNotMatch(res.body, /com\.hidden/);
+    assert.match(res.body, /com\.visible/);
+  }
+  assert.match((await get(d, "/status/feeds/changes.rss")).body, /<rss version="2.0">/);
+});
+
+test("a missing tool-watch migration does not fail checks, feeds or the correction log", { skip }, async () => {
+  const d = createFakeD1(sqlite, { migrate: false });
+  d.raw.exec(migrationFiles().find((file) => file.name.startsWith("0001")).sql);
+  addServer(d, { name: "com.example/mcp", slug: "com-example--mcp", remotes: ["https://tools.example.com/mcp"] });
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (remotes) => ({
+      results: remotes.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 5,
+        authHint: "open",
+        redirectHost: null,
+        specVersion: "2026-07-28",
+        toolSnapshot: { specVersion: "2026-07-28", toolCount: 1, listHash: "abc", tools: [{ name: "alpha", hash: "abc" }] },
+      })),
+    }),
+  });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  const feed = JSON.parse((await get(d, "/status/feeds/changes.json")).body);
+  assert.deepEqual(feed.events, []);
+  assert.equal(feed.next, null);
+  const corrections = await get(d, "/status/corrections");
+  assert.equal(corrections.status, 200);
+  assert.match(corrections.body, /No corrections have been published/);
+  const daily = await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.ok(daily.statements >= 5);
 });
 
 test("an uncached server page reads few D1 rows", { skip }, async () => {

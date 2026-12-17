@@ -46,7 +46,7 @@ Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
 | `/status/vendor/<key>` | One allowlisted vendor's servers | 600 s |
 | `/status/about` | Methodology, what the tool watch stores, User-Agent, opt-out, signing | 300 s |
 | `/status/corrections` | Public correction log | 300 s |
-| `/status/feeds/changes.json`, `/status/feeds/changes.atom` | Tool-change feeds (hashes and names only), Ed25519 signature headers | 60 s |
+| `/status/feeds/changes.json`, `/status/feeds/changes.atom`, `/status/feeds/changes.rss` | Tool-change feeds (hashes and names only), Ed25519 signature headers. JSON is paged with `next` | 60 s |
 | `/status/feeds/servers/<slug>.json` | One server's tool-list history | 60 s |
 | `/privacy`, `/terms`, `/support` | Hosted-endpoint privacy, terms and support. Served by the `/mcp` Worker, linked from every status page | 1 h |
 | `/status/api/summary.json`, `/status/api/<slug>.json` | JSON, CORS `*`, untrusted-data notice | 300 s |

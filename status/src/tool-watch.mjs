@@ -38,7 +38,12 @@ const MODERN_ERROR_CODES = new Set([-32020, -32021, -32022, -32601]);
 
 const CLIENT_INFO = { name: "nodewright-mcp-status", version: "1" };
 
-const TOOL_HASH_KEYS = ["name", "title", "description", "inputSchema", "outputSchema", "annotations"];
+// Separate hashes. "name" covers the tool name and title together.
+export const FIELD_KEYS = ["name", "description", "inputSchema", "annotations"];
+
+export function recordedProtocolVersion(value, fallback = SPEC_2025_06_18) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
+}
 
 function canonical(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
@@ -71,23 +76,33 @@ function jsonValue(value) {
   }
 }
 
-// One tool's hash covers name, title, description, input schema, output
-// schema and annotations. The raw description is not returned.
+function hexField(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : null;
+}
+
+export function sanitizeFields(fields) {
+  const out = {};
+  for (const key of FIELD_KEYS) {
+    const value = hexField(fields?.[key]);
+    if (value) out[key] = value;
+  }
+  return out;
+}
+
+// Field hashes only. "name" is the hash of name and title together.
+// Nothing returned here is raw description, schema or annotation text.
 export function hashTool(tool) {
   const name = cleanName(tool?.name);
   if (!name) return null;
-  const record = {
-    name,
-    title: typeof tool.title === "string" ? tool.title : null,
-    description: typeof tool.description === "string" ? tool.description : jsonValue(tool?.description),
-    inputSchema: jsonValue(tool?.inputSchema),
-    outputSchema: jsonValue(tool?.outputSchema),
-    annotations: jsonValue(tool?.annotations),
+  const title = typeof tool.title === "string" ? tool.title : null;
+  const description = typeof tool.description === "string" ? tool.description : jsonValue(tool?.description);
+  const fields = {
+    name: sha256Hex(canonical({ name, title })),
+    description: sha256Hex(canonical(description)),
+    inputSchema: sha256Hex(canonical(jsonValue(tool?.inputSchema))),
+    annotations: sha256Hex(canonical(jsonValue(tool?.annotations))),
   };
-  for (const key of TOOL_HASH_KEYS) {
-    if (!(key in record)) record[key] = null;
-  }
-  return { name, hash: sha256Hex(canonical(record)) };
+  return { name, hash: sha256Hex(canonical(fields)), fields };
 }
 
 // Full list hash, in the order the server returned. Per-tool hashes are
@@ -102,8 +117,8 @@ export function hashToolList(tools) {
     if (!hashed) continue;
     count++;
     const existing = byName.get(hashed.name);
-    if (!existing) byName.set(hashed.name, { name: hashed.name, hash: hashed.hash, parts: [hashed.hash] });
-    else existing.parts.push(hashed.hash);
+    if (!existing) byName.set(hashed.name, { name: hashed.name, parts: [hashed] });
+    else existing.parts.push(hashed);
   }
   const entries = [];
   for (const tool of tools) {
@@ -111,8 +126,12 @@ export function hashToolList(tools) {
     if (!name || entries.some((entry) => entry.name === name)) continue;
     const group = byName.get(name);
     if (!group) continue;
-    const hash = group.parts.length === 1 ? group.hash : sha256Hex(canonical(group.parts));
-    entries.push({ name, hash });
+    const fields =
+      group.parts.length === 1
+        ? group.parts[0].fields
+        : Object.fromEntries(FIELD_KEYS.map((key) => [key, sha256Hex(canonical(group.parts.map((part) => part.fields[key])))]));
+    const hash = group.parts.length === 1 ? group.parts[0].hash : sha256Hex(canonical(fields));
+    entries.push({ name, hash, fields });
   }
   if (count > MAX_TOOLS) return { incomplete: true, toolCount: count, tools: entries, listHash: null };
   return {
@@ -125,17 +144,45 @@ export function hashToolList(tools) {
 
 // previous/next are [{name, hash}] in any order. First observation (previous
 // null) is a baseline: no events. Returns added, removed and changed only.
+function fieldDiff(previousFields, nextFields) {
+  const fieldHashes = {};
+  const fields = [];
+  for (const key of FIELD_KEYS) {
+    const previous = hexField(previousFields?.[key]);
+    const hash = hexField(nextFields?.[key]);
+    if (previous === hash) continue;
+    fields.push(key);
+    fieldHashes[key] = { hash, previous };
+  }
+  return { fields, fieldHashes };
+}
+
 export function diffToolLists(previous, next) {
   if (!Array.isArray(previous) || !Array.isArray(next)) return [];
-  const prev = new Map(previous.filter((t) => t && typeof t.name === "string").map((t) => [t.name, t.hash ?? null]));
-  const nxt = new Map(next.filter((t) => t && typeof t.name === "string").map((t) => [t.name, t.hash ?? null]));
+  const prev = new Map(previous.filter((t) => t && typeof t.name === "string").map((t) => [t.name, t]));
+  const nxt = new Map(next.filter((t) => t && typeof t.name === "string").map((t) => [t.name, t]));
   const events = [];
-  for (const [name, hash] of nxt) {
-    if (!prev.has(name)) events.push({ changeType: "added", toolName: name, toolHash: hash, previousHash: null });
-    else if (prev.get(name) !== hash) events.push({ changeType: "changed", toolName: name, toolHash: hash, previousHash: prev.get(name) });
+  for (const [name, tool] of nxt) {
+    const before = prev.get(name);
+    if (!before) {
+      const { fields, fieldHashes } = fieldDiff(null, tool.fields);
+      events.push({ changeType: "added", toolName: name, toolHash: tool.hash ?? null, previousHash: null, fields, fieldHashes });
+    } else if ((before.hash ?? null) !== (tool.hash ?? null)) {
+      const { fields, fieldHashes } = fieldDiff(before.fields, tool.fields);
+      events.push({
+        changeType: "changed",
+        toolName: name,
+        toolHash: tool.hash ?? null,
+        previousHash: before.hash ?? null,
+        fields,
+        fieldHashes,
+      });
+    }
   }
-  for (const [name, hash] of prev) {
-    if (!nxt.has(name)) events.push({ changeType: "removed", toolName: name, toolHash: null, previousHash: hash });
+  for (const [name, tool] of prev) {
+    if (nxt.has(name)) continue;
+    const { fields, fieldHashes } = fieldDiff(tool.fields, null);
+    events.push({ changeType: "removed", toolName: name, toolHash: null, previousHash: tool.hash ?? null, fields, fieldHashes });
   }
   return events;
 }
@@ -147,7 +194,7 @@ export function planToolWrite(remote, snapshot, checkedAt) {
   if (!snapshot?.listHash || !Array.isArray(snapshot.tools)) return null;
   const tools = snapshot.tools
     .filter((tool) => tool && typeof tool.name === "string" && typeof tool.hash === "string")
-    .map((tool) => ({ name: tool.name, hash: tool.hash }));
+    .map((tool) => ({ name: tool.name, hash: tool.hash, fields: sanitizeFields(tool.fields) }));
   const state = {
     id: remote.id,
     spec_version: snapshot.specVersion,
@@ -190,6 +237,7 @@ export function planToolWrite(remote, snapshot, checkedAt) {
           list_hash: snapshot.listHash,
           previous_list_hash: remote.list_hash,
           tool_count: snapshot.toolCount,
+          fields_json: JSON.stringify(event.fieldHashes ?? {}),
         }));
   return { state, snapshot: row, changes };
 }
@@ -469,9 +517,12 @@ async function legacyFlow(url, ctx, started) {
     return outcome;
   }
   const read = await readLimited(res);
-  if (read.truncated || !parseRpc(read.text, res.headers.get("content-type") || "")?.result) return outcome;
+  const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
+  if (read.truncated || !parsed?.result) return outcome;
   const session = res.headers.get("mcp-session-id");
-  outcome.specVersion = SPEC_2025_06_18;
+  // The version the server actually returned, not the one we asked for.
+  const negotiated = recordedProtocolVersion(parsed.result.protocolVersion);
+  outcome.specVersion = negotiated;
   if (ctx.watchTools === false) return outcome;
   if (calls.count < MAX_HTTP_PER_REMOTE) {
     calls.count++;
@@ -480,7 +531,7 @@ async function legacyFlow(url, ctx, started) {
         url,
         buildRpc("notifications/initialized", { legacy: true }),
         {
-          "MCP-Protocol-Version": SPEC_2025_06_18,
+          "MCP-Protocol-Version": negotiated,
           ...(session ? { "Mcp-Session-Id": session } : {}),
         },
         { userAgent, signal, timeoutMs },
@@ -491,14 +542,14 @@ async function legacyFlow(url, ctx, started) {
     }
   }
   outcome.toolSnapshot = await readToolPages(url, {
-    specVersion: SPEC_2025_06_18,
+    specVersion: negotiated,
     session,
     userAgent,
     signal,
     timeoutMs,
     calls,
   });
-  if (outcome.toolSnapshot) outcome.specVersion = SPEC_2025_06_18;
+  if (outcome.toolSnapshot) outcome.specVersion = negotiated;
   return outcome;
 }
 

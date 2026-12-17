@@ -63,8 +63,16 @@ test("a tool hash ignores object key order and changes when the description chan
   assert.equal("description" in a, false);
   const changed = hashTool({ ...alpha, description: "different" });
   assert.notEqual(changed.hash, a.hash);
+  assert.notEqual(changed.fields.description, a.fields.description);
+  assert.equal(changed.fields.name, a.fields.name);
+  assert.equal(changed.fields.inputSchema, a.fields.inputSchema);
+  assert.equal(changed.fields.annotations, a.fields.annotations);
+  const notes = hashTool({ ...alpha, annotations: { readOnlyHint: false } });
+  assert.notEqual(notes.fields.annotations, a.fields.annotations);
+  assert.equal(notes.fields.description, a.fields.description);
   const schemaChanged = hashTool({ ...alpha, inputSchema: { type: "object" } });
-  assert.notEqual(schemaChanged.hash, a.hash);
+  assert.notEqual(schemaChanged.fields.inputSchema, a.fields.inputSchema);
+  assert.doesNotMatch(JSON.stringify(a.fields), /do not store/);
 });
 
 test("the list hash covers order, and diff reports added, removed and changed", () => {
@@ -90,7 +98,11 @@ test("the list hash covers order, and diff reports added, removed and changed", 
   );
   assert.equal(events.find((e) => e.changeType === "added").toolName, "gamma");
   assert.equal(events.find((e) => e.changeType === "removed").toolName, "beta");
-  assert.equal(events.find((e) => e.changeType === "changed").toolName, "alpha");
+  const edited = events.find((e) => e.changeType === "changed");
+  assert.equal(edited.toolName, "alpha");
+  assert.deepEqual(edited.fields, ["description"]);
+  assert.equal(typeof edited.fieldHashes.description.hash, "string");
+  assert.doesNotMatch(JSON.stringify(edited.fieldHashes), /edited/);
   assert.equal(diffToolLists(null, next.tools).length, 0, "a missing baseline emits nothing");
 });
 
@@ -233,6 +245,24 @@ test("an oversized 200 body is not parsed into a tool list and does not fall bac
   assert.equal(results[0].httpStatus, 200);
   assert.equal(results[0].authHint, "open");
   assert.equal(results[0].toolSnapshot, null);
+});
+
+test("the fallback records the protocolVersion the server returned", async () => {
+  const { calls, results } = await withFetch(
+    (call) => {
+      if (call.body.method === "server/discover") return new Response("", { status: 404 });
+      if (call.body.method === "initialize") {
+        return json({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-11-25", capabilities: {} } });
+      }
+      if (call.body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      assert.equal(call.headers.get("mcp-protocol-version"), "2025-11-25");
+      return json({ jsonrpc: "2.0", id: call.body.id, result: { tools: [{ name: "legacy", description: "hidden" }] } });
+    },
+    () => watchRemotes([{ url: URL, type: "streamable-http" }], { timeoutMs: 1000 }),
+  );
+  assert.equal(calls[1].body.params.protocolVersion, SPEC_2025_06_18);
+  assert.equal(results[0].specVersion, "2025-11-25");
+  assert.equal(results[0].toolSnapshot.specVersion, "2025-11-25");
 });
 
 test("a sign-in challenge stops after one request and does not read a tool list", async () => {

@@ -5,7 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 
 import { publicKeyFromPem, signUtf8, verifyUtf8 } from "../status/src/feed-sign.mjs";
-import { changesAtom, changesFeed, historyFeed } from "../status/src/feeds.mjs";
+import { changesAtom, changesFeed, changesRss, historyFeed } from "../status/src/feeds.mjs";
 
 function pem() {
   const { privateKey } = generateKeyPairSync("ed25519");
@@ -26,6 +26,10 @@ const row = {
   previous_list_hash: "000",
   tool_count: 2,
   description: "POISON-DESC-should-not-appear",
+  fields_json: JSON.stringify({
+    description: { hash: "a".repeat(64), previous: "b".repeat(64) },
+    note: "POISON-DESC-should-not-appear",
+  }),
 };
 
 test("an Ed25519 signature verifies the exact body and fails if a byte changes", () => {
@@ -49,12 +53,18 @@ test("JSON and Atom feeds carry names, hashes and change type, never a descripti
   assert.equal(parsed.events[0].toolHash, "abc");
   assert.equal(parsed.events[0].toolName, "alpha <script>");
   assert.equal(parsed.events[0].description, undefined);
+  assert.deepEqual(parsed.events[0].fields, ["description"]);
+  assert.equal(parsed.events[0].fieldHashes.description.hash, "a".repeat(64));
   assert.doesNotMatch(json, /POISON-DESC/);
-  assert.doesNotMatch(json, /description/);
   const atom = changesAtom([row], generatedAt);
   assert.match(atom, /alpha &lt;script&gt;/);
   assert.doesNotMatch(atom, /<script>/);
   assert.doesNotMatch(atom, /POISON-DESC/);
+  const rss = changesRss([row], generatedAt);
+  assert.match(rss, /<rss version="2.0">/);
+  assert.match(rss, /alpha &lt;script&gt;/);
+  assert.doesNotMatch(rss, /<script>/);
+  assert.doesNotMatch(rss, /POISON-DESC/);
   const history = JSON.stringify(
     historyFeed({
       server: "com.example/mcp",

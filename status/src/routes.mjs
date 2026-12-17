@@ -5,7 +5,7 @@
 // the canonical URL without the query string, so query strings can't bust it.
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
-import { CACHE_TTL, MAX_INDEXABLE, ORIGIN, TIER_LABEL } from "./config.mjs";
+import { CACHE_TTL, DAILY_RETENTION_DAYS, MAX_INDEXABLE, ORIGIN, TIER_LABEL } from "./config.mjs";
 import {
   getDaily,
   getLastRun,
@@ -22,7 +22,7 @@ import {
   listTracked,
 } from "./db.mjs";
 import { signatureHeaders, publicKeyFromPem } from "./feed-sign.mjs";
-import { changesAtom, changesFeed, historyFeed } from "./feeds.mjs";
+import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
 import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -176,6 +176,31 @@ async function loadServerPage(db, slug, nowMs) {
   return { server: d, stats, daily, related };
 }
 
+function parseSince(url, fallback, nowMs) {
+  const text = url.searchParams.get("since");
+  if (!text || text.length > 40) return fallback;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms) || ms > nowMs) return fallback;
+  const oldest = nowMs - DAILY_RETENTION_DAYS * 24 * 3600_000;
+  return new Date(Math.max(ms, oldest)).toISOString();
+}
+
+function parseFeedLimit(url) {
+  const text = url.searchParams.get("limit");
+  if (!text) return 100;
+  const n = Number(text);
+  if (!Number.isInteger(n) || n < 1) return 100;
+  return Math.min(100, n);
+}
+
+function parseFeedCursor(url) {
+  const before = url.searchParams.get("before");
+  if (!before || before.length > 40 || !Number.isFinite(Date.parse(before))) return null;
+  const idText = url.searchParams.get("before_id");
+  const beforeId = idText && /^\d+$/.test(idText) ? Number(idText) : null;
+  return { before: new Date(Date.parse(before)).toISOString(), beforeId };
+}
+
 // --- router ------------------------------------------------------------------------
 
 export async function route(request, env, { now = () => Date.now() } = {}) {
@@ -219,12 +244,28 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     const rows = await listCorrections(db);
     return html(renderCorrections(rows).html, CACHE_TTL.page);
   }
-  if (path === "/status/feeds/changes.json" || path === "/status/feeds/changes.atom") {
-    const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
-    const rows = await listToolChanges(db, since, 100);
+  if (path === "/status/feeds/changes.json" || path === "/status/feeds/changes.atom" || path === "/status/feeds/changes.rss") {
+    const windowMs = Math.min(7, DAILY_RETENTION_DAYS) * 24 * 3600_000;
+    const sinceDefault = new Date(nowMs - windowMs).toISOString();
+    const since = parseSince(url, sinceDefault, nowMs);
+    const jsonFeed = path.endsWith(".json");
+    const limit = jsonFeed ? parseFeedLimit(url) : 100;
+    const cursor = jsonFeed ? parseFeedCursor(url) : null;
+    const { rows, next } = await listToolChanges(db, { sinceIso: since, before: cursor?.before, beforeId: cursor?.beforeId, limit });
     const generatedAt = new Date(nowMs).toISOString();
-    const body = path.endsWith(".atom") ? changesAtom(rows, generatedAt) : JSON.stringify(changesFeed(rows, generatedAt));
-    const type = path.endsWith(".atom") ? "application/atom+xml; charset=utf-8" : "application/json; charset=utf-8";
+    let body;
+    let type;
+    if (path.endsWith(".atom")) {
+      body = changesAtom(rows, generatedAt);
+      type = "application/atom+xml; charset=utf-8";
+    } else if (path.endsWith(".rss")) {
+      body = changesRss(rows, generatedAt);
+      type = "application/rss+xml; charset=utf-8";
+    } else {
+      const nextUrl = next ? feedNextUrl({ since, before: next.before, beforeId: next.beforeId, limit }) : null;
+      body = JSON.stringify(changesFeed(rows, generatedAt, { next: nextUrl }));
+      type = "application/json; charset=utf-8";
+    }
     return respond(body, {
       type,
       maxAge: 60,
@@ -356,7 +397,10 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const cache = options.cache !== undefined ? options.cache : globalThis.caches?.default;
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
-  const cacheKey = `${ORIGIN}${url.pathname}`;
+  // Feed pages are paged by the query string. Other pages ignore it so a
+  // query cannot bust the cache.
+  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${url.search.slice(0, 200)}` : url.pathname;
+  const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cache && (method === "GET" || method === "HEAD");
   try {
     if (cacheable) {

@@ -51,8 +51,10 @@ console.log("signature ok");
 '
 ```
 
-The same steps work for `/status/feeds/changes.atom` and
-`/status/feeds/servers/<slug>.json`.
+The same steps work for `/status/feeds/changes.atom`, `/status/feeds/changes.rss`
+and `/status/feeds/servers/<slug>.json`. The published public key is the
+`X-NodeWright-Public-Key` header, the body of `/status/feeds/public-key.txt`,
+and the key printed on `/status/about`.
 
 Feeds contain hashes, tool names, the change type (`added`, `removed` or
 `changed`) and timestamps. They do not contain tool descriptions.

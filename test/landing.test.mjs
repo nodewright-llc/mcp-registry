@@ -124,6 +124,9 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
     const res = await handleMcpHttp(new Request(`https://mcp.nodewright.com${path}`));
     assert.equal(res.status, 200, path);
     assert.match(res.headers.get("content-type"), /text\/html/);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
+    assert.match(res.headers.get("content-security-policy"), /style-src 'unsafe-inline'/);
     const html = await res.text();
     assert.match(html, /No paid placement or paid ranking, ever/);
     assert.doesNotMatch(html, /<script/);

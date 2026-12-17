@@ -20,7 +20,7 @@ import {
   rpcError,
 } from "../lib/core.mjs";
 import { installLinks, landingHtml } from "./landing.mjs";
-import { sitePage } from "./site-pages.mjs";
+import { SITE_SECURITY_HEADERS, sitePage } from "./site-pages.mjs";
 
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
@@ -378,7 +378,11 @@ async function handleMcpHttp(request, options = {}) {
       if (siteHtml) {
         return new Response(method === "HEAD" ? null : siteHtml, {
           status: 200,
-          headers: withCors({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=3600" }),
+          headers: withCors({
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "public, max-age=3600",
+            ...SITE_SECURITY_HEADERS,
+          }),
         });
       }
     }

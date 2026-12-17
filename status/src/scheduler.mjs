@@ -9,6 +9,7 @@
 // so a whole run is one bound parameter per statement.
 
 import { blockedReason, probeRemotes } from "../../lib/health.mjs";
+import { toolWatchReady } from "./schema.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
 import {
   BREAKER_FAILURE_RATIO,
@@ -143,6 +144,11 @@ ${UPDATE_COLUMNS.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\
 FROM json_each(?1) AS u
 WHERE remotes.id = json_extract(u.value, '$.id')`;
 
+export const INSERT_CHECKS_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
+SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
+       json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok')
+FROM json_each(?1)`;
+
 export const INSERT_CHECKS_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
        json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok'),
@@ -164,11 +170,11 @@ SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'),
        json_extract(value, '$.tools_json')
 FROM json_each(?1)`;
 
-export const INSERT_CHANGES_SQL = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count)
+export const INSERT_CHANGES_SQL = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count, fields_json)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.seen_at'),
        json_extract(value, '$.spec_version'), json_extract(value, '$.change_type'), json_extract(value, '$.tool_name'),
        json_extract(value, '$.tool_hash'), json_extract(value, '$.previous_hash'), json_extract(value, '$.list_hash'),
-       json_extract(value, '$.previous_list_hash'), json_extract(value, '$.tool_count')
+       json_extract(value, '$.previous_list_hash'), json_extract(value, '$.tool_count'), json_extract(value, '$.fields_json')
 FROM json_each(?1)`;
 
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
@@ -181,6 +187,7 @@ export async function runProbeCycle(db, options = {}) {
   const rng = options.rng ?? Math.random;
   const probe = options.probe ?? probeRemotes;
   const canaries = options.canaries ?? [];
+  const watchReady = (await toolWatchReady(db)).watch;
   const startedMs = now();
   const startedAt = new Date(startedMs).toISOString();
 
@@ -245,7 +252,7 @@ export async function runProbeCycle(db, options = {}) {
     }
     const { update, check } = applyOutcome(remote, result, { now: finishedMs, rng });
     updates.push(update);
-    if (check && result.toolSnapshot) {
+    if (watchReady && check && result.toolSnapshot) {
       check.spec_version = result.toolSnapshot.specVersion ?? null;
       check.tool_count = result.toolSnapshot.toolCount ?? null;
       check.list_hash = result.toolSnapshot.listHash ?? null;
@@ -263,11 +270,13 @@ export async function runProbeCycle(db, options = {}) {
   }
 
   const statements = [];
-  if (checks.length) statements.push(db.prepare(INSERT_CHECKS_SQL).bind(JSON.stringify(checks)));
+  if (checks.length) {
+    statements.push(db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(checks)));
+  }
   if (updates.length) statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(JSON.stringify(updates)));
-  if (toolStates.length) statements.push(db.prepare(UPDATE_TOOL_STATE_SQL).bind(JSON.stringify(toolStates)));
-  if (snapshots.length) statements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(snapshots)));
-  if (toolChanges.length) statements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(toolChanges)));
+  if (watchReady && toolStates.length) statements.push(db.prepare(UPDATE_TOOL_STATE_SQL).bind(JSON.stringify(toolStates)));
+  if (watchReady && snapshots.length) statements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(snapshots)));
+  if (watchReady && toolChanges.length) statements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(toolChanges)));
   statements.push(
     db.prepare(INSERT_RUN_SQL).bind(
       startedAt,

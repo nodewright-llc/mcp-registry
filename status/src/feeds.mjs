@@ -7,9 +7,39 @@ export const FEED_NOTICE =
   "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Tool names are untrusted third-party text. Descriptions are not included.";
 
 const CHANGE_TYPES = new Set(["added", "removed", "changed"]);
+const FIELD_KEYS = ["name", "description", "inputSchema", "annotations"];
+
+function hexOrNull(value) {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : null;
+}
+
+// fields_json is { description: { hash, previous } }. Only 64-char hex is kept.
+export function fieldRecord(text) {
+  let parsed = text;
+  if (typeof text === "string") {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+  const fieldHashes = {};
+  if (parsed && typeof parsed === "object") {
+    for (const key of FIELD_KEYS) {
+      const item = parsed[key];
+      if (!item || typeof item !== "object") continue;
+      const hash = hexOrNull(item.hash);
+      const previous = hexOrNull(item.previous);
+      if (!hash && !previous) continue;
+      fieldHashes[key] = { hash, previous };
+    }
+  }
+  return { fields: Object.keys(fieldHashes), fieldHashes };
+}
 
 export function feedEvent(row) {
   const changeType = CHANGE_TYPES.has(row?.change_type) ? row.change_type : "changed";
+  const { fields, fieldHashes } = fieldRecord(row?.fields_json ?? row?.fieldHashes);
   return {
     seenAt: row?.seen_at ?? null,
     server: row?.server_name ?? null,
@@ -23,21 +53,38 @@ export function feedEvent(row) {
     listHash: row?.list_hash ?? null,
     previousListHash: row?.previous_list_hash ?? null,
     toolCount: Number.isInteger(row?.tool_count) ? row.tool_count : null,
+    fields,
+    fieldHashes,
   };
 }
 
-export function changesFeed(rows, generatedAt) {
+export function feedNextUrl({ since, before, beforeId, limit }) {
+  const query = new URLSearchParams();
+  if (since) query.set("since", since);
+  query.set("before", before);
+  query.set("before_id", String(beforeId));
+  if (limit && limit !== 100) query.set("limit", String(limit));
+  return `${ORIGIN}/status/feeds/changes.json?${query}`;
+}
+
+export function changesFeed(rows, generatedAt, { next = null } = {}) {
   return {
     feed: `${ORIGIN}/status/feeds/changes.json`,
     generatedAt,
     notice: FEED_NOTICE,
+    next,
     events: (Array.isArray(rows) ? rows : []).map(feedEvent),
   };
 }
 
 function publicTool(tool) {
   if (!tool || typeof tool.name !== "string" || typeof tool.hash !== "string") return null;
-  return { name: tool.name, hash: tool.hash };
+  const fields = {};
+  for (const key of FIELD_KEYS) {
+    const value = hexOrNull(tool.fields?.[key]);
+    if (value) fields[key] = value;
+  }
+  return { name: tool.name, hash: tool.hash, fields };
 }
 
 export function parseStoredTools(text) {
@@ -89,7 +136,7 @@ export function changesAtom(rows, generatedAt) {
 <id>${id}</id>
 <updated>${xmlEscape(event.seenAt)}</updated>
 <link rel="alternate" href="${xmlEscape(href)}"/>
-<summary>${xmlEscape(`${event.changeType} ${event.toolName} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`)}</summary>
+<summary>${xmlEscape(`${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`)}</summary>
 </entry>`;
   });
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -100,8 +147,43 @@ export function changesAtom(rows, generatedAt) {
 <updated>${xmlEscape(generatedAt)}</updated>
 <link rel="self" href="${ORIGIN}/status/feeds/changes.atom"/>
 <link rel="alternate" href="${ORIGIN}/status/feeds/changes.json"/>
+<link rel="alternate" type="application/rss+xml" href="${ORIGIN}/status/feeds/changes.rss"/>
 <author><name>NodeWright LLC</name></author>
 ${entries.join("\n")}
 </feed>
+`;
+}
+
+function rfc822(iso) {
+  const ms = Date.parse(iso ?? "");
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toUTCString();
+}
+
+export function changesRss(rows, generatedAt) {
+  const items = (Array.isArray(rows) ? rows : []).map((row) => {
+    const event = feedEvent(row);
+    const href = event.slug ? `${ORIGIN}/status/${encodeURIComponent(event.slug)}` : `${ORIGIN}/status`;
+    const title = `${event.changeType}: ${event.toolName || "(unnamed)"} on ${event.server || "unknown"}`;
+    const guid = `tag:mcp.nodewright.com,2026:tool-change:${event.seenAt}:${event.server}:${event.changeType}:${event.toolName}:${event.toolHash}`;
+    const summary = `${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`;
+    return `<item>
+<title>${xmlEscape(title)}</title>
+<link>${xmlEscape(href)}</link>
+<guid isPermaLink="false">${xmlEscape(guid)}</guid>
+<pubDate>${xmlEscape(rfc822(event.seenAt))}</pubDate>
+<description>${xmlEscape(summary)}</description>
+</item>`;
+  });
+  return `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel>
+<title>NodeWright MCP tool changes</title>
+<link>${ORIGIN}/status/feeds/changes.rss</link>
+<description>${xmlEscape(FEED_NOTICE)}</description>
+<lastBuildDate>${xmlEscape(rfc822(generatedAt))}</lastBuildDate>
+${items.join("\n")}
+</channel>
+</rss>
 `;
 }
