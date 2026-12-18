@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Community install links for the hosted endpoint, under the client name `nodewright`: a short install section at the top of the README, a strip on the HTML landing page, and a compact strip at the top of every `/status` page. Cursor deep link, VS Code deep link, Claude Code one-liner, and copy-paste `mcpServers` JSON. The existing `nodewright-mcp-registry` install buttons and the `GET /` JSON `install` object are unchanged.
+- Independent non-affiliation sentence on the README, the landing page, and `/support`: "Independent project by NodeWright LLC. Not affiliated with the Model Context Protocol project, Anthropic, OpenAI, or GitHub."
+- `llms-install.md` at the repo root: Streamable HTTP endpoint, zero auth, JSON config, and a verification `initialize` call.
+- Landing page footer links the Glama listing already named in the README (`https://glama.ai/mcp/servers/nodewright-llc/mcp-registry`).
 - `check_server_health`: an HTTP 5xx, including 522, sets `reachable` to false. 2xx, 3xx, and 4xx (including 401, 403, and 405) stay reachable. `authHint` is unchanged.
 - README and the landing page cite the official MCP Registry's CC0 1.0 public-domain dedication for server metadata, and that the registry is built for aggregators. NodeWright Registry adds health checks, auth hints, verified-vendor flags, and status feeds on that index.
 - `check_server_health` on the hosted Worker answers a probe of `https://mcp.nodewright.com/mcp` in process (`reachable: true`, `httpStatus: 200`, `authHint: "open"`) instead of fetching its own zone, which Cloudflare answers with HTTP 522. Other URLs are still fetched. The SSRF guard still runs first. Node and the stdio server still fetch that URL for real.

@@ -2,6 +2,7 @@
 // value that reaches HTML goes through esc() or attr(); JSON-LD goes through
 // jsonLd(), which also escapes "<" so registry text can't close the <script>.
 
+import { communityInstall } from "../../remote/community-install.mjs";
 import { ABOUT_URL, GLAMA_URL, ORIGIN, REPO_URL } from "./config.mjs";
 
 const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" };
@@ -75,6 +76,16 @@ export const DISCLAIMER = [
 ];
 
 // head: { title, description, canonical (path), indexable, jsonLd: [] }
+function communityInstallStrip() {
+  const links = communityInstall();
+  return `<nav class="box" aria-label="Install NodeWright">
+<p style="margin:.2rem 0 0"><strong>Install NodeWright</strong></p>
+<p style="margin:.4rem 0"><a class="btn" href="${safeHref(links.cursor)}">Add to Cursor</a><a class="btn" href="${safeHref(links.vscode)}">Install in VS Code</a></p>
+<p class="muted" style="margin:.2rem 0">Claude Code: <code>${esc(links.claudeCode)}</code></p>
+<p class="muted" style="margin:0 0 .2rem">Config: <code>${esc(links.json)}</code></p>
+</nav>`;
+}
+
 export function layout(head, body) {
   const robots = head.indexable ? "index,follow" : "noindex,follow";
   const canonical = `${ORIGIN}${head.canonical}`;
@@ -95,6 +106,7 @@ export function layout(head, body) {
 ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 </head>
 <body>
+${communityInstallStrip()}
 ${body}
 <footer>
 <p>${DISCLAIMER.map(esc).join(" ")}</p>

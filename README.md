@@ -6,6 +6,19 @@ NodeWright Registry is a read-only downstream client of the open official MCP Re
 
 Author: NodeWright LLC. License: MIT.
 
+## Install
+
+One-click install of the hosted Streamable HTTP endpoint `https://mcp.nodewright.com/mcp`. No API key and no sign-in.
+
+- **Cursor:** `cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==`
+- **VS Code:** `vscode:mcp/install?%7B%22name%22%3A%22nodewright%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D`
+- **Claude Code:** `claude mcp add --transport http nodewright https://mcp.nodewright.com/mcp`
+- **Config:** `{"mcpServers":{"nodewright":{"url":"https://mcp.nodewright.com/mcp"}}}`
+
+Independent project by NodeWright LLC. Not affiliated with the Model Context Protocol project, Anthropic, OpenAI, or GitHub.
+
+The same links are on [mcp.nodewright.com](https://mcp.nodewright.com). Other clients, and the `nodewright-mcp-registry` install name, are in [Quick start](#quick-start). Agent-readable steps: [llms-install.md](llms-install.md).
+
 ## Live MCP server status
 
 The Live MCP Server Status & Directory is at https://mcp.nodewright.com/status. It checks whether the remote endpoints of tracked servers from the official MCP Registry answer, as often as every 30 minutes for vendors' own servers, and each page has one-click installs. The scheduled checker also reads each server's tool list (never `tools/call`) and publishes a signed JSON feed and an Atom feed of tool-name changes. Hashes and names only; descriptions are not in the feed. Methodology and opt-out: [docs/status.md](docs/status.md). How to verify a feed: [docs/feed-signing.md](docs/feed-signing.md). To check one server on demand, use the [`check_server_health`](#live-health-checks-with-check_server_health) tool, which still does not read response bodies.
