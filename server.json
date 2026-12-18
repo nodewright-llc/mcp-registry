@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.nodewright-llc/mcp-registry",
-  "title": "MCP Registry Search",
-  "description": "Read-only tools to search, inspect, and live-check servers in the official MCP Registry.",
+  "title": "NodeWright Registry",
+  "description": "NodeWright Registry: verified vendor ranking, SSRF-guarded live endpoint and auth health checks, and status telemetry on the open official MCP Registry. Read-only, no API key.",
   "repository": {
     "url": "https://github.com/nodewright-llc/mcp-registry",
     "source": "github"

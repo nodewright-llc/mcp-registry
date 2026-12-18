@@ -4,7 +4,9 @@
 // Without them (stdio, Node runner) nothing is limited or cached.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { UNTRUSTED_THIRD_PARTY_LABEL } from "../server.mjs";
@@ -187,6 +189,51 @@ test("the rate limit is per client IP and also covers GET /", async () => {
   assert.equal((await handleMcpHttp(request("/", { method: "GET", headers: b }), options)).status, 200);
 });
 
+test("a presented Mcp-Session-Id is limited on its own key and the IP ceiling still applies", async () => {
+  const limiter = fakeLimiter(2);
+  const options = { rateLimit: { limiter } };
+  const headers = { "cf-connecting-ip": "203.0.113.9", "mcp-session-id": "sess-alpha" };
+  assert.equal((await handleMcpHttp(request("/", { method: "GET", headers }), options)).status, 200);
+  assert.equal((await handleMcpHttp(request("/", { method: "GET", headers }), options)).status, 200);
+  const limited = await handleMcpHttp(request("/", { method: "GET", headers }), options);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), String(DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS));
+  // The third request fails on the IP key before the session key is counted again.
+  assert.deepEqual(limiter.keys, [
+    "203.0.113.9",
+    "session:sess-alpha",
+    "203.0.113.9",
+    "session:sess-alpha",
+    "203.0.113.9",
+  ]);
+
+  const otherSession = fakeLimiter(1);
+  const shared = { "cf-connecting-ip": "203.0.113.9" };
+  const first = { ...shared, "mcp-session-id": "sess-one" };
+  const second = { ...shared, "mcp-session-id": "sess-two" };
+  assert.equal((await handleMcpHttp(request("/", { method: "GET", headers: first }), { rateLimit: { limiter: otherSession } })).status, 200);
+  const blocked = await handleMcpHttp(request("/", { method: "GET", headers: second }), { rateLimit: { limiter: otherSession } });
+  assert.equal(blocked.status, 429, "a second session on the same IP still hits the per-IP ceiling");
+});
+
+test("a missing or malformed Mcp-Session-Id does not add a session key", async () => {
+  const limiter = fakeLimiter(5);
+  const options = { rateLimit: { limiter } };
+  const base = { "cf-connecting-ip": "198.51.100.8" };
+  for (const session of [undefined, "", "has space", "a".repeat(129), "semi;colon"]) {
+    const headers = { ...base };
+    if (session !== undefined) headers["mcp-session-id"] = session;
+    assert.equal((await handleMcpHttp(request("/", { method: "GET", headers }), options)).status, 200);
+  }
+  assert.deepEqual(limiter.keys, [
+    "198.51.100.8",
+    "198.51.100.8",
+    "198.51.100.8",
+    "198.51.100.8",
+    "198.51.100.8",
+  ]);
+});
+
 test("a CORS preflight is not counted against the rate limit", async () => {
   const limiter = fakeLimiter(0);
   const res = await handleMcpHttp(request("/mcp", { method: "OPTIONS" }), { rateLimit: { limiter } });
@@ -223,12 +270,44 @@ test("wrangler.toml binds a free rate limiter that the Worker entry uses", () =>
   assert.match(toml, /^namespace_id = "\d+"$/m);
   const limit = Number(toml.match(/^\s*limit = (\d+)$/m)?.[1]);
   const period = Number(toml.match(/^\s*period = (\d+)$/m)?.[1]);
-  assert.ok(limit >= 1, "limit is a positive integer");
+  assert.equal(limit, 600, "per-IP ceiling is 600 requests per period");
+  assert.ok(limit >= 300, "shared AI-host proxies need a ceiling of at least 300 per minute");
   assert.ok(period === 10 || period === 60, "the binding only supports 10 or 60 second periods");
+  assert.match(worker, /ownEndpoint: "https:\/\/mcp\.nodewright\.com\/mcp"/);
   assert.match(worker, /env\?\.MCP_RATE_LIMITER/);
   assert.equal(Number(worker.match(/RATE_LIMIT_PERIOD_SECONDS = (\d+);/)?.[1]), period);
   assert.match(worker, /createRegistryCache\(\)/);
   assert.match(worker, /ctx\.waitUntil/);
+});
+
+function wranglerConfigFiles(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    if (name === "node_modules" || name === ".git") continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) out.push(...wranglerConfigFiles(path));
+    else if (name === "wrangler.toml") out.push(path);
+  }
+  return out;
+}
+
+test("every wrangler.toml with observability.logs sets invocation_logs = false", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const files = wranglerConfigFiles(root);
+  assert.ok(files.length >= 2, "expected the hosted Worker and the status Worker configs");
+  const logged = [];
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    const observability = /\[observability\]/.test(text) || /\[observability\.logs\]/.test(text);
+    if (!observability) continue;
+    assert.match(text, /\[observability\.logs\]/, `${file} enables observability without a logs block`);
+    const section = text.split("[observability.logs]")[1].split(/\n\[/)[0];
+    assert.match(section, /^enabled = true$/m, file);
+    assert.match(section, /^invocation_logs = false$/m, file);
+    assert.doesNotMatch(section, /invocation_logs = true/, file);
+    logged.push(file);
+  }
+  assert.equal(logged.length, files.length, "every wrangler.toml in this repo enables logs and must disable invocation logs");
 });
 
 // --------------------------------------------------------------------- cache

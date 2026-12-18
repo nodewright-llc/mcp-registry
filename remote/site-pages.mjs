@@ -47,44 +47,38 @@ ${body}
 
 export function privacyHtml() {
   return page({
-    title: "Privacy | NodeWright MCP Registry",
-    description: "How the hosted MCP endpoint at mcp.nodewright.com uses personal data, how long it is kept, and what the status checks store.",
+    title: "Privacy | NodeWright Registry",
+    description: "How NodeWright Registry at mcp.nodewright.com uses personal data, how long it is kept, and what the status checks store.",
     body: `<h1>Privacy</h1>
-<p>This page covers the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. The pages use no cookies and no tracking scripts.</p>
+<p>This page covers NodeWright Registry: the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. The pages use no cookies and no tracking scripts.</p>
+<h2>Accounts, tokens, and profiles</h2>
+<p>NodeWright Registry does not collect or store user accounts, authentication tokens, cookies, or personal user profiles. The service has no user accounts or sign-in and does not build personal profiles.</p>
 <h2>How personal data is used</h2>
-<p>The service has no user accounts or sign-in and does not build personal profiles. When someone calls <code>/mcp</code> or visits the site, standard HTTP request metadata (such as IP address and request headers) is processed by Cloudflare to route requests, enforce rate limits, and protect the service. Tool queries are sent to the public official MCP Registry. For <code>check_server_health</code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry.</p>
+<p>When someone calls <code>/mcp</code> or visits the site, standard HTTP request metadata (such as IP address and request headers) is processed by Cloudflare to route requests, enforce rate limits, and protect the service. Tool queries are sent to the public official MCP Registry to run the search or lookup. For <code>check_server_health</code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry, except when that URL is this Worker's own endpoint (<code>https://mcp.nodewright.com/mcp</code>), which is answered in process and is not fetched.</p>
 <h2>How long personal data is retained</h2>
-<p>NodeWright does not knowingly store personal data in its database. A 5-minute search-results cache is kept briefly in memory and in Cloudflare's edge cache. Transient request metadata is kept in memory for short-window rate limiting. Worker request logging is enabled in <code>wrangler.toml</code>, so Cloudflare keeps this Worker's request logs in the NodeWright Cloudflare account according to Cloudflare's retention periods. Email <a href="mailto:support@nodewright.com">support@nodewright.com</a> with any privacy questions or deletion inquiries.</p>
+<p>NodeWright does not knowingly store personal data in its database. A 5-minute search-results cache is kept briefly in memory and in Cloudflare's edge cache. The cache holds registry results, not a user profile. Transient request metadata is kept in memory for short-window rate limiting. Per-request Cloudflare Workers invocation logs are disabled. Both Worker configs set <code>[observability.logs]</code> to <code>enabled = true</code> and <code>invocation_logs = false</code>, so Workers Logs do not record request headers, client IPs, user agents, or session ids. Workers Logs keep only explicit runtime error logs the code writes, uncaught exceptions, and on the status Worker a short run summary, under Cloudflare's retention for those logs. Workers Traces are not enabled. Application code does not write search query text, IP addresses, user agents, or authentication tokens into them. Email <a href="mailto:support@nodewright.com">support@nodewright.com</a> with any privacy questions or deletion inquiries.</p>
 <h2>Hosted MCP endpoint</h2>
-<p>Each <code>tools/call</code> on the hosted endpoint writes one aggregate data point to Cloudflare Workers Analytics Engine. The point contains:</p>
-<ul>
-<li>the tool name</li>
-<li>the lowercased search text: the search query, the server name, or the <code>list_servers</code> filters, with whitespace collapsed, email addresses and token-like strings of 32 or more characters masked, cut to 100 characters</li>
-<li>how many results came back, and whether that number was zero</li>
-<li>how long the tool took, and a status class (ok, input error, not found, registry error, and similar)</li>
-<li>for <code>search_servers</code> only, a number for how closely the best of the top results matched the query</li>
-<li>the package version of the Worker</li>
-</ul>
-<p>The Worker does not set its own expiry on that data point. Cloudflare Workers Analytics Engine keeps each point for up to about 3 months, which is that product's retention, and then deletes it. The search text is not written to D1, to application logs, or to the status database. The code that writes the point never sees the HTTP request.</p>
-<p>That aggregate point does not include IP addresses, request headers, the user agent, cookies, tokens, session ids, or result contents. The rate limiter reads the client IP only to count requests in memory for a short window. That count is not written to a database.</p>
+<p>Each <code>tools/call</code> on the hosted endpoint writes one anonymous aggregate data point to Cloudflare Workers Analytics Engine. The point contains the tool name, how many results came back, whether that number was zero, how long the tool took, a status class (ok, input error, not found, registry error, and similar), a match-quality number for <code>search_servers</code>, and the package version of the Worker. It does not contain search query text, server names, filter strings, IP addresses, request headers, the user agent, cookies, authentication tokens, session ids, or result contents.</p>
+<p>The Worker does not set its own expiry on that data point. Cloudflare Workers Analytics Engine keeps each point for up to about 3 months, which is that product's retention, and then deletes it. Points already stored from before this change may still include a masked search string until that retention ends. New points do not include search query text. The code that writes the point never sees the HTTP request. Nothing from the point is written to D1 or to the status database.</p>
+<p>The rate limiter reads the client IP only to count requests in memory for a short window. When the client sends a well-formed <code>Mcp-Session-Id</code>, that session id is counted in memory for the same window. Those counts are not written to a database.</p>
 <p>The local stdio server (<code>npx -y nodewright-mcp-registry</code>) and the Node runner record nothing.</p>
 <h2>Status checks</h2>
-<p>The status checker reads a tool list from public MCP servers and stores a hash of that list, a hash of each tool's name, title, description, input schema, output schema and annotations, the tool count, the time, and the protocol version. It stores tool names and those hashes. It does not store description text. Details: <a href="/status/about">how checks work</a>.</p>
+<p>The status checker reads a tool list from public MCP servers and stores a hash of that list, a hash of each tool's name, title, description, input schema, output schema and annotations, the tool count, the time, and the protocol version. It stores tool names and those hashes. It does not store description text. A separate Analytics Engine dataset records one point per status cron run: the run kind, probe counts, and wall time. It does not store URLs, IP addresses, or visitor data. Details: <a href="/status/about">how checks work</a>.</p>
 <p>Status pages do not count visitors and do not set cookies.</p>`,
   });
 }
 
 export function termsHtml() {
   return page({
-    title: "Terms | NodeWright MCP Registry",
-    description: "Terms for the hosted MCP endpoint and the status observations: point-in-time checks, no warranty, no security certification.",
+    title: "Terms | NodeWright Registry",
+    description: "Terms for NodeWright Registry and the status observations: point-in-time checks, no warranty, no security certification.",
     body: `<h1>Terms</h1>
-<p>The hosted MCP endpoint and the status pages are provided as-is, with no warranty. NodeWright LLC does not promise that they are complete, current, or fit for any purpose.</p>
+<p>NodeWright Registry, the hosted MCP endpoint, and the status pages are provided as-is, with no warranty. NodeWright LLC does not promise that they are complete, current, or fit for any purpose.</p>
 <h2>Status observations</h2>
 <p>A status result is what an anonymous client saw from Cloudflare's network at the time of that check. It is a point-in-time observation. It is not a security certification, not an audit, and not a statement that a server is safe or unsafe. Do not use a status page or a tool-change record as the only basis for a safety decision.</p>
 <p>Tool names in the change feed are untrusted text supplied by the other server. The feed does not include tool descriptions.</p>
 <h2>Hosted MCP endpoint</h2>
-<p>The endpoint is a read-only view of the official MCP Registry, which is a preview service with no SLA. Names, titles and descriptions returned by the tools are third-party text. NodeWright does not operate the servers the registry lists.</p>
+<p>NodeWright Registry is a read-only downstream client of the official MCP Registry, which is a preview service with no SLA and is published for clients to build on. Names, titles and descriptions returned by the tools are third-party text. NodeWright does not operate the servers the registry lists. Verified vendor labels, live health checks, and status pages are NodeWright's own observations on top of that index.</p>
 <h2>Neutrality</h2>
 <p>No paid placement or paid ranking, ever. Nobody can pay to be listed, ordered, badged, or left out.</p>
 <p>Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Corrections: <a href="/status/corrections">correction log</a>.</p>`,
@@ -93,9 +87,10 @@ export function termsHtml() {
 
 export function supportHtml() {
   return page({
-    title: "Support | NodeWright MCP Registry",
-    description: "Contact NodeWright about the hosted MCP endpoint and the status pages.",
+    title: "Support | NodeWright Registry",
+    description: "Contact NodeWright about NodeWright Registry and the status pages.",
     body: `<h1>Support</h1>
+<p>NodeWright Registry is a downstream client of the open official MCP Registry. The registry publishes its index for clients to use. NodeWright Registry adds verified vendor ranking, SSRF-guarded live endpoint and auth health checks, and continuous status telemetry.</p>
 <p>Email <a href="mailto:support@nodewright.com">support@nodewright.com</a>.</p>
 <p>For a wrong status, or to ask for a correction, you can use that address or <a href="https://github.com/nodewright-llc/mcp-registry/issues/new?template=status-report.yml">open a status report</a>. Corrections are listed on the <a href="/status/corrections">correction log</a>.</p>
 <p>If you run a server and want the checker to stop contacting it, <a href="https://github.com/nodewright-llc/mcp-registry/issues/new?template=status-optout.yml">open an opt-out request</a>. Requests are honored within 48 hours.</p>

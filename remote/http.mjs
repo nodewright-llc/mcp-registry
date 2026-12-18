@@ -197,19 +197,51 @@ function clientKey(request) {
   return request.headers.get("cf-connecting-ip") || "unknown";
 }
 
+// Opaque session ids clients may send. A missing, empty, or odd value is
+// ignored so it cannot be used as an extra key. The per-IP ceiling still applies.
+const SESSION_KEY_RE = /^[A-Za-z0-9._~-]{1,128}$/;
+
+function presentedSessionKey(request) {
+  const raw = request.headers.get("mcp-session-id");
+  if (typeof raw !== "string") return null;
+  const id = raw.trim();
+  if (!SESSION_KEY_RE.test(id)) return null;
+  return `session:${id}`;
+}
+
+function rateLimitedResponse(rateLimit) {
+  const retryAfter =
+    Number.isInteger(rateLimit.retryAfterSeconds) && rateLimit.retryAfterSeconds > 0
+      ? rateLimit.retryAfterSeconds
+      : DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS;
+  return errorResponse(429, -32000, `Rate limit exceeded. Retry after ${retryAfter} seconds.`, {
+    "Retry-After": String(retryAfter),
+  });
+}
+
 // options.rateLimit: { limiter, retryAfterSeconds?, key? }. limiter has
 // limit({ key }) resolving to { success } (Cloudflare's rate-limit binding).
 // Returns a 429 Response when the client is over the limit, otherwise null.
-// A limiter that throws lets the request through (fail open) and is reported
-// to onError: a broken limiter must not take the endpoint down.
+// The per-IP ceiling always applies. When the client sends a well-formed
+// Mcp-Session-Id, that session is counted on its own key as well, at the same
+// limit, so one session cannot exceed the ceiling and rotating the id cannot
+// get past the IP count. A limiter that throws lets the request through (fail
+// open) and is reported to onError: a broken limiter must not take the endpoint down.
 async function checkRateLimit(request, options) {
   const rateLimit = options.rateLimit;
   const limiter = rateLimit?.limiter;
   if (!limiter || typeof limiter.limit !== "function") return null;
-  let outcome;
   try {
     const key = typeof rateLimit.key === "function" ? rateLimit.key(request) : clientKey(request);
-    outcome = await limiter.limit({ key });
+    const outcome = await limiter.limit({ key });
+    if (outcome?.success === false) return rateLimitedResponse(rateLimit);
+    if (typeof rateLimit.key !== "function") {
+      const sessionKey = presentedSessionKey(request);
+      if (sessionKey) {
+        const sessionOutcome = await limiter.limit({ key: sessionKey });
+        if (sessionOutcome?.success === false) return rateLimitedResponse(rateLimit);
+      }
+    }
   } catch (err) {
     try {
       options.onError?.(err);
@@ -218,14 +250,7 @@ async function checkRateLimit(request, options) {
     }
     return null;
   }
-  if (outcome?.success !== false) return null;
-  const retryAfter =
-    Number.isInteger(rateLimit.retryAfterSeconds) && rateLimit.retryAfterSeconds > 0
-      ? rateLimit.retryAfterSeconds
-      : DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS;
-  return errorResponse(429, -32000, `Rate limit exceeded. Retry after ${retryAfter} seconds.`, {
-    "Retry-After": String(retryAfter),
-  });
+  return null;
 }
 
 async function handlePost(request, deadlineMs, options) {
@@ -262,6 +287,7 @@ async function handlePost(request, deadlineMs, options) {
   if (options.registryCache) coreOptions.cache = options.registryCache;
   if (options.resultCache) coreOptions.resultCache = options.resultCache;
   if (typeof options.resolveHost === "function") coreOptions.resolveHost = options.resolveHost;
+  if (typeof options.ownEndpoint === "string" && options.ownEndpoint) coreOptions.ownEndpoint = options.ownEndpoint;
   // At most one analytics event per tools/call. The event is built from the
   // tool name, its arguments, the result and the timing only, never from the
   // Request (remote/analytics.mjs).
@@ -330,7 +356,8 @@ function infoResponse(request, method) {
     {
       name: "mcp-registry",
       version: getPackageVersion(),
-      description: "Read-only MCP server for the official MCP Registry. Connect an MCP client to the endpoint below.",
+      description:
+        "NodeWright Registry: verified vendor ranking, SSRF-guarded live health checks, and status telemetry on the official MCP Registry. Connect an MCP client to the endpoint below.",
       endpoint,
       transport: "streamable-http",
       protocolVersion: PROTOCOL_VERSION,
@@ -390,6 +417,8 @@ function museChallengeResponse(method) {
 // Worker passes it, and only when its MCP_ANALYTICS binding exists.
 // options.resolveHost(hostname) lets check_server_health refuse hostnames that
 // resolve to private addresses (remote/node.mjs passes one).
+// options.ownEndpoint, when set by the hosted Worker, makes a health probe of
+// that exact URL an in-process success instead of a same-zone self-fetch.
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
   try {

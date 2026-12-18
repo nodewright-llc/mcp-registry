@@ -13,10 +13,12 @@ import {
   blockedAddressReason,
   blockedReason,
   createProbeCache,
+  isOwnHostedEndpoint,
   parseIpv6,
   probeRemotes,
 } from "../lib/health.mjs";
 
+const OWN_ENDPOINT = "https://mcp.nodewright.com/mcp";
 const OFFICIAL_META = "io.modelcontextprotocol.registry/official";
 const REGISTRY_ORIGIN = "https://registry.modelcontextprotocol.io";
 
@@ -81,7 +83,13 @@ function check(args, options = {}) {
 test("tools/list has check_server_health with read-only annotations and a required name", async () => {
   const tool = TOOLS.find((t) => t.name === "check_server_health");
   assert.ok(tool);
-  assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  assert.deepEqual(tool.annotations, {
+    title: "Check MCP server health",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  });
   assert.deepEqual(tool.inputSchema.required, ["name"]);
   assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(), ["name", "version"]);
   assert.match(tool.description, /never takes a URL from you/);
@@ -94,7 +102,13 @@ test("tools/list has check_server_health with read-only annotations and a requir
     }),
   );
   const listed = (await res.json()).result.tools.find((t) => t.name === "check_server_health");
-  assert.deepEqual(listed.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  assert.deepEqual(listed.annotations, {
+    title: "Check MCP server health",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  });
 });
 
 // ------------------------------------------------------------------- SSRF
@@ -268,8 +282,38 @@ test("401 with WWW-Authenticate Bearer is oauth; plain 401 and 403 are auth_requ
     await withMockFetch(w.mock, async () => {
       const [remote] = payloadOf(await check({ name: "io.github.someone/demo" })).remotes;
       assert.equal(remote.authHint, hint, `${status} ${JSON.stringify(headers)}`);
-      assert.equal(remote.reachable, true);
+      assert.equal(remote.reachable, status < 500, String(status));
       assert.equal(remote.httpStatus, status);
+    });
+  }
+});
+
+test("HTTP 5xx is not reachable; 2xx, 3xx, and 4xx are", async () => {
+  const cases = [
+    [200, true, "open"],
+    [204, true, "open"],
+    [302, true, "redirect"],
+    [401, true, "auth_required"],
+    [403, true, "auth_required"],
+    [405, true, "http_error"],
+    [429, true, "http_error"],
+    [500, false, "http_error"],
+    [503, false, "http_error"],
+    [522, false, "http_error"],
+  ];
+  for (const [status, reachable, hint] of cases) {
+    const w = world(
+      entry("io.github.someone/demo", [{ type: "streamable-http", url: "https://mcp.example.com/mcp" }]),
+      async () => new Response(null, { status, headers: status === 302 ? { location: "https://other.example/mcp" } : {} }),
+    );
+    await withMockFetch(w.mock, async () => {
+      const body = payloadOf(await check({ name: "io.github.someone/demo" }));
+      const [remote] = body.remotes;
+      assert.equal(remote.httpStatus, status, String(status));
+      assert.equal(remote.authHint, hint, String(status));
+      assert.equal(remote.reachable, reachable, String(status));
+      assert.equal(body.summary.reachable, reachable ? 1 : 0, String(status));
+      assert.equal(body.summary.probed, 1, String(status));
     });
   }
 });
@@ -424,6 +468,100 @@ test("a server with no remotes returns a clear note, not an error", async () => 
     assert.equal(body.summary.listed, 0);
     assert.equal(w.probes.length, 0);
   });
+});
+
+test("isOwnHostedEndpoint matches only the configured https /mcp URL", () => {
+  assert.equal(isOwnHostedEndpoint(OWN_ENDPOINT, OWN_ENDPOINT), true);
+  assert.equal(isOwnHostedEndpoint("https://mcp.nodewright.com/mcp/", OWN_ENDPOINT), true);
+  assert.equal(isOwnHostedEndpoint("https://MCP.Nodewright.com/mcp?x=1", OWN_ENDPOINT), true);
+  assert.equal(isOwnHostedEndpoint("https://mcp.nodewright.com./mcp", OWN_ENDPOINT), true);
+  assert.equal(isOwnHostedEndpoint(OWN_ENDPOINT, undefined), false);
+  assert.equal(isOwnHostedEndpoint("https://mcp.example.com/mcp", OWN_ENDPOINT), false);
+  assert.equal(isOwnHostedEndpoint("https://mcp.nodewright.com/health", OWN_ENDPOINT), false);
+  assert.equal(isOwnHostedEndpoint("https://mcp.nodewright.com:8443/mcp", OWN_ENDPOINT), false);
+  assert.equal(isOwnHostedEndpoint("http://mcp.nodewright.com/mcp", OWN_ENDPOINT), false);
+  assert.equal(isOwnHostedEndpoint("https://127.0.0.1/mcp", "https://127.0.0.1/mcp"), true);
+});
+
+test("the hosted worker answers a probe of its own endpoint in process", async () => {
+  const remotes = [{ type: "streamable-http", url: OWN_ENDPOINT }];
+  const w = world(entry("io.github.nodewright-llc/mcp-registry", remotes), async () => {
+    throw new Error("self fetch");
+  });
+  const cache = createProbeCache();
+  await withMockFetch(w.mock, async () => {
+    const body = payloadOf(
+      await check({ name: "io.github.nodewright-llc/mcp-registry" }, { ownEndpoint: OWN_ENDPOINT, probeCache: cache }),
+    );
+    assert.equal(w.probes.length, 0);
+    assert.equal(body.official, true);
+    assert.deepEqual(body.officialVendors, ["nodewright"]);
+    assert.equal(body.publisher, "github.com/nodewright-llc");
+    const remote = body.remotes[0];
+    assert.equal(remote.url, OWN_ENDPOINT);
+    assert.equal(remote.reachable, true);
+    assert.equal(remote.httpStatus, 200);
+    assert.equal(remote.authHint, "open");
+    assert.equal(remote.redirectHost, null);
+    assert.equal(remote.cached, false);
+    assert.equal(typeof remote.latencyMs, "number");
+    assert.ok(remote.latencyMs >= 0 && remote.latencyMs < 1000);
+    assert.equal(body.summary.reachable, 1);
+    assert.equal(body.summary.probed, 1);
+
+    const again = payloadOf(
+      await check({ name: "io.github.nodewright-llc/mcp-registry" }, { ownEndpoint: OWN_ENDPOINT, probeCache: cache }),
+    );
+    assert.equal(again.remotes[0].cached, true);
+    assert.equal(again.remotes[0].httpStatus, 200);
+    assert.equal(w.probes.length, 0);
+  });
+});
+
+test("without ownEndpoint the hosted URL is fetched, and other URLs still are", async () => {
+  const external = "https://mcp.example.com/mcp";
+  const fetched = world(
+    entry("io.github.nodewright-llc/mcp-registry", [{ type: "streamable-http", url: OWN_ENDPOINT }]),
+    async () => json({ jsonrpc: "2.0", id: 1, result: {} }),
+  );
+  await withMockFetch(fetched.mock, async () => {
+    const body = payloadOf(await check({ name: "io.github.nodewright-llc/mcp-registry" }));
+    assert.deepEqual(fetched.probes.map((probe) => probe.url), [OWN_ENDPOINT]);
+    assert.equal(body.official, true);
+    assert.equal(body.remotes[0].authHint, "open");
+  });
+
+  const other = world(
+    entry("io.github.someone/demo", [
+      { type: "streamable-http", url: external },
+      { type: "streamable-http", url: "https://mcp.nodewright.com/health" },
+    ]),
+    async () => json({ jsonrpc: "2.0", id: 1, result: {} }),
+  );
+  await withMockFetch(other.mock, async () => {
+    const body = payloadOf(await check({ name: "io.github.someone/demo" }, { ownEndpoint: OWN_ENDPOINT }));
+    assert.deepEqual(other.probes.map((probe) => probe.url), [external, "https://mcp.nodewright.com/health"]);
+    assert.equal(body.remotes.every((remote) => remote.authHint === "open"), true);
+  });
+});
+
+test("the own-endpoint short-circuit never skips the SSRF guard", async () => {
+  const remotes = [{ type: "streamable-http", url: "https://127.0.0.1/mcp" }];
+  const w = world(entry("io.github.someone/demo", remotes), async () => json({}));
+  await withMockFetch(w.mock, async () => {
+    const body = payloadOf(
+      await check({ name: "io.github.someone/demo" }, { ownEndpoint: "https://127.0.0.1/mcp" }),
+    );
+    assert.equal(body.remotes[0].authHint, "blocked");
+    assert.match(body.remotes[0].blockedReason, /loopback/);
+    assert.equal(w.probes.length, 0);
+  });
+});
+
+test("nodewright is official for its exact namespace and a look-alike is not", () => {
+  assert.deepEqual(officialVendorsOf("io.github.nodewright-llc/mcp-registry"), ["nodewright"]);
+  assert.deepEqual(officialVendorsOf("io.github.nodewright/mcp-registry"), []);
+  assert.deepEqual(officialVendorsOf("io.github.nodewright-llc/mcp-registry-test"), []);
 });
 
 test("official and officialVendors follow the exact allowlisted namespace rule", async () => {

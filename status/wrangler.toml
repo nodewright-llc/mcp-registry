@@ -25,8 +25,15 @@ routes = [
   { pattern = "mcp.nodewright.com/robots.txt", zone_name = "nodewright.com" },
 ]
 
+# Same Workers Logs setting as the /mcp Worker: console errors and
+# uncaught exceptions only. invocation_logs defaults to true and would
+# record request headers, client IP, user agent, and session id.
 [observability]
 enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
 
 [triggers]
 # */5: probe due remotes (<= 40 fetches per run). 17 3: daily rollup, prune,

@@ -15,10 +15,8 @@ import {
   MATCH_NONE_RECORDED,
   MATCH_SUBSTRING,
   MATCH_WORDS,
-  MAX_QUERY_CHARS,
   createAnalytics,
   matchTierOf,
-  normalizeQuery,
   toolEvent,
 } from "../remote/analytics.mjs";
 
@@ -116,7 +114,8 @@ test("a tools/call records tool, normalized query, result count, zero flag, late
   const [point] = dataset.points;
   assert.deepEqual(Object.keys(point).sort(), ["blobs", "doubles", "indexes"]);
   assert.deepEqual(point.indexes, ["search_servers"]);
-  assert.deepEqual(point.blobs, ["search_servers", "new relic", "ok", pkg.version]);
+  assert.deepEqual(point.blobs, ["search_servers", "", "ok", pkg.version]);
+  assert.equal(JSON.stringify(point).toLowerCase().includes("new relic"), false);
   assert.equal(point.doubles.length, 5);
   assert.equal(point.doubles[0], 2, "result count");
   assert.ok(point.doubles[1] >= 0, "latency_ms");
@@ -145,13 +144,24 @@ test("recorded data never contains the IP, headers, user agent, auth token, cook
   await waitUntil.drain();
   assert.equal(dataset.points.length, 4);
   const dump = JSON.stringify(dataset.points).toLowerCase();
-  for (const secret of [CLIENT_IP, SECRET_TOKEN, SESSION_ID, USER_AGENT, COOKIE, "alice", "bearer", "mcp.example"]) {
+  for (const secret of [
+    CLIENT_IP,
+    SECRET_TOKEN,
+    SESSION_ID,
+    USER_AGENT,
+    COOKIE,
+    "alice",
+    "bearer",
+    "mcp.example",
+    "newrelic",
+    "com.newrelic",
+  ]) {
     assert.equal(dump.includes(secret.toLowerCase()), false, `leaked ${secret}`);
   }
   for (const point of dataset.points) {
     assert.equal(point.blobs.length, 4);
+    assert.equal(point.blobs[1], "", "query text is not stored");
     assert.equal(point.doubles.length, 5);
-    for (const blob of point.blobs) assert.ok(Array.from(blob).length <= MAX_QUERY_CHARS);
   }
   // The analytics module never touches a Request or its headers.
   const source = readFileSync(new URL("../remote/analytics.mjs", import.meta.url), "utf8");
@@ -168,11 +178,13 @@ test("zero results, input errors, and not-found lookups get their own flags and 
     await handleMcpHttp(call("get_server", { name: "io.github.someone/missing" }), { analytics });
   });
   const [zero, input, missing] = dataset.points;
-  assert.deepEqual(zero.blobs.slice(0, 3), ["search_servers", "nothing-matches", "ok"]);
+  assert.deepEqual(zero.blobs.slice(0, 3), ["search_servers", "", "ok"]);
+  assert.equal(JSON.stringify(zero).includes("nothing-matches"), false);
   assert.deepEqual(zero.doubles.filter((_, i) => i !== 1), [0, 1, 0, MATCH_NO_RESULTS]);
-  assert.deepEqual(input.blobs.slice(0, 3), ["search_servers", "ab", "input_error"]);
+  assert.deepEqual(input.blobs.slice(0, 3), ["search_servers", "", "input_error"]);
   assert.deepEqual(input.doubles.filter((_, i) => i !== 1), [0, 0, 1, MATCH_NONE_RECORDED]);
-  assert.deepEqual(missing.blobs.slice(0, 3), ["get_server", "io.github.someone/missing", "not_found"]);
+  assert.deepEqual(missing.blobs.slice(0, 3), ["get_server", "", "not_found"]);
+  assert.equal(JSON.stringify(missing).includes("missing"), false);
   assert.equal(missing.doubles[3], 1);
   assert.equal(missing.doubles[4], MATCH_NONE_RECORDED, "only search_servers gets a match tier");
 });
@@ -242,7 +254,8 @@ test("a request past the deadline is recorded once with status deadline", async 
     },
   );
   assert.equal(dataset.points.length, 1);
-  assert.deepEqual(dataset.points[0].blobs.slice(0, 3), ["search_servers", "slowquery", "deadline"]);
+  assert.deepEqual(dataset.points[0].blobs.slice(0, 3), ["search_servers", "", "deadline"]);
+  assert.equal(JSON.stringify(dataset.points[0]).includes("slowquery"), false);
   assert.equal(dataset.points[0].doubles[3], 1);
 });
 
@@ -259,14 +272,21 @@ test("non-tool requests are not recorded", async () => {
   assert.equal(dataset.points.length, 0);
 });
 
-test("queries are lowercased, whitespace-collapsed, masked and truncated to 100 characters", () => {
-  assert.equal(normalizeQuery("  New\n\tRelic   MCP "), "new relic mcp");
-  assert.equal(normalizeQuery("x".repeat(500)).length, 100);
-  assert.equal(Array.from(normalizeQuery("👍".repeat(150))).length, 100);
-  assert.equal(normalizeQuery("mail alice@example.com please"), "mail [email] please");
-  assert.equal(normalizeQuery("key ghp_abcdefghijklmnopqrstuvwxyz0123456789"), "key [token]");
-  assert.equal(normalizeQuery("io.github.nodewright-llc/mcp-registry"), "io.github.nodewright-llc/mcp-registry");
-  assert.equal(normalizeQuery(undefined), "");
+test("tool events keep counts and match tier and store no query text", () => {
+  const searchEvent = toolEvent({
+    tool: "search_servers",
+    args: { query: "  New \t Relic  " },
+    payload: {
+      servers: [{ name: "com.newrelic/mcp-server", official: true }],
+      count: 1,
+      officialFor: "newrelic",
+    },
+    status: "ok",
+    latencyMs: 12.6,
+  });
+  assert.equal(searchEvent.query, "");
+  assert.equal(searchEvent.matchTier, MATCH_EXACT);
+  assert.equal(JSON.stringify(searchEvent).toLowerCase().includes("new relic"), false);
   const listEvent = toolEvent({
     tool: "list_servers",
     args: { namespace: "COM.Stripe", updated_since: "2026-12-01T00:00:00Z" },
@@ -276,7 +296,7 @@ test("queries are lowercased, whitespace-collapsed, masked and truncated to 100 
   });
   assert.deepEqual(listEvent, {
     tool: "list_servers",
-    query: "namespace:com.stripe updated_since:2026-12-01t00:00:00z",
+    query: "",
     status: "ok",
     resultCount: 3,
     zeroResult: false,
@@ -284,7 +304,10 @@ test("queries are lowercased, whitespace-collapsed, masked and truncated to 100 
     latencyMs: 13,
     matchTier: MATCH_NONE_RECORDED,
   });
-  assert.equal(toolEvent({ tool: "Weird Tool <script>", args: {}, status: "deadline" }).tool, "unknown");
+  assert.equal(JSON.stringify(listEvent).toLowerCase().includes("stripe"), false);
+  const weird = toolEvent({ tool: "Weird Tool <script>", args: { query: "secret-word" }, status: "deadline" });
+  assert.equal(weird.tool, "unknown");
+  assert.equal(weird.query, "");
 });
 
 test("stdio and the npm package collect nothing; only the Worker wires the optional binding", () => {
