@@ -28,6 +28,12 @@ const HEALTH_PATH = "/health";
 // The body is the exact token, with no extra whitespace or HTML.
 const OPENAI_APPS_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
 const OPENAI_APPS_CHALLENGE_BODY = "6wXXW40h20MFqZiDBvYlqcRAbCXkgJFzfRTsLaIfErI";
+// Static file Meta fetches to verify an MCP server directory submission.
+// The body is the exact challenge line, with no extra whitespace or HTML.
+const MUSE_CHALLENGE_PATH =
+  "/.well-known/muse-challenge/efcd792e82c5a52108017a523a4a89da81f9966be69f88eb7b3a3a9bae7fa061";
+const MUSE_CHALLENGE_BODY =
+  "muse-challenge=efcd792e82c5a52108017a523a4a89da81f9966be69f88eb7b3a3a9bae7fa061";
 // GET / and GET /health are static: no registry fetch, no tool call. A short
 // public max-age lets browsers and any cache in front reuse them. (On Workers
 // each request that reaches the Worker still counts as one invocation.)
@@ -362,13 +368,20 @@ function openaiAppsChallengeResponse(method) {
   });
 }
 
+function museChallengeResponse(method) {
+  return new Response(method === "HEAD" ? null : MUSE_CHALLENGE_BODY, {
+    status: 200,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
 // options.deadlineMs overrides the whole-request deadline (tests use a short one).
 // options.onError(err) is called with an unexpected error before the generic 500
 // answer, which never includes the error's details (remote/node.mjs logs it).
 // options.rateLimit ({ limiter, retryAfterSeconds }) answers 429 with
 // Retry-After when the limiter refuses the client. A CORS preflight and the
-// static pages (/privacy, /terms, /support, and the OpenAI challenge file)
-// do not count. options.registryCache (remote/registry-cache.mjs
+// static pages (/privacy, /terms, /support, and the OpenAI and Muse challenge
+// files) do not count. options.registryCache (remote/registry-cache.mjs
 // createRegistryCache().forRequest()) caches registry responses for tools/call,
 // and options.resultCache (createSearchResultCache().forRequest()) caches
 // finished search_servers results. remote/worker.mjs passes all three; without
@@ -388,6 +401,7 @@ async function handleMcpHttp(request, options = {}) {
 
     if (method === "GET" || method === "HEAD") {
       if (path === OPENAI_APPS_CHALLENGE_PATH) return openaiAppsChallengeResponse(method);
+      if (path === MUSE_CHALLENGE_PATH) return museChallengeResponse(method);
       const siteHtml = sitePage(path);
       if (siteHtml) {
         return new Response(method === "HEAD" ? null : siteHtml, {

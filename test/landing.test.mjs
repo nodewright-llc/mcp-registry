@@ -187,6 +187,32 @@ test("GET /.well-known/openai-apps-challenge returns the exact token as plain te
   assert.equal(await limited.text(), token);
 });
 
+test("GET /.well-known/muse-challenge/<token> returns the exact line as plain text", async () => {
+  const token = "efcd792e82c5a52108017a523a4a89da81f9966be69f88eb7b3a3a9bae7fa061";
+  const bodyText = `muse-challenge=${token}`;
+  const url = `https://mcp.nodewright.com/.well-known/muse-challenge/${token}`;
+  await withNoFetch(async () => {
+    const res = await handleMcpHttp(new Request(url));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("location"), null);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8");
+    const body = await res.text();
+    assert.equal(body, bodyText);
+    assert.doesNotMatch(body, /<|\s/);
+  });
+  const head = await handleMcpHttp(new Request(url, { method: "HEAD" }));
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("location"), null);
+  assert.equal(head.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await head.text(), "");
+  const limited = await handleMcpHttp(new Request(url), {
+    rateLimit: { limiter: { async limit() { return { success: false }; } } },
+  });
+  assert.equal(limited.status, 200);
+  assert.equal(limited.headers.get("location"), null);
+  assert.equal(await limited.text(), bodyText);
+});
+
 test("GET /health is static JSON with a short public cache", async () => {
   assert.equal(HEALTH_PATH, "/health");
   await withNoFetch(async () => {
