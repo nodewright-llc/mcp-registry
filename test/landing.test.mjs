@@ -96,6 +96,10 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
     assert.match(html, /600 requests per minute per client IP/);
     assert.match(html, /Search query text is not stored/);
     assert.match(html, /verified vendor ranking/);
+    assert.match(html, /CC0 1\.0 public-domain dedication/);
+    assert.match(html, /built for registry aggregators/);
+    assert.match(html, /https:\/\/modelcontextprotocol\.io\/registry\/terms-of-service/);
+    assert.match(html, /https:\/\/modelcontextprotocol\.io\/registry\/registry-aggregators/);
     assert.match(html, /<h2>Example prompts<\/h2>/);
     for (const prompt of [
       "Find the official Stripe MCP server and tell me who publishes it.",

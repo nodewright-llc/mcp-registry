@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `check_server_health`: an HTTP 5xx, including 522, sets `reachable` to false. 2xx, 3xx, and 4xx (including 401, 403, and 405) stay reachable. `authHint` is unchanged.
+- README and the landing page cite the official MCP Registry's CC0 1.0 public-domain dedication for server metadata, and that the registry is built for aggregators. NodeWright Registry adds health checks, auth hints, verified-vendor flags, and status feeds on that index.
 - `check_server_health` on the hosted Worker answers a probe of `https://mcp.nodewright.com/mcp` in process (`reachable: true`, `httpStatus: 200`, `authHint: "open"`) instead of fetching its own zone, which Cloudflare answers with HTTP 522. Other URLs are still fetched. The SSRF guard still runs first. Node and the stdio server still fetch that URL for real.
 - `io.github.nodewright-llc` is an official vendor namespace for the query `nodewright`. Proof: this repository's GitHub org `nodewright-llc` is the login the registry verifies for that namespace, and `io.github.nodewright-llc/mcp-registry` is the server this repo publishes.
 - Hosted rate limit is 600 requests per 60 seconds per client IP per Cloudflare location (was 60). A well-formed `Mcp-Session-Id` is counted on its own key at the same limit. The per-IP ceiling still applies, so rotating the session id does not raise the limit. HTTP 429 and `Retry-After: 60` are unchanged.

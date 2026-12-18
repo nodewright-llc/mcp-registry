@@ -282,8 +282,38 @@ test("401 with WWW-Authenticate Bearer is oauth; plain 401 and 403 are auth_requ
     await withMockFetch(w.mock, async () => {
       const [remote] = payloadOf(await check({ name: "io.github.someone/demo" })).remotes;
       assert.equal(remote.authHint, hint, `${status} ${JSON.stringify(headers)}`);
-      assert.equal(remote.reachable, true);
+      assert.equal(remote.reachable, status < 500, String(status));
       assert.equal(remote.httpStatus, status);
+    });
+  }
+});
+
+test("HTTP 5xx is not reachable; 2xx, 3xx, and 4xx are", async () => {
+  const cases = [
+    [200, true, "open"],
+    [204, true, "open"],
+    [302, true, "redirect"],
+    [401, true, "auth_required"],
+    [403, true, "auth_required"],
+    [405, true, "http_error"],
+    [429, true, "http_error"],
+    [500, false, "http_error"],
+    [503, false, "http_error"],
+    [522, false, "http_error"],
+  ];
+  for (const [status, reachable, hint] of cases) {
+    const w = world(
+      entry("io.github.someone/demo", [{ type: "streamable-http", url: "https://mcp.example.com/mcp" }]),
+      async () => new Response(null, { status, headers: status === 302 ? { location: "https://other.example/mcp" } : {} }),
+    );
+    await withMockFetch(w.mock, async () => {
+      const body = payloadOf(await check({ name: "io.github.someone/demo" }));
+      const [remote] = body.remotes;
+      assert.equal(remote.httpStatus, status, String(status));
+      assert.equal(remote.authHint, hint, String(status));
+      assert.equal(remote.reachable, reachable, String(status));
+      assert.equal(body.summary.reachable, reachable ? 1 : 0, String(status));
+      assert.equal(body.summary.probed, 1, String(status));
     });
   }
 });
