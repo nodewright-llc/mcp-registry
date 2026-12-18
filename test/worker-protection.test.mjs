@@ -4,7 +4,9 @@
 // Without them (stdio, Node runner) nothing is limited or cached.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { UNTRUSTED_THIRD_PARTY_LABEL } from "../server.mjs";
@@ -276,6 +278,36 @@ test("wrangler.toml binds a free rate limiter that the Worker entry uses", () =>
   assert.equal(Number(worker.match(/RATE_LIMIT_PERIOD_SECONDS = (\d+);/)?.[1]), period);
   assert.match(worker, /createRegistryCache\(\)/);
   assert.match(worker, /ctx\.waitUntil/);
+});
+
+function wranglerConfigFiles(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    if (name === "node_modules" || name === ".git") continue;
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) out.push(...wranglerConfigFiles(path));
+    else if (name === "wrangler.toml") out.push(path);
+  }
+  return out;
+}
+
+test("every wrangler.toml with observability.logs sets invocation_logs = false", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const files = wranglerConfigFiles(root);
+  assert.ok(files.length >= 2, "expected the hosted Worker and the status Worker configs");
+  const logged = [];
+  for (const file of files) {
+    const text = readFileSync(file, "utf8");
+    const observability = /\[observability\]/.test(text) || /\[observability\.logs\]/.test(text);
+    if (!observability) continue;
+    assert.match(text, /\[observability\.logs\]/, `${file} enables observability without a logs block`);
+    const section = text.split("[observability.logs]")[1].split(/\n\[/)[0];
+    assert.match(section, /^enabled = true$/m, file);
+    assert.match(section, /^invocation_logs = false$/m, file);
+    assert.doesNotMatch(section, /invocation_logs = true/, file);
+    logged.push(file);
+  }
+  assert.equal(logged.length, files.length, "every wrangler.toml in this repo enables logs and must disable invocation logs");
 });
 
 // --------------------------------------------------------------------- cache

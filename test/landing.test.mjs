@@ -159,10 +159,12 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
       assert.match(html, /NodeWright does not knowingly store personal data in its database/);
       assert.match(html, /5-minute search-results cache is kept briefly in memory and in Cloudflare's edge cache/);
       assert.match(html, /Transient request metadata is kept in memory for short-window rate limiting/);
-      assert.match(
-        html,
-        /Worker request logging is enabled in <code>wrangler\.toml<\/code>, so Cloudflare keeps this Worker's request logs in the NodeWright Cloudflare account according to Cloudflare's retention periods/,
-      );
+      assert.match(html, /Per-request Cloudflare Workers invocation logs are disabled/);
+      assert.match(html, /invocation_logs = false/);
+      assert.match(html, /do not record request headers, client IPs, user agents, or session ids/);
+      assert.match(html, /explicit runtime error logs the code writes/);
+      assert.match(html, /uncaught exceptions/);
+      assert.match(html, /status Worker a short run summary/);
       assert.match(html, /support@nodewright\.com/);
       assert.match(html, /privacy questions or deletion inquiries/);
       assert.match(html, /does not collect or store user accounts, authentication tokens, cookies, or personal user profiles/);
@@ -170,7 +172,9 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
       assert.match(html, /Points already stored from before this change may still include a masked search string/);
       assert.match(html, /New points do not include search query text/);
       assert.match(html, /Application code does not write search query text/);
-      assert.match(html, /\[observability\] enabled = true/);
+      assert.match(html, /\[observability\.logs\]/);
+      assert.match(html, /enabled = true/);
+      assert.doesNotMatch(html, /invocation records: request method, URL, status/);
       assert.doesNotMatch(html, /lowercased search text/);
       assert.doesNotMatch(html, /\u2013|\u2014/);
     }

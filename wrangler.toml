@@ -9,8 +9,17 @@ compatibility_date = "2025-12-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
+# Workers Logs for console errors and uncaught exceptions only.
+# observability.enabled is shorthand for logs.enabled. invocation_logs
+# defaults to true and records request headers, client IP, user agent,
+# and Mcp-Session-Id. Keep it false.
+# https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs
 [observability]
 enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
 
 # Free rate limiting (Workers Rate Limiting binding, wrangler 4.36.0+): at most
 # 600 requests per 60 seconds per client IP (CF-Connecting-IP), counted in each

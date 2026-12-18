@@ -29,7 +29,7 @@ Rows written before query text was removed may still have a masked string in `bl
 
 The rate limiter still reads the client IP, and a well-formed `Mcp-Session-Id` when the client sends one, to count requests for a short window. Those counts are not stored by this project.
 
-Workers Logs are on (`[observability] enabled = true` in `wrangler.toml`). They are invocation records: method, URL, status, and application error messages. Application code does not write search query text into them.
+Workers Logs stay on for explicit runtime logs the code writes (`console.error`, and on the status Worker a short run summary) and for uncaught exceptions. Both `wrangler.toml` files set `[observability.logs]` `enabled = true` and `invocation_logs = false`. Per-request invocation logs are disabled, so Workers Logs do not record request headers, client IPs (`cf-connecting-ip`), user agents, or `Mcp-Session-Id`. Workers Traces are not enabled. Application code does not write search query text into these logs. The anonymous aggregate counters above are the only tool-call telemetry, and they do not include search query text.
 
 ## Setup at deploy time
 
