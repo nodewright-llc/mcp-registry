@@ -1,8 +1,8 @@
-# MCP Registry
+# NodeWright Registry
 
 [![nodewright-llc/mcp-registry MCP server](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry/badges/score.svg)](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry) [![mcptry](https://mcptry.com/badge/io.github.nodewright-llc/mcp-registry)](https://mcptry.com/servers/io.github.nodewright-llc/mcp-registry) [![MCP Registry Search — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-nodewright-llc-mcp-registry?utm_source=badge)
 
-Read-only MCP server for the official MCP Registry at https://registry.modelcontextprotocol.io: search, browse, and inspect servers, and live-check their remote endpoints. The registry is in preview and has no SLA. This server does not publish anything, and it needs no API key.
+NodeWright Registry is a read-only downstream client of the open official MCP Registry at https://registry.modelcontextprotocol.io. That registry publishes its index for clients to build on, and it is in preview with no SLA. On that index, NodeWright Registry adds verified vendor ranking, SSRF-guarded live checks of a server's remote endpoint and whether it requires a sign-in, and continuous status telemetry. This server does not publish anything, and it needs no API key.
 
 Author: NodeWright LLC. License: MIT.
 
@@ -18,7 +18,14 @@ The fastest way is the hosted endpoint: nothing to install, no API key, no sign-
 https://mcp.nodewright.com/mcp
 ```
 
-It uses Streamable HTTP and is rate-limited to 60 requests per minute per client IP. It records anonymous aggregate query analytics. See [Privacy](#privacy) and [Remote endpoint](#remote-endpoint-streamable-http) for details.
+It uses Streamable HTTP and is rate-limited to 600 requests per minute per client IP. It records anonymous aggregate operational telemetry and does not store search query text. See [Privacy](#privacy) and [Remote endpoint](#remote-endpoint-streamable-http) for details.
+
+### Example prompts
+
+- Find the official Stripe MCP server and tell me who publishes it.
+- What versions of com.stripe/mcp have been published?
+- List the latest MCP servers published under the com.cloudflare namespace.
+- Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.
 
 ### One-click install (remote, no Node.js needed)
 
@@ -151,9 +158,11 @@ SSRF protection: a remote is `blocked` unless it is `https:` on port 443 or 8443
 
 ## Privacy
 
-The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the lowercased search text (the query, server name, or filters, with whitespace collapsed, emails and 32+ character token-like strings masked, cut to 100 characters), the result count, a zero-result flag, the latency, a status class, and (for `search_servers`) a match tier. It never records IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry`) and the Node runner record nothing.
+NodeWright Registry does not collect or store user accounts, authentication tokens, cookies, or personal user profiles.
 
-The Worker does not set its own expiry. Cloudflare Workers Analytics Engine keeps each data point for up to about 3 months, which is that product's retention, and then deletes it. The search text is not written anywhere else by this project. The rate limiter reads the client IP to count requests and does not store it.
+The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the result count, a zero-result flag, the latency, a status class, and (for `search_servers`) a match tier. It does not record search query text, server names, filter strings, IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry`) and the Node runner record nothing.
+
+The Worker does not set its own expiry. Cloudflare Workers Analytics Engine keeps each data point for up to about 3 months, which is that product's retention, and then deletes it. Points already stored may still include a masked search string until that retention ends. New points do not. `[observability] enabled = true` in `wrangler.toml` leaves Workers Logs on. Those logs are invocation records (method, URL, status, and application error messages). Application code does not write search query text into them. The rate limiter reads the client IP, and a well-formed `Mcp-Session-Id` when the client sends one, only to count requests for a short window. Those counts are not stored in a database.
 
 On the site: [Privacy](https://mcp.nodewright.com/privacy), [Terms](https://mcp.nodewright.com/terms), [Support](https://mcp.nodewright.com/support) (support@nodewright.com). Details and the SQL used to read analytics: [docs/analytics.md](docs/analytics.md).
 
@@ -180,7 +189,7 @@ A search result is `official: true` when its namespace belongs to the company th
 
 The check only uses the namespace, the part of the name before the slash. The registry verifies that part when a server is published: `io.github.<owner>` by GitHub login, and reverse-DNS names such as `com.newrelic` by proof of the domain. This server keeps a short list of namespaces known to belong to each vendor (`OFFICIAL_NAMESPACES` in `server.mjs`). A result is official only when its namespace equals a listed one exactly. There is no guessing from similar names: `com.grafana.evil`, `example.grafana`, and `io.github.pagerdutyhq` are not official. A vendor that is not on the list gets no official results. A server whose name has the whole word `test`, `sample`, `demo`, `example`, or `template` (such as `com.microsoft/esrp-oss-mcp-test`) is never official. Repository URLs are not verified by the registry, so they are never used.
 
-Vendors on the list: Airbyte, Airtable, Algolia, Amplitude, Apify, Apollo.io (`apolloio`), Appwrite, Atlassian (also for `jira`), Auth0, Autodesk, Automattic (also for `wordpress`), AWS, Basecamp, Bright Data, Buildkite, Canva, Checkmarx, CircleCI, Clerk, ClickHouse, Cloudflare, Cloudinary, Coralogix, CrowdStrike, DigitalOcean, Dynatrace, Exa, Figma, Firecrawl, Fly.io, GitHub, GitLab, Google (also for `google cloud`), Grafana, HashiCorp (also for `terraform`), Honeycomb, Hostinger, Hugging Face, IBM, InfluxData (also for `influxdb`), JFrog, Linear, Lovable, Make, MariaDB, Microsoft (also for `azure`), Miro, monday.com, MongoDB, Monte Carlo, Mux, Neo4j, Neon, New Relic, Nhost, Notion, NVIDIA, OVHcloud (also for `ovh`), PagerDuty, PayPal, Perplexity, PlanetScale, PostHog, Postman, Prisma, Railway, Redis, Resend, Rootly, Sanity, SAP, Scaleway, Sentry, Snowflake, Snyk, Sonar (also for `sonarqube`, `sonarsource`), Sonatype, Sourcegraph, Statsig, Stripe, Supabase, Unity, UptimeRobot, Vercel, Webflow, Wix, WorkOS, Zapier, Zoom, ZoomInfo, and Zscaler. For these vendors the search also fetches their listed namespaces directly (sibling namespaces such as Google's `com.googleapis.*` share one fetch, but each still has to match exactly to be official). So the official server is found even when the query is too broad to reach it (`github`, `aws`), or when its name does not contain the query (Atlassian's server for `jira`). A company search (`google`, `atlassian`, `aws`) keeps every allowlisted server found that way, even one whose name and description never mention the company. A product search that shares a company's namespaces (`jira`, `terraform`, `azure`, `wordpress`, `influxdb`, `sonarqube`) keeps one only if its name (after the namespace), title, or description mentions the product as a whole word, so `jira` does not return Confluence and `azure` does not match `jazure`.
+Vendors on the list: Airbyte, Airtable, Algolia, Amplitude, Apify, Apollo.io (`apolloio`), Appwrite, Atlassian (also for `jira`), Auth0, Autodesk, Automattic (also for `wordpress`), AWS, Basecamp, Bright Data, Buildkite, Canva, Checkmarx, CircleCI, Clerk, ClickHouse, Cloudflare, Cloudinary, Coralogix, CrowdStrike, DigitalOcean, Dynatrace, Exa, Figma, Firecrawl, Fly.io, GitHub, GitLab, Google (also for `google cloud`), Grafana, HashiCorp (also for `terraform`), Honeycomb, Hostinger, Hugging Face, IBM, InfluxData (also for `influxdb`), JFrog, Linear, Lovable, Make, MariaDB, Microsoft (also for `azure`), Miro, monday.com, MongoDB, Monte Carlo, Mux, Neo4j, Neon, New Relic, Nhost, NodeWright (`nodewright`, namespace `io.github.nodewright-llc`), Notion, NVIDIA, OVHcloud (also for `ovh`), PagerDuty, PayPal, Perplexity, PlanetScale, PostHog, Postman, Prisma, Railway, Redis, Resend, Rootly, Sanity, SAP, Scaleway, Sentry, Snowflake, Snyk, Sonar (also for `sonarqube`, `sonarsource`), Sonatype, Sourcegraph, Statsig, Stripe, Supabase, Unity, UptimeRobot, Vercel, Webflow, Wix, WorkOS, Zapier, Zoom, ZoomInfo, and Zscaler. For these vendors the search also fetches their listed namespaces directly (sibling namespaces such as Google's `com.googleapis.*` share one fetch, but each still has to match exactly to be official). So the official server is found even when the query is too broad to reach it (`github`, `aws`), or when its name does not contain the query (Atlassian's server for `jira`). A company search (`google`, `atlassian`, `aws`) keeps every allowlisted server found that way, even one whose name and description never mention the company. A product search that shares a company's namespaces (`jira`, `terraform`, `azure`, `wordpress`, `influxdb`, `sonarqube`) keeps one only if its name (after the namespace), title, or description mentions the product as a whole word, so `jira` does not return Confluence and `azure` does not match `jazure`.
 
 The search reads up to 200 matches per spelling, ranks them, and pages through them with `nextCursor`. For a very broad query, `complete` is `false`. After the ranked results, `nextCursor` continues with plain registry pages.
 
@@ -197,7 +206,7 @@ The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Wor
 - `remote/landing.mjs`: the install links and the HTML page for `GET /`.
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
 - `remote/registry-cache.mjs`: the Worker's 5-minute caches of registry responses and finished search results.
-- `remote/analytics.mjs`: the Worker's optional aggregate query analytics (see [Privacy](#privacy)).
+- `remote/analytics.mjs`: the Worker's optional aggregate operational telemetry (see [Privacy](#privacy)). Search query text is not stored.
 - `lib/health.mjs`: the `check_server_health` probes and SSRF guard, shared by every mode.
 - `status/`: the Live MCP Server Status & Directory, live at https://mcp.nodewright.com/status. It is a separate Cloudflare Worker. Methodology and opt-out: [docs/status.md](docs/status.md); setup: [status/README.md](status/README.md).
 - `remote/node.mjs`: a Node runner for local testing.
@@ -219,7 +228,7 @@ The `MCP_ANALYTICS` Analytics Engine binding in `wrangler.toml` is optional: Ana
 
 On Cloudflare the Worker also has two free-plan protections. The Node runner and the stdio server have neither.
 
-- Rate limit: 60 requests per 60 seconds per client IP, counted in each Cloudflare location (the `MCP_RATE_LIMITER` binding in `wrangler.toml`). Over the limit, the answer is HTTP 429 with `Retry-After: 60` and a JSON-RPC error. The limit is approximate: Cloudflare can let a short burst through.
+- Rate limit: 600 requests per 60 seconds per client IP, counted in each Cloudflare location (the `MCP_RATE_LIMITER` binding in `wrangler.toml`). A well-formed `Mcp-Session-Id` is counted on its own key at the same limit, and rotating that id does not get past the per-IP ceiling. Over the limit, the answer is HTTP 429 with `Retry-After: 60` and a JSON-RPC error. The limit is approximate: Cloudflare can let a short burst through.
 - Cache: registry responses (for every tool, `list_servers` included) and finished `search_servers` results are kept for 5 minutes, so a repeated call does not fetch the registry pages again. The cache is in memory in each Worker instance, and also in Cloudflare's cache (`caches.default`) when the Worker serves a custom domain. On `workers.dev` the Cloudflare cache has no effect. Only successful responses are cached, so results can be up to 5 minutes old.
 
 ## Cursor plugin

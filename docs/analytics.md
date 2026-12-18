@@ -1,6 +1,6 @@
 # Hosted query analytics
 
-The hosted endpoint at https://mcp.nodewright.com/mcp records one aggregate data point per `tools/call` in [Cloudflare Workers Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/) (free on the Workers free plan). This shows which searches people run, which ones return nothing, and how fast the tools answer, so the search and the official vendor list can be improved.
+The hosted endpoint at https://mcp.nodewright.com/mcp records one aggregate data point per `tools/call` in [Cloudflare Workers Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/) (free on the Workers free plan). This shows which tools are called, which calls return nothing, and how fast they answer. Search query text is not stored.
 
 Only the hosted Worker records anything. The npm package (`npx nodewright-mcp-registry`), the stdio server, and the local Node runner (`node remote/node.mjs`) collect nothing.
 
@@ -12,7 +12,7 @@ One data point per tool call, and nothing else:
 | --- | --- | --- |
 | `index1` | tool | Tool name, such as `search_servers` |
 | `blob1` | tool | Tool name |
-| `blob2` | query | The lowercased search text: the search query, server name, or `list_servers` filters, with whitespace collapsed, emails and 32+ character token-like strings masked, cut to 100 characters. It is stored in Cloudflare Analytics Engine for up to about 3 months. |
+| `blob2` | unused | Always an empty string. Search query text, server names, and filter strings are not stored. The column remains so older rows, and `blob3` / `blob4`, keep their positions. |
 | `blob3` | status | `ok`, `input_error`, `not_found`, `registry_http_error`, `registry_timeout`, `registry_error`, `cancelled`, `internal_error`, or `deadline` |
 | `blob4` | server_version | Package version of the Worker, such as `0.3.0` |
 | `double1` | result_count | Servers returned (`get_server`: 1; `check_server_health`: remotes checked) |
@@ -23,9 +23,13 @@ One data point per tool call, and nothing else:
 
 ## What is never recorded
 
-No IP address (`CF-Connecting-IP` or any other), no request headers, no user agent, no `Authorization` or other tokens, no cookies, no `Mcp-Session-Id` or other session or request ids, and no result contents. The data point is built from the tool name, its arguments, the result count, and the timing only; the code that writes it (`remote/analytics.mjs`) never sees the HTTP request. Analytics Engine also samples its data and keeps it for up to about 3 months, including the lowercased search text in `blob2`.
+No search query text, no server names, no filter strings, no IP address (`CF-Connecting-IP` or any other), no request headers, no user agent, no `Authorization` or other tokens, no cookies, no `Mcp-Session-Id` or other session or request ids, and no result contents. The data point is built from the tool name, the result count, and the timing only. The code that writes it (`remote/analytics.mjs`) never sees the HTTP request or the tool arguments. Analytics Engine samples its data and keeps each point for up to about 3 months.
 
-The rate limiter still reads the client IP to count requests, as before, but that value is not stored by this project.
+Rows written before query text was removed may still have a masked string in `blob2` until that retention ends. New points leave `blob2` empty.
+
+The rate limiter still reads the client IP, and a well-formed `Mcp-Session-Id` when the client sends one, to count requests for a short window. Those counts are not stored by this project.
+
+Workers Logs are on (`[observability] enabled = true` in `wrangler.toml`). They are invocation records: method, URL, status, and application error messages. Application code does not write search query text into them.
 
 ## Setup at deploy time
 
@@ -67,27 +71,23 @@ ORDER BY calls DESC
 FORMAT JSON"
 ```
 
-Top search terms, last 7 days:
+Search calls that returned nothing, last 30 days (no query text; the count is the signal):
 
 ```bash
-aesql "SELECT blob2 AS query, SUM(_sample_interval) AS searches
+aesql "SELECT SUM(_sample_interval) AS misses
 FROM mcp_registry_tool_calls
-WHERE blob1 = 'search_servers' AND timestamp > NOW() - INTERVAL '7' DAY
-GROUP BY query
-ORDER BY searches DESC
-LIMIT 50
+WHERE blob1 = 'search_servers' AND double3 = 1 AND timestamp > NOW() - INTERVAL '30' DAY
 FORMAT JSON"
 ```
 
-Searches that returned nothing (candidates for better spelling handling or new vendors):
+Match tier for `search_servers`, last 7 days (`1` official or exact name, `2` whole words, `3` substring, `4` no results):
 
 ```bash
-aesql "SELECT blob2 AS query, SUM(_sample_interval) AS misses
+aesql "SELECT double5 AS match_tier, SUM(_sample_interval) AS calls
 FROM mcp_registry_tool_calls
-WHERE blob1 = 'search_servers' AND double3 = 1 AND timestamp > NOW() - INTERVAL '30' DAY
-GROUP BY query
-ORDER BY misses DESC
-LIMIT 50
+WHERE blob1 = 'search_servers' AND timestamp > NOW() - INTERVAL '7' DAY
+GROUP BY match_tier
+ORDER BY match_tier
 FORMAT JSON"
 ```
 
@@ -114,14 +114,11 @@ ORDER BY calls DESC
 FORMAT JSON"
 ```
 
-Most-checked servers with `check_server_health`:
+`check_server_health` call volume, last 7 days. Server names are not stored, so this is a count only:
 
 ```bash
-aesql "SELECT blob2 AS server, SUM(_sample_interval) AS checks
+aesql "SELECT SUM(_sample_interval) AS checks
 FROM mcp_registry_tool_calls
 WHERE blob1 = 'check_server_health' AND timestamp > NOW() - INTERVAL '7' DAY
-GROUP BY server
-ORDER BY checks DESC
-LIMIT 25
 FORMAT JSON"
 ```

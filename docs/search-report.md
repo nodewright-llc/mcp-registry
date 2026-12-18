@@ -1,6 +1,8 @@
 # Weekly search report (found / not found)
 
-`scripts/search-report.mjs` turns one week of hosted analytics rows into a short report: searches split into bot, owner, likely human and unsure, found vs not found for people, and the top 10 searches that found nothing useful. It makes no network calls and writes nothing. Its output contains real search text, so keep it private: don't commit it, paste it into issues, or post it anywhere public.
+`scripts/search-report.mjs` turns one week of hosted analytics rows into a short report: searches split into bot, owner, likely human and unsure, found vs not found for people, and the top 10 searches that found nothing useful. It makes no network calls and writes nothing. Its output contains real search text when the rows still have it, so keep it private: don't commit it, paste it into issues, or post it anywhere public.
+
+Points written by the current Worker store an empty query (`blob2`). Query-text rules below apply to older exports that still contain the masked search text. New rows can still be counted as found or not found from `double5` (`match_tier`). They have no query string to group or to classify as a probe.
 
 The input files `rows.json`, `agents.json` and `owner.json` hold real search text, user agents and the owner's own times. They are listed in `.gitignore`; keep them private and never commit or share them.
 

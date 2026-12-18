@@ -92,6 +92,19 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
     assert.ok(html.includes(`href="${links.vscode}"`));
     assert.ok(html.includes("Add custom connector"));
     assert.ok(html.includes(links.claudeCode));
+    assert.match(html, /<h1>NodeWright Registry<\/h1>/);
+    assert.match(html, /600 requests per minute per client IP/);
+    assert.match(html, /Search query text is not stored/);
+    assert.match(html, /verified vendor ranking/);
+    assert.match(html, /<h2>Example prompts<\/h2>/);
+    for (const prompt of [
+      "Find the official Stripe MCP server and tell me who publishes it.",
+      "What versions of com.stripe/mcp have been published?",
+      "List the latest MCP servers published under the com.cloudflare namespace.",
+      "Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.",
+    ]) {
+      assert.ok(html.includes(prompt), prompt);
+    }
   });
   const head = await handleMcpHttp(
     new Request("https://mcp.nodewright.com/", { method: "HEAD", headers: { accept: "text/html" } }),
@@ -152,7 +165,23 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
       );
       assert.match(html, /support@nodewright\.com/);
       assert.match(html, /privacy questions or deletion inquiries/);
+      assert.match(html, /does not collect or store user accounts, authentication tokens, cookies, or personal user profiles/);
+      assert.match(html, /does not contain search query text/);
+      assert.match(html, /Points already stored from before this change may still include a masked search string/);
+      assert.match(html, /New points do not include search query text/);
+      assert.match(html, /Application code does not write search query text/);
+      assert.match(html, /\[observability\] enabled = true/);
+      assert.doesNotMatch(html, /lowercased search text/);
       assert.doesNotMatch(html, /\u2013|\u2014/);
+    }
+    if (path === "/support") {
+      assert.match(html, /NodeWright Registry/);
+      assert.match(html, /verified vendor ranking/);
+      assert.match(html, /SSRF-guarded live endpoint and auth health checks/);
+      assert.match(html, /continuous status telemetry/);
+    }
+    if (path === "/terms") {
+      assert.match(html, /<title>Terms \| NodeWright Registry<\/title>/);
     }
     if (path === "/terms") {
       assert.match(html, /point-in-time/);

@@ -92,6 +92,9 @@ test("every read-only registry tool advertises readOnlyHint and openWorldHint", 
     assert.equal(typeof tool.title, "string", tool.name);
     assert.ok(tool.title.trim().length > 0, tool.name);
     assert.notEqual(tool.title, tool.name, tool.name);
+    assert.equal(typeof tool.annotations.title, "string", tool.name);
+    assert.ok(tool.annotations.title.trim().length > 0, tool.name);
+    assert.equal(tool.annotations.title, tool.title, tool.name);
   }
 });
 
@@ -876,6 +879,7 @@ const VENDOR_CASES = [
   ["zoom", "io.github.zoom/zoom-admin", "io.github.zoom-official/zoom-admin"],
   ["zoominfo", "io.github.Zoominfo/zoominfo-mcp", "io.github.Zoominfo-official/zoominfo-mcp"],
   ["zscaler", "io.github.zscaler/zscaler-mcp-server", "io.github.zscaler-official/zscaler-mcp-server"],
+  ["nodewright", "io.github.nodewright-llc/mcp-registry", "io.github.nodewright/mcp-registry"],
   ["wordpress", "io.github.Automattic/wordpress-studio", "io.github.Automattic-official/wordpress-studio"],
   ["googlecloud", "io.github.google/aetherux", "io.github.google-official/aetherux"],
   ["influxdb", "io.github.influxdata/influxdb3-mcp-server", "io.github.influxdata-official/influxdb3-mcp-server"],

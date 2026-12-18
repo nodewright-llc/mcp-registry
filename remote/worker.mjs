@@ -3,17 +3,23 @@
 // same place as the npm package. Deploy config: wrangler.toml at the repo root.
 //
 // Free-plan protections, both configured in wrangler.toml:
-// - env.MCP_RATE_LIMITER (Cloudflare's rate-limit binding): per client IP, per
-//   Cloudflare location. Over the limit gets HTTP 429 with Retry-After.
+// - env.MCP_RATE_LIMITER (Cloudflare's rate-limit binding): 600 requests per
+//   60 seconds per client IP, per Cloudflare location, and the same ceiling
+//   per Mcp-Session-Id when the client sends one. Over the limit gets HTTP 429
+//   with Retry-After.
 // - 5-minute caches (remote/registry-cache.mjs) of registry GET responses and
 //   of finished search_servers results: in memory per isolate, plus
 //   caches.default once on a custom domain.
 //
+// ownEndpoint: a health probe of this Worker's hosted URL is answered in
+// process (lib/health.mjs). Fetching mcp.nodewright.com from this Worker is a
+// same-zone request, which Cloudflare answers with HTTP 522.
+//
 // Optional, also free: env.MCP_ANALYTICS (Workers Analytics Engine dataset).
-// When bound, each tools/call writes one aggregate data point (tool, normalized
-// query, result count, latency, status class; no IP, headers, tokens or
-// session ids). See remote/analytics.mjs and docs/analytics.md. Without the
-// binding nothing is recorded.
+// When bound, each tools/call writes one aggregate data point (tool, result
+// count, latency, status class, match tier; no search query text, IP, headers,
+// tokens or session ids). See remote/analytics.mjs and docs/analytics.md.
+// Without the binding nothing is recorded.
 
 import pkg from "../package.json";
 import { setPackageVersion } from "../lib/core.mjs";
@@ -42,6 +48,7 @@ export default {
       rateLimit: env?.MCP_RATE_LIMITER
         ? { limiter: env.MCP_RATE_LIMITER, retryAfterSeconds: RATE_LIMIT_PERIOD_SECONDS }
         : undefined,
+      ownEndpoint: "https://mcp.nodewright.com/mcp",
       registryCache: registryCache.forRequest(waitUntil),
       resultCache: resultCache.forRequest(waitUntil),
       analytics: createAnalytics(env?.MCP_ANALYTICS, { waitUntil, version: pkg.version, onError: logError }),

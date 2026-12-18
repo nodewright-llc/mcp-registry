@@ -63,8 +63,8 @@ function landingHtml({ endpoint, version }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MCP Registry: remote MCP server by NodeWright</title>
-<meta name="description" content="Read-only remote MCP server for the official MCP Registry: search, browse, and inspect servers, and live-check their remote endpoints. No install, no API key.">
+<title>NodeWright Registry</title>
+<meta name="description" content="NodeWright Registry adds verified vendor ranking, SSRF-guarded live health checks, and continuous status telemetry on the open official MCP Registry. No install, no API key.">
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
 body{max-width:46rem;margin:2rem auto;padding:0 1rem}
@@ -75,11 +75,19 @@ pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 </style>
 </head>
 <body>
-<h1>MCP Registry</h1>
-<p>Read-only MCP server for the official MCP Registry: search, browse, and inspect servers, and live-check their remote endpoints. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
+<h1>NodeWright Registry</h1>
+<p>NodeWright Registry is a read-only downstream client of the open official MCP Registry at registry.modelcontextprotocol.io, which publishes its index for clients like this one. On that index, NodeWright Registry adds verified vendor ranking (known publisher namespaces are labeled official and listed first), SSRF-guarded live checks of a server's remote endpoint and whether it requires a sign-in, and continuous status telemetry for tracked servers. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
 <p>Endpoint (Streamable HTTP):</p>
 <pre><code>${e(endpoint)}</code></pre>
-<p>Rate limit: 60 requests per minute per client IP. Anonymous aggregate query analytics are recorded. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status">Live status</a>.</p>
+<p>Rate limit: 600 requests per minute per client IP. Anonymous aggregate operational telemetry is recorded. Search query text is not stored. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status">Live status</a>.</p>
+
+<h2>Example prompts</h2>
+<ul>
+<li>Find the official Stripe MCP server and tell me who publishes it.</li>
+<li>What versions of com.stripe/mcp have been published?</li>
+<li>List the latest MCP servers published under the com.cloudflare namespace.</li>
+<li>Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.</li>
+</ul>
 
 <h2>One-click install</h2>
 <div class="buttons">
