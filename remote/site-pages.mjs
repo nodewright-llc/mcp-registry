@@ -1,6 +1,8 @@
 // Static pages for the hosted endpoint at mcp.nodewright.com: /privacy, /terms
 // and /support. No cookies, no scripts, no third-party requests.
 
+import { INDEPENDENT_DISCLAIMER } from "./community-install.mjs";
+
 function escapeHtml(text) {
   return String(text)
     .replaceAll("&", "&amp;")
@@ -90,6 +92,7 @@ export function supportHtml() {
     title: "Support | NodeWright Registry",
     description: "Contact NodeWright about NodeWright Registry and the status pages.",
     body: `<h1>Support</h1>
+<p>${escapeHtml(INDEPENDENT_DISCLAIMER)}</p>
 <p>NodeWright Registry is a downstream client of the open official MCP Registry. The registry publishes its index for clients to use. NodeWright Registry adds verified vendor ranking, SSRF-guarded live endpoint and auth health checks, and continuous status telemetry.</p>
 <p>Email <a href="mailto:support@nodewright.com">support@nodewright.com</a>.</p>
 <p>For a wrong status, or to ask for a correction, you can use that address or <a href="https://github.com/nodewright-llc/mcp-registry/issues/new?template=status-report.yml">open a status report</a>. Corrections are listed on the <a href="/status/corrections">correction log</a>.</p>

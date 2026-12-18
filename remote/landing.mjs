@@ -10,6 +10,10 @@
 //   (GitHub READMEs).
 // - VS Code: vscode:mcp/install?<URL-encoded JSON {name, type: "http", url}>. Web pages link
 //   to it through https://vscode.dev/redirect?url=<URL-encoded vscode: link>.
+// The short-name strip (name "nodewright") is separate and always points at the
+// public hosted endpoint. It does not replace the install object above.
+
+import { GLAMA_LISTING_URL, INDEPENDENT_DISCLAIMER, communityInstall } from "./community-install.mjs";
 
 const SERVER_NAME = "nodewright-mcp-registry";
 
@@ -48,6 +52,22 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
+function communityStrip() {
+  const links = communityInstall();
+  const e = escapeHtml;
+  return `<nav class="install" aria-label="Install NodeWright">
+<div class="buttons">
+<a href="${e(links.cursor)}">Add to Cursor</a>
+<a href="${e(links.vscode)}">Install in VS Code</a>
+</div>
+<p>Claude Code:</p>
+<pre><code>${e(links.claudeCode)}</code></pre>
+<p>Config:</p>
+<pre><code>${e(links.json)}</code></pre>
+</nav>
+<p>${e(INDEPENDENT_DISCLAIMER)}</p>`;
+}
+
 function landingHtml({ endpoint, version }) {
   const links = installLinks(endpoint);
   const e = escapeHtml;
@@ -72,10 +92,14 @@ code,pre{font-family:ui-monospace,monospace;font-size:.9em}
 pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}
 .buttons a{display:inline-block;padding:.5rem .9rem;border-radius:6px;border:1px solid #8888;text-decoration:none;font-weight:600}
+.install{border:1px solid #8884;border-radius:6px;padding:.75rem 1rem;margin:1rem 0}
+.install p{margin:.4rem 0}
+.install code{word-break:break-all}
 </style>
 </head>
 <body>
 <h1>NodeWright Registry</h1>
+${communityStrip()}
 <p>NodeWright Registry is a read-only downstream client of the open official MCP Registry at registry.modelcontextprotocol.io, which publishes its index for clients like this one. Official MCP Registry metadata is published under the <a href="https://modelcontextprotocol.io/registry/terms-of-service">CC0 1.0 public-domain dedication</a> and the registry is <a href="https://modelcontextprotocol.io/registry/registry-aggregators">built for registry aggregators</a>. On that open index, NodeWright Registry adds its own live health checks, auth hints, verified-vendor flags, and status feeds, plus verified vendor ranking (known publisher namespaces are labeled official and listed first) and SSRF-guarded endpoint checks. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
 <p>Endpoint (Streamable HTTP):</p>
 <pre><code>${e(endpoint)}</code></pre>
@@ -114,6 +138,7 @@ pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 <p>Source, docs, and the local stdio version: <a href="https://github.com/nodewright-llc/mcp-registry">github.com/nodewright-llc/mcp-registry</a>. Machine-readable info: send this page's URL with <code>Accept: application/json</code>. Health: <a href="/health"><code>/health</code></a>.</p>
 <p>Not an official MCP project. The MCP Registry is a preview service with no SLA.</p>
 <footer>
+<p><a href="${e(GLAMA_LISTING_URL)}">NodeWright Registry on Glama</a></p>
 <a href="https://serverdex.io/server/io-github-nodewright-llc-mcp-registry?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="MCP Registry Search — listed on Serverdex" width="123" height="40" loading="lazy"></a>
 </footer>
 </body>
