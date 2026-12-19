@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Weekly search report counts searches logged without search text (hosted rows since Dec 18, 2026): found or not found from `match_tier`, who searched from the user agent and, with no text, from a 3-tool sweep (bot) or a result opened afterwards (likely human); the rest are unsure. The report shows how many searches had no text. `antigravity-client` counts as a client a person drives. Before this, those rows were all counted as malformed, so a week read 0 searches.
+- `server.json` description shortened to 96 characters; the official MCP Registry schema caps it at 100. A test checks the limit.
 - Community install links for the hosted endpoint, under the client name `nodewright`: a short install section at the top of the README, a strip on the HTML landing page, and a compact strip at the top of every `/status` page. Cursor deep link, VS Code deep link, Claude Code one-liner, and copy-paste `mcpServers` JSON. The existing `nodewright-mcp-registry` install buttons and the `GET /` JSON `install` object are unchanged.
 - Independent non-affiliation sentence on the README, the landing page, and `/support`: "Independent project by NodeWright LLC. Not affiliated with the Model Context Protocol project, Anthropic, OpenAI, or GitHub."
 - `llms-install.md` at the repo root: Streamable HTTP endpoint, zero auth, JSON config, and a verification `initialize` call.
