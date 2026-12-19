@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { buildReport, classify, repeatsOf, sessionsOf, toAgent, toOwner, toRow } from "../scripts/search-report.mjs";
+import { buildReport, classify, isSearch, repeatsOf, sessionsOf, toAgent, toOwner, toRow } from "../scripts/search-report.mjs";
 
 const fixtures = JSON.parse(readFileSync(new URL("./fixtures/search-rules.json", import.meta.url), "utf8"));
 const source = readFileSync(new URL("../scripts/search-report.mjs", import.meta.url), "utf8");
@@ -41,7 +41,6 @@ function check(fixture) {
 
   // The real report must count the same searches under the same labels.
   const report = buildReport({ rows: rawRows(fixture), agents: fixture.agents ?? [], owner: fixture.owner ?? [], from: fixtures.from, to: fixtures.to });
-  const isSearch = (r) => r.tool === "search_servers" && r.status !== "input_error" && r.query !== "";
   const counts = { bot: 0, owner: 0, human: 0, unsure: 0 };
   for (const g of got) counts[g.label] += g.session.rows.filter(isSearch).length;
   assert.deepEqual(

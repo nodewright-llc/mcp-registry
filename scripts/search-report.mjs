@@ -6,7 +6,10 @@
 // bot, owner, likely human or unsure, and as found or not found, and prints a
 // short Markdown report. It makes no network calls and writes nothing.
 //
-// The output holds real search text: keep it private. Do not commit it.
+// The output can hold real search text from rows logged before Dec 18, 2026:
+// keep it private. Do not commit it. Rows logged since then have an empty
+// blob2 (the hosted Worker stopped storing search text); they still count, by
+// their match tier, user agent and the tools around them.
 //
 // Usage:
 //   node scripts/search-report.mjs --rows rows.json --from 2030-01-07T07:00:00Z --to 2030-01-14T07:00:00Z \
@@ -49,7 +52,11 @@ const BOT_UA = /bot|probe|crawler|spider|indexer|scanner|monitor|census|check|ve
 const BROWSER_UA = /^Mozilla\/5\.0 .*(Firefox|Chrome|Safari|Edg)\//;
 // Hosted agents a person drives. The product name must be the whole first
 // token: "Google" matches, "Google-InspectionTool" and "Google-Extended" do not.
-const HOSTED_AGENT_UA = /^(Google|opencode|coda-agent-runtime|ChatGPT-User|Claude-User)(?=$|[\/\s;(])/i;
+// antigravity-client is a desktop coding app a person drives.
+const HOSTED_AGENT_UA = /^(Google|opencode|coda-agent-runtime|ChatGPT-User|Claude-User|antigravity-client)(?=$|[\/\s;(])/i;
+// Tools that open one server by name: a search followed by one of these is a
+// result being opened.
+const LOOKUP_TOOLS = new Set(["get_server", "list_server_versions", "check_server_health"]);
 
 // Analytics Engine stores timestamps as "YYYY-MM-DD HH:MM:SS" in UTC, and zone
 // analytics as ISO 8601. Fractional seconds are allowed in both.
@@ -107,8 +114,17 @@ function toOwner(raw, index) {
   return { from: parseTime(raw.from), to: parseTime(raw.to) };
 }
 
+// A search_servers call that got past input checks. Since Dec 18, 2026 the
+// hosted Worker logs no search text, so an empty query is still a search when
+// the row carries a match tier (every ok search logs one) or failed after the
+// input checks. An ok row with no text and no tier is malformed.
 function isSearch(row) {
-  return row.tool === "search_servers" && row.status !== "input_error" && row.query !== "";
+  if (row.tool !== "search_servers" || row.status === "input_error") return false;
+  return row.query !== "" || row.tier > 0 || row.status !== "ok";
+}
+
+function isTextless(row) {
+  return isSearch(row) && row.query === "";
 }
 
 function isUnmistakableProbe(query) {
@@ -194,13 +210,37 @@ function hasSweep(rows) {
   return false;
 }
 
+// Rows with no text: 3+ different tools, search_servers among them, within
+// any 5 s window. Without the argument this can't tell one server checked
+// three ways from a sweep, so it only runs where the searches have no text.
+function hasToolSweep(rows) {
+  const sorted = [...rows].sort((a, b) => a.time - b.time);
+  for (let i = 0; i < sorted.length; i++) {
+    const window = sorted.filter((r) => r.time >= sorted[i].time && r.time - sorted[i].time <= SWEEP_WINDOW_MS);
+    const tools = new Set(window.map((r) => r.tool));
+    if (tools.size >= SWEEP_MIN_TOOLS && window.some(isTextless)) return true;
+  }
+  return false;
+}
+
+// A search with no text, then a lookup of one server that finished after it
+// and outside any 5 s sweep: the result list was read and one result opened.
+function openedAfterTextless(rows) {
+  return rows.some(
+    (s) =>
+      isTextless(s) &&
+      rows.some((r) => LOOKUP_TOOLS.has(r.tool) && r.status === "ok" && r.time > s.time),
+  );
+}
+
 // A query that is the only query of 3+ separate sessions. "bot" only when those
 // sessions come at a regular interval of an hour or more (a schedule); any
 // other repeat is "unsure", since several people can search the same word.
 function repeatsOf(sessions) {
   const times = new Map();
   for (const s of sessions) {
-    const queries = new Set(s.rows.filter(isSearch).map((r) => r.query));
+    // Searches with no text can't repeat a query; they are left out.
+    const queries = new Set(s.rows.filter(isSearch).map((r) => r.query).filter((q) => q !== ""));
     const followUp = s.rows.some((r) => !isSearch(r));
     if (queries.size !== 1 || followUp) continue;
     const [q] = queries;
@@ -223,11 +263,17 @@ function repeatsOf(sessions) {
 function classifyByRows(session, repeats) {
   const rows = session.rows;
   const searches = rows.filter(isSearch);
-  const realQueries = new Set(searches.map((r) => r.query).filter((q) => !isProbeQuery(q)));
-  if (searches.some((r) => isProbeQuery(r.query))) return { label: "bot", why: "probe query" };
+  const realQueries = new Set(searches.map((r) => r.query).filter((q) => q !== "" && !isProbeQuery(q)));
+  if (searches.some((r) => r.query !== "" && isProbeQuery(r.query))) return { label: "bot", why: "probe query" };
   if (hasSweep(rows)) return { label: "bot", why: "same argument swept across 3+ tools" };
   if (rows.every((r) => r.tool === "list_servers")) return { label: "bot", why: "lone list_servers" };
   if (searches.length === 0) return { label: "bot", why: "no valid search" };
+  // Searches logged with no text: only the tools around them are left to go on.
+  if (searches.every(isTextless)) {
+    if (hasToolSweep(rows)) return { label: "bot", why: "3+ tools swept within 5 s" };
+    if (openedAfterTextless(rows)) return { label: "human", why: "opened a result it was shown" };
+    return { label: "unsure", why: "search logged without text, no follow-up" };
+  }
   // Only a session that did nothing but search that one query can be a
   // repeat; one that went on to open a result falls through to the follow-up
   // rule below.
@@ -293,7 +339,7 @@ function buildReport({ rows: rawRows, from, to, agents: rawAgents = [], owner: r
   const by = (who) => searches.filter((r) => r.who === who);
   const people = searches.filter((r) => r.who === "human" || r.who === "unsure");
   const empty = new Map();
-  for (const r of people.filter((r) => !r.found)) empty.set(r.query, (empty.get(r.query) ?? 0) + r.weight);
+  for (const r of people.filter((r) => !r.found && r.query !== "")) empty.set(r.query, (empty.get(r.query) ?? 0) + r.weight);
   const topEmpty = [...empty].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, TOP_EMPTY);
   const gap = longestGap(rows.map((r) => r.time), fromMs, toMs);
   const human = sum(by("human"));
@@ -309,6 +355,7 @@ function buildReport({ rows: rawRows, from, to, agents: rawAgents = [], owner: r
     toolCalls: sum(tagged),
     malformedSearchCalls: sum(tagged.filter((r) => r.tool === "search_servers" && !isSearch(r))),
     searches: sum(searches),
+    textlessSearches: sum(searches.filter((r) => r.query === "")),
     bot: sum(by("bot")),
     owner: sum(by("owner")),
     human,
@@ -333,6 +380,7 @@ function toMarkdown(r) {
     `- Unsure: found ${r.unsureFound}, not found ${r.unsureNotFound}`,
     `- Other tool calls: ${r.toolCalls - r.searches - r.malformedSearchCalls}; empty or bad search calls: ${r.malformedSearchCalls}`,
   ];
+  if (r.textlessSearches > 0) lines.push(`- ${r.textlessSearches} of the searches were logged without search text (counted by match tier, user agent and follow-up only)`);
   if (r.unverifiedFound > 0) lines.push(`- ${r.unverifiedFound} "found" are unverified (logged before the match tier existed; means "returned something")`);
   if (r.partial) lines.push(`- Partial week: nothing was logged for ${r.longestGap.hours} hours (${r.longestGap.from} to ${r.longestGap.to})`);
   lines.push("", `Top ${TOP_EMPTY} empty searches (likely human or unsure):`);
@@ -394,6 +442,8 @@ export {
   buildReport,
   classify,
   foundOf,
+  isSearch,
+  isTextless,
   isProbeQuery,
   isUnmistakableProbe,
   parseTime,

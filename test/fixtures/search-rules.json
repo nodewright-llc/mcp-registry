@@ -4,7 +4,8 @@
     "Made-up words and synthetic user agents only: never paste real search text or real log lines here.",
     "Each case is one small week. rows use the report's own field names (timestamp, tool, query, status, latency, tier);",
     "missing status is \"ok\", tier 1, results 1, latency 0. expect lists every session by its first timestamp",
-    "with the label and the exact why string the classifier must give."
+    "with the label and the exact why string the classifier must give.",
+    "Rows with query \"\" and a match tier are searches logged after the hosted Worker stopped storing search text (Dec 18, 2026)."
   ],
   "from": "2030-01-07T07:00:00Z",
   "to": "2030-01-14T07:00:00Z",
@@ -336,8 +337,8 @@
     {
       "id": "no-valid-search-empty-query",
       "rule": "no valid search",
-      "note": "An empty query is not a search.",
-      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "", "results": 0 }],
+      "note": "An empty query with no match tier (every ok search since PR #26 logs one) is not a search.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "", "results": 0, "tier": 0 }],
       "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "no valid search" }]
     },
     {
@@ -539,6 +540,110 @@
         { "timestamp": "2030-01-08 10:00:20", "tool": "get_server", "query": "plimbo" }
       ],
       "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "single query, no follow-up" }]
+    },
+    {
+      "id": "textless-single-unsure",
+      "rule": "search logged without text",
+      "note": "Since Dec 18, 2026 rows carry no search text. A lone search with a match tier still counts, as unsure.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "search logged without text, no follow-up" }]
+    },
+    {
+      "id": "textless-failed-after-input-checks",
+      "rule": "search logged without text",
+      "note": "A search that failed after the input checks has no tier but is still a search.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "", "status": "registry_timeout", "tier": 0, "results": 0 }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "search logged without text, no follow-up" }]
+    },
+    {
+      "id": "textless-tool-sweep",
+      "rule": "3+ tools within 5 s, no text",
+      "note": "With no argument to compare, three tools in a few seconds around a search reads as a sweep.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" },
+        { "timestamp": "2030-01-08 10:00:01", "tool": "get_server", "query": "", "tier": 0 },
+        { "timestamp": "2030-01-08 10:00:02", "tool": "check_server_health", "query": "", "tier": 0 }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "3+ tools swept within 5 s" }]
+    },
+    {
+      "id": "textless-two-tools-not-sweep",
+      "rule": "3+ tools within 5 s, no text",
+      "note": "Boundary: a search and one lookup is two tools, not a sweep; the lookup opens a result.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" },
+        { "timestamp": "2030-01-08 10:00:03", "tool": "get_server", "query": "", "tier": 0 }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "opened a result it was shown" }]
+    },
+    {
+      "id": "textless-opened-result",
+      "rule": "opened a result, no text",
+      "note": "A search with no text, then a lookup of one server a little later: a result was opened.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" },
+        { "timestamp": "2030-01-08 10:00:40", "tool": "get_server", "query": "", "tier": 0 }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "opened a result it was shown" }]
+    },
+    {
+      "id": "textless-failed-lookup-not-opened",
+      "rule": "opened a result, no text",
+      "note": "Boundary: a lookup that failed did not open anything.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" },
+        { "timestamp": "2030-01-08 10:00:40", "tool": "get_server", "query": "", "status": "not_found", "tier": 0, "results": 0 }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "search logged without text, no follow-up" }]
+    },
+    {
+      "id": "textless-lookup-before-search",
+      "rule": "opened a result, no text",
+      "note": "Boundary: a lookup that came before the search is not a result being opened.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "get_server", "query": "", "tier": 0 },
+        { "timestamp": "2030-01-08 10:00:40", "tool": "search_servers", "query": "" }
+      ],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "unsure", "why": "search logged without text, no follow-up" }]
+    },
+    {
+      "id": "textless-bot-ua",
+      "rule": "bot user agent, no text",
+      "note": "User agents still come from zone analytics; a probe user agent is bot with or without text.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "ExampleProbe/0.0 (+https://probe.example)" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "bot", "why": "bot or probe user agent" }]
+    },
+    {
+      "id": "textless-person-client",
+      "rule": "HOSTED_AGENT_UA",
+      "note": "antigravity-client is a desktop coding app a person drives.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" }],
+      "agents": [{ "datetime": "2030-01-08T10:00:00Z", "method": "POST", "userAgent": "antigravity-client/0.0.0" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "human", "why": "hosted agent driven by a person" }]
+    },
+    {
+      "id": "textless-no-repeat",
+      "rule": "repeated query",
+      "note": "Searches with no text can't repeat a query, even on a regular schedule.",
+      "rows": [
+        { "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" },
+        { "timestamp": "2030-01-08 12:00:00", "tool": "search_servers", "query": "" },
+        { "timestamp": "2030-01-08 14:00:00", "tool": "search_servers", "query": "" }
+      ],
+      "expect": [
+        { "at": "2030-01-08 10:00:00", "label": "unsure", "why": "search logged without text, no follow-up" },
+        { "at": "2030-01-08 12:00:00", "label": "unsure", "why": "search logged without text, no follow-up" },
+        { "at": "2030-01-08 14:00:00", "label": "unsure", "why": "search logged without text, no follow-up" }
+      ]
+    },
+    {
+      "id": "textless-owner",
+      "rule": "owner list",
+      "note": "Our own checks stay ours with no text.",
+      "rows": [{ "timestamp": "2030-01-08 10:00:00", "tool": "search_servers", "query": "" }],
+      "owner": [{ "from": "2030-01-08 09:59:00", "to": "2030-01-08 10:01:00" }],
+      "expect": [{ "at": "2030-01-08 10:00:00", "label": "owner", "why": "on the owner list" }]
     }
   ]
 }
