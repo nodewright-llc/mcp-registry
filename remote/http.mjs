@@ -197,18 +197,6 @@ function clientKey(request) {
   return request.headers.get("cf-connecting-ip") || "unknown";
 }
 
-// Opaque session ids clients may send. A missing, empty, or odd value is
-// ignored so it cannot be used as an extra key. The per-IP ceiling still applies.
-const SESSION_KEY_RE = /^[A-Za-z0-9._~-]{1,128}$/;
-
-function presentedSessionKey(request) {
-  const raw = request.headers.get("mcp-session-id");
-  if (typeof raw !== "string") return null;
-  const id = raw.trim();
-  if (!SESSION_KEY_RE.test(id)) return null;
-  return `session:${id}`;
-}
-
 function rateLimitedResponse(rateLimit) {
   const retryAfter =
     Number.isInteger(rateLimit.retryAfterSeconds) && rateLimit.retryAfterSeconds > 0
@@ -219,29 +207,21 @@ function rateLimitedResponse(rateLimit) {
   });
 }
 
-// options.rateLimit: { limiter, retryAfterSeconds?, key? }. limiter has
-// limit({ key }) resolving to { success } (Cloudflare's rate-limit binding).
-// Returns a 429 Response when the client is over the limit, otherwise null.
-// The per-IP ceiling always applies. When the client sends a well-formed
-// Mcp-Session-Id, that session is counted on its own key as well, at the same
-// limit, so one session cannot exceed the ceiling and rotating the id cannot
-// get past the IP count. A limiter that throws lets the request through (fail
-// open) and is reported to onError: a broken limiter must not take the endpoint down.
-async function checkRateLimit(request, options) {
-  const rateLimit = options.rateLimit;
+// rateLimit: { limiter, retryAfterSeconds?, key? }. limiter has limit({ key })
+// resolving to { success } (Cloudflare's rate-limit binding). Returns a 429
+// Response when the client is over the limit, otherwise null. The key is the
+// client IP. Mcp-Session-Id is not counted: a session key at the same limit as
+// the IP could never block anything the IP key would not, and a client picks
+// its own session id. A limiter that throws lets the request through (fail
+// open) and is reported to onError: a broken limiter must not take the
+// endpoint down.
+async function checkRateLimit(request, options, rateLimit = options.rateLimit) {
   const limiter = rateLimit?.limiter;
   if (!limiter || typeof limiter.limit !== "function") return null;
   try {
     const key = typeof rateLimit.key === "function" ? rateLimit.key(request) : clientKey(request);
     const outcome = await limiter.limit({ key });
     if (outcome?.success === false) return rateLimitedResponse(rateLimit);
-    if (typeof rateLimit.key !== "function") {
-      const sessionKey = presentedSessionKey(request);
-      if (sessionKey) {
-        const sessionOutcome = await limiter.limit({ key: sessionKey });
-        if (sessionOutcome?.success === false) return rateLimitedResponse(rateLimit);
-      }
-    }
   } catch (err) {
     try {
       options.onError?.(err);
@@ -281,6 +261,12 @@ async function handlePost(request, deadlineMs, options) {
   }
   if (!validId(msg.id)) {
     return jsonResponse(400, rpcError(null, -32600, "Invalid Request: id must be a string or number."));
+  }
+  // check_server_health makes outbound probes to third-party servers, so it
+  // has its own lower per-IP limit on top of the general one.
+  if (msg.method === "tools/call" && msg.params?.name === "check_server_health") {
+    const limited = await checkRateLimit(request, options, options.healthRateLimit);
+    if (limited) return limited;
   }
 
   const coreOptions = {};
@@ -406,7 +392,8 @@ function museChallengeResponse(method) {
 // options.onError(err) is called with an unexpected error before the generic 500
 // answer, which never includes the error's details (remote/node.mjs logs it).
 // options.rateLimit ({ limiter, retryAfterSeconds }) answers 429 with
-// Retry-After when the limiter refuses the client. A CORS preflight and the
+// Retry-After when the limiter refuses the client. options.healthRateLimit (same
+// shape) is checked as well for each tools/call of check_server_health. A CORS preflight and the
 // static pages (/privacy, /terms, /support, and the OpenAI and Muse challenge
 // files) do not count. options.registryCache (remote/registry-cache.mjs
 // createRegistryCache().forRequest()) caches registry responses for tools/call,

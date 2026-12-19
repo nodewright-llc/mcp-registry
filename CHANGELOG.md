@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `check_server_health` has its own hosted rate limit: 30 calls per 60 seconds per client IP per Cloudflare location (new `MCP_HEALTH_RATE_LIMITER` binding, namespace 4202), on top of the general 600. Each call can make up to 5 outbound probes. Over the limit is the same HTTP 429 with `Retry-After: 60`. Without the binding only the general limit applies.
+- The general limiter no longer counts `Mcp-Session-Id` on its own key. At the same limit as the IP it never blocked anything the IP key would not, and it doubled limiter calls. `/privacy` and the README drop the session-id sentence.
 - Weekly search report counts searches logged without search text (hosted rows since Dec 18, 2026): found or not found from `match_tier`, who searched from the user agent and, with no text, from a 3-tool sweep (bot) or a result opened afterwards (likely human); the rest are unsure. The report shows how many searches had no text. `antigravity-client` counts as a client a person drives. Before this, those rows were all counted as malformed, so a week read 0 searches.
 - `server.json` description shortened to 96 characters; the official MCP Registry schema caps it at 100. A test checks the limit.
 - Community install links for the hosted endpoint, under the client name `nodewright`: a short install section at the top of the README, a strip on the HTML landing page, and a compact strip at the top of every `/status` page. Cursor deep link, VS Code deep link, Claude Code one-liner, and copy-paste `mcpServers` JSON. The existing `nodewright-mcp-registry` install buttons and the `GET /` JSON `install` object are unchanged.
