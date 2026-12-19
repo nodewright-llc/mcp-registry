@@ -435,3 +435,41 @@ test("bad agent and owner entries, and invalid dates, throw", () => {
   assert.throws(() => parseTime(new Date("not a date")), /invalid Date/);
   assert.equal(parseTime(new Date("2030-01-10T09:00:00Z")), Date.parse("2030-01-10T09:00:00Z"));
 });
+
+test("searches logged without text still count, by match tier, and stay out of the empty list", () => {
+  const rows = [
+    row("2030-01-08 10:00:00", "search_servers", "", { tier: 1, results: 2 }),
+    row("2030-01-08 10:00:40", "get_server", "", { tier: 0, results: 1 }),
+    row("2030-01-09 10:00:00", "search_servers", "", { tier: 4, results: 0 }),
+    row("2030-01-10 10:00:00", "search_servers", "", { status: "input_error", tier: 0, results: 0 }),
+    row("2030-01-11 10:00:00", "search_servers", "", { tier: 0, results: 0 }),
+  ];
+  const report = buildReport({ rows, from: FROM, to: TO, killCheckTarget: 200 });
+  assert.equal(report.searches, 2);
+  assert.equal(report.textlessSearches, 2);
+  assert.equal(report.malformedSearchCalls, 2);
+  assert.equal(report.human, 1);
+  assert.equal(report.humanFound, 1);
+  assert.equal(report.unsure, 1);
+  assert.equal(report.unsureNotFound, 1);
+  assert.equal(report.unverifiedFound, 0);
+  assert.deepEqual(report.topEmpty, []);
+  assert.deepEqual(report.killCheck, { target: 200, label: null, met: false });
+  const md = toMarkdown(report);
+  assert.match(md, /2 of the searches were logged without search text/);
+  assert.match(md, /Kill check: 1 likely-human searches vs a target of 200 a week/);
+});
+
+test("a week with text before the cutoff and none after counts both", () => {
+  const rows = [
+    row("2030-01-08 10:00:00", "search_servers", "plimbo", { tier: 1 }),
+    row("2030-01-08 10:00:20", "search_servers", "quarnel", { tier: 2 }),
+    row("2030-01-10 10:00:00", "search_servers", "", { tier: 1 }),
+  ];
+  const report = buildReport({ rows, from: FROM, to: TO });
+  assert.equal(report.searches, 3);
+  assert.equal(report.textlessSearches, 1);
+  assert.equal(report.human, 2);
+  assert.equal(report.unsure, 1);
+  assert.doesNotMatch(toMarkdown(report), /^- \(\d+\)$/m);
+});

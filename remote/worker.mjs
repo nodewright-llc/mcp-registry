@@ -4,9 +4,12 @@
 //
 // Free-plan protections, both configured in wrangler.toml:
 // - env.MCP_RATE_LIMITER (Cloudflare's rate-limit binding): 600 requests per
-//   60 seconds per client IP, per Cloudflare location, and the same ceiling
-//   per Mcp-Session-Id when the client sends one. Over the limit gets HTTP 429
-//   with Retry-After.
+//   60 seconds per client IP, per Cloudflare location. Over the limit gets
+//   HTTP 429 with Retry-After.
+// - env.MCP_HEALTH_RATE_LIMITER: 30 check_server_health calls per 60 seconds per
+//   client IP, per Cloudflare location, on top of the general limit. Each call
+//   can make up to 5 outbound probes. Without the binding, only the general
+//   limit applies.
 // - 5-minute caches (remote/registry-cache.mjs) of registry GET responses and
 //   of finished search_servers results: in memory per isolate, plus
 //   caches.default once on a custom domain.
@@ -29,7 +32,7 @@ import { createRegistryCache, createSearchResultCache } from "./registry-cache.m
 
 setPackageVersion(pkg.version);
 
-// Keep in step with [ratelimits.simple] period in wrangler.toml.
+// Keep in step with both [ratelimits.simple] periods in wrangler.toml.
 const RATE_LIMIT_PERIOD_SECONDS = 60;
 
 // One of each per isolate, so warm requests share the memory layers.
@@ -47,6 +50,9 @@ export default {
       onError: logError,
       rateLimit: env?.MCP_RATE_LIMITER
         ? { limiter: env.MCP_RATE_LIMITER, retryAfterSeconds: RATE_LIMIT_PERIOD_SECONDS }
+        : undefined,
+      healthRateLimit: env?.MCP_HEALTH_RATE_LIMITER
+        ? { limiter: env.MCP_HEALTH_RATE_LIMITER, retryAfterSeconds: RATE_LIMIT_PERIOD_SECONDS }
         : undefined,
       ownEndpoint: "https://mcp.nodewright.com/mcp",
       registryCache: registryCache.forRequest(waitUntil),

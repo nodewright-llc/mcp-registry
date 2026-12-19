@@ -189,49 +189,82 @@ test("the rate limit is per client IP and also covers GET /", async () => {
   assert.equal((await handleMcpHttp(request("/", { method: "GET", headers: b }), options)).status, 200);
 });
 
-test("a presented Mcp-Session-Id is limited on its own key and the IP ceiling still applies", async () => {
+test("Mcp-Session-Id adds no limiter key; the per-IP ceiling covers every session", async () => {
   const limiter = fakeLimiter(2);
   const options = { rateLimit: { limiter } };
-  const headers = { "cf-connecting-ip": "203.0.113.9", "mcp-session-id": "sess-alpha" };
-  assert.equal((await handleMcpHttp(request("/", { method: "GET", headers }), options)).status, 200);
-  assert.equal((await handleMcpHttp(request("/", { method: "GET", headers }), options)).status, 200);
-  const limited = await handleMcpHttp(request("/", { method: "GET", headers }), options);
-  assert.equal(limited.status, 429);
-  assert.equal(limited.headers.get("retry-after"), String(DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS));
-  // The third request fails on the IP key before the session key is counted again.
-  assert.deepEqual(limiter.keys, [
-    "203.0.113.9",
-    "session:sess-alpha",
-    "203.0.113.9",
-    "session:sess-alpha",
-    "203.0.113.9",
-  ]);
-
-  const otherSession = fakeLimiter(1);
   const shared = { "cf-connecting-ip": "203.0.113.9" };
-  const first = { ...shared, "mcp-session-id": "sess-one" };
-  const second = { ...shared, "mcp-session-id": "sess-two" };
-  assert.equal((await handleMcpHttp(request("/", { method: "GET", headers: first }), { rateLimit: { limiter: otherSession } })).status, 200);
-  const blocked = await handleMcpHttp(request("/", { method: "GET", headers: second }), { rateLimit: { limiter: otherSession } });
-  assert.equal(blocked.status, 429, "a second session on the same IP still hits the per-IP ceiling");
+  for (const session of [undefined, "sess-one", "sess-two"]) {
+    const headers = { ...shared };
+    if (session !== undefined) headers["mcp-session-id"] = session;
+    const res = await handleMcpHttp(request("/", { method: "GET", headers }), options);
+    assert.equal(res.status, session === "sess-two" ? 429 : 200);
+  }
+  assert.deepEqual(limiter.keys, ["203.0.113.9", "203.0.113.9", "203.0.113.9"], "one limiter call per request, on the IP");
 });
 
-test("a missing or malformed Mcp-Session-Id does not add a session key", async () => {
-  const limiter = fakeLimiter(5);
-  const options = { rateLimit: { limiter } };
-  const base = { "cf-connecting-ip": "198.51.100.8" };
-  for (const session of [undefined, "", "has space", "a".repeat(129), "semi;colon"]) {
-    const headers = { ...base };
-    if (session !== undefined) headers["mcp-session-id"] = session;
-    assert.equal((await handleMcpHttp(request("/", { method: "GET", headers }), options)).status, 200);
-  }
-  assert.deepEqual(limiter.keys, [
-    "198.51.100.8",
-    "198.51.100.8",
-    "198.51.100.8",
-    "198.51.100.8",
-    "198.51.100.8",
-  ]);
+function healthCall(name = "io.github.example/demo") {
+  return { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "check_server_health", arguments: { name } } };
+}
+
+test("check_server_health has its own per-IP limit on top of the general one", async () => {
+  const calls = [];
+  const general = fakeLimiter(100);
+  const health = fakeLimiter(2);
+  await withMockFetch(registryOf(NAMES, calls), async () => {
+    const options = { rateLimit: { limiter: general, retryAfterSeconds: 60 }, healthRateLimit: { limiter: health, retryAfterSeconds: 60 } };
+    const headers = { "cf-connecting-ip": "203.0.113.20" };
+    for (let i = 0; i < 2; i++) {
+      const ok = await handleMcpHttp(request("/mcp", { body: healthCall(), headers }), options);
+      assert.equal(ok.status, 200);
+    }
+    const fetchesBefore = calls.length;
+    const limited = await handleMcpHttp(request("/mcp", { body: healthCall(), headers }), options);
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get("retry-after"), "60");
+    assert.deepEqual(await limited.json(), {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000, message: "Rate limit exceeded. Retry after 60 seconds." },
+    });
+    assert.equal(calls.length, fetchesBefore, "a limited health check makes no registry fetch or probe");
+
+    // Other tools from the same IP are not held to the health limit.
+    const search = await handleMcpHttp(request("/mcp", { body: searchCall("pagerduty"), headers }), options);
+    assert.equal(search.status, 200);
+    // Another IP has its own health count.
+    const other = await handleMcpHttp(request("/mcp", { body: healthCall(), headers: { "cf-connecting-ip": "203.0.113.21" } }), options);
+    assert.equal(other.status, 200);
+  });
+  assert.deepEqual(health.keys, ["203.0.113.20", "203.0.113.20", "203.0.113.20", "203.0.113.21"], "only check_server_health calls count");
+  assert.equal(general.keys.length, 5, "every request still counts against the general limit");
+});
+
+test("the general limit is checked before the health limit", async () => {
+  const general = fakeLimiter(0);
+  const health = fakeLimiter(100);
+  const res = await handleMcpHttp(request("/mcp", { body: healthCall(), headers: { "cf-connecting-ip": "198.51.100.30" } }), {
+    rateLimit: { limiter: general },
+    healthRateLimit: { limiter: health },
+  });
+  assert.equal(res.status, 429);
+  assert.deepEqual(health.keys, []);
+});
+
+test("a failing health limiter lets the call through and is reported; without one nothing extra is limited", async () => {
+  const calls = [];
+  const errors = [];
+  await withMockFetch(registryOf(NAMES, calls), async () => {
+    const broken = { async limit() { throw new Error("health binding unavailable"); } };
+    const res = await handleMcpHttp(request("/mcp", { body: healthCall() }), {
+      healthRateLimit: { limiter: broken },
+      onError: (err) => errors.push(err.message),
+    });
+    assert.equal(res.status, 200);
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await handleMcpHttp(request("/mcp", { body: healthCall() }))).status, 200);
+    }
+  });
+  assert.deepEqual(errors, ["health binding unavailable"]);
 });
 
 test("a CORS preflight is not counted against the rate limit", async () => {
@@ -266,13 +299,23 @@ test("wrangler.toml binds a free rate limiter that the Worker entry uses", () =>
   const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
   const worker = readFileSync(new URL("../remote/worker.mjs", import.meta.url), "utf8");
   assert.match(toml, /^\[\[ratelimits\]\]$/m);
-  assert.match(toml, /^name = "MCP_RATE_LIMITER"$/m);
-  assert.match(toml, /^namespace_id = "\d+"$/m);
-  const limit = Number(toml.match(/^\s*limit = (\d+)$/m)?.[1]);
-  const period = Number(toml.match(/^\s*period = (\d+)$/m)?.[1]);
+  const blocks = toml.split(/^\[\[ratelimits\]\]$/m).slice(1).map((block) => ({
+    name: block.match(/^name = "([A-Z_]+)"$/m)?.[1],
+    namespace: block.match(/^namespace_id = "(\d+)"$/m)?.[1],
+    limit: Number(block.match(/^\s*limit = (\d+)$/m)?.[1]),
+    period: Number(block.match(/^\s*period = (\d+)$/m)?.[1]),
+  }));
+  const general = blocks.find((b) => b.name === "MCP_RATE_LIMITER");
+  const health = blocks.find((b) => b.name === "MCP_HEALTH_RATE_LIMITER");
+  assert.ok(general && health, "both rate limiters are bound");
+  assert.notEqual(general.namespace, health.namespace, "each limiter needs its own namespace_id");
+  const { limit, period } = general;
   assert.equal(limit, 600, "per-IP ceiling is 600 requests per period");
   assert.ok(limit >= 300, "shared AI-host proxies need a ceiling of at least 300 per minute");
   assert.ok(period === 10 || period === 60, "the binding only supports 10 or 60 second periods");
+  assert.equal(health.limit, 30, "check_server_health is capped at 30 per period per IP");
+  assert.equal(health.period, period, "both limiters share RATE_LIMIT_PERIOD_SECONDS");
+  assert.match(worker, /env\?\.MCP_HEALTH_RATE_LIMITER/);
   assert.match(worker, /ownEndpoint: "https:\/\/mcp\.nodewright\.com\/mcp"/);
   assert.match(worker, /env\?\.MCP_RATE_LIMITER/);
   assert.equal(Number(worker.match(/RATE_LIMIT_PERIOD_SECONDS = (\d+);/)?.[1]), period);

@@ -2,7 +2,7 @@
 
 `scripts/search-report.mjs` turns one week of hosted analytics rows into a short report: searches split into bot, owner, likely human and unsure, found vs not found for people, and the top 10 searches that found nothing useful. It makes no network calls and writes nothing. Its output contains real search text when the rows still have it, so keep it private: don't commit it, paste it into issues, or post it anywhere public.
 
-Points written by the current Worker store an empty query (`blob2`). Query-text rules below apply to older exports that still contain the masked search text. New rows can still be counted as found or not found from `double5` (`match_tier`). They have no query string to group or to classify as a probe.
+Points written by the current Worker (since Dec 18, 2026) store an empty query (`blob2`). They still count: a `search_servers` row with an empty query is a search when it has a `match_tier` (every ok search logs one) or failed after the input checks. Found or not found comes from `match_tier`; who searched comes from the user agent (step 2 below, from zone analytics, not from Workers Logs) and the tools around the search (step 4, rules for rows with no text). The query-text rules apply only to older rows that still hold the masked search text. The report says how many searches were logged without text.
 
 The input files `rows.json`, `agents.json` and `owner.json` hold real search text, user agents and the owner's own times. They are listed in `.gitignore`; keep them private and never commit or share them.
 
@@ -70,23 +70,27 @@ The script fails with an error, instead of printing an empty week, when a file i
 
 ## Rules
 
-- **Search**: a `search_servers` call with a query and a status other than `input_error`. Counts use `_sample_interval`.
+- **Search**: a `search_servers` call with a status other than `input_error` and either a query, a `match_tier` above 0, or a failure after the input checks (status other than `ok`). An `ok` row with no query and no tier is malformed. Counts use `_sample_interval`.
 - **Session**: calls with gaps under 2 minutes.
 
 Each session gets one label, from the first of these steps that decides:
 
 1. **Owner list**: the session overlaps a time in `owner.json` → owner.
 2. **Bot user agent** (checked first among user agents): there are non-preflight requests in the matching window and every one names itself as a bot, probe, crawler, indexer, scanner, monitor, checker or similar, or carries a `+http` contact URL → bot. A user agent that matches this bot test never counts as a person in step 3, even if it also looks like a browser or a hosted agent.
-3. **Verified person's user agent**: a browser user agent that also sent a CORS preflight (`OPTIONS`), or a hosted agent whose user agent's first token is exactly `Google`, `opencode`, `coda-agent-runtime`, `ChatGPT-User` or `Claude-User` (so `Google-InspectionTool` and `Google-Extended` do not count) → likely human. Only an unmistakable probe query (below) overrides this, and makes it bot.
+3. **Verified person's user agent**: a browser user agent that also sent a CORS preflight (`OPTIONS`), or a hosted agent whose user agent's first token is exactly `Google`, `opencode`, `coda-agent-runtime`, `ChatGPT-User`, `Claude-User` or `antigravity-client` (a desktop coding app a person drives) (so `Google-InspectionTool` and `Google-Extended` do not count) → likely human. Only an unmistakable probe query (below) overrides this, and makes it bot.
 4. **Row rules**, in order:
    1. **Probe query** → bot. Unmistakable: one of `test`, `testing`, `hello`, `hello world`, `ping`, `example`, `foo`, `bar`, `foobar`, `asdf`, or a "does not exist" canary (`no-such`, `does-not-exist`, `doesnotexist`, `zzz`, `qqq`). Soft: 6 or more consonants in a row (keyboard mash). Short acronyms such as `grpc`, `smtp` or `mqtt` are real searches.
    2. **Sweep** → bot: the same argument sent to 3 or more different tools inside any 5-second window, counted only when `search_servers` is one of them or every lookup in that window failed. A client checking one real server with `get_server`, `list_server_versions` and `check_server_health` together is not a sweep.
    3. **Lone `list_servers`**: the session holds only `list_servers` calls → bot.
    4. **No valid search** in the session → bot.
-   5. **Repeated query**: the session's one real query is also the only query of 3 or more separate sessions (with no other calls in them). Bot when those sessions come on a regular schedule with gaps of an hour or more; otherwise unsure, since several people can search the same word. Sessions on the owner list are left out of this count, and a session that goes on to open a result skips this rule.
-   6. **2 or more different real queries** → likely human.
-   7. **Opened a result**: a follow-up call (not `search_servers` or `list_servers`) whose argument holds a `/`, such as a server name it was shown → likely human.
-   8. Anything else, such as one query with no follow-up → unsure. Shown separately, never folded into human.
+   5. **Rows with no text** (every search in the session was logged without text, Dec 18, 2026 on). Probe, repeat and real-query rules can't run without the text, so:
+      1. **Tool sweep**: 3 or more different tools, `search_servers` among them, inside any 5-second window → bot.
+      2. **Opened a result**: an `ok` `get_server`, `list_server_versions` or `check_server_health` call that finished after the search → likely human.
+      3. Anything else → unsure.
+   6. **Repeated query**: the session's one real query is also the only query of 3 or more separate sessions (with no other calls in them). Bot when those sessions come on a regular schedule with gaps of an hour or more; otherwise unsure, since several people can search the same word. Sessions on the owner list are left out of this count, and a session that goes on to open a result skips this rule.
+   7. **2 or more different real queries** → likely human.
+   8. **Opened a result**: a follow-up call (not `search_servers` or `list_servers`) whose argument holds a `/`, such as a server name it was shown → likely human.
+   9. Anything else, such as one query with no follow-up → unsure. Shown separately, never folded into human.
 
 - **Found**: `match_tier` 1 or 2 (an official server, or a top-3 name that is the query or holds it as whole words). Tier 3 or 4 is not found. Rows from before `match_tier` existed fall back to "returned anything" and are marked unverified.
 - **Partial week**: the report warns only when nothing at all was logged for more than 24 hours, counting the stretch from the week's start to the first call and from the last call to the week's end. It names that gap.

@@ -23,8 +23,7 @@ invocation_logs = false
 
 # Free rate limiting (Workers Rate Limiting binding, wrangler 4.36.0+): at most
 # 600 requests per 60 seconds per client IP (CF-Connecting-IP), counted in each
-# Cloudflare location. A well-formed Mcp-Session-Id is counted on its own key
-# at the same limit. Over the limit gets HTTP 429 with Retry-After: 60.
+# Cloudflare location. Over the limit gets HTTP 429 with Retry-After: 60.
 # Applies on workers.dev and on any custom domain the Worker serves. The limit
 # is approximate: Cloudflare may let a burst through while counts sync.
 # 600/min leaves room for shared AI-host egress IPs (review scanners and
@@ -37,6 +36,18 @@ namespace_id = "4201"
 
   [ratelimits.simple]
   limit = 600
+  period = 60
+
+# check_server_health only: 30 calls per 60 seconds per client IP, counted in
+# each Cloudflare location, on top of the limit above. Each call can make up to
+# 5 outbound probes to a third-party server. namespace_id must differ from
+# every other rate limiter in the account.
+[[ratelimits]]
+name = "MCP_HEALTH_RATE_LIMITER"
+namespace_id = "4202"
+
+  [ratelimits.simple]
+  limit = 30
   period = 60
 
 # Optional, free: aggregate operational telemetry in Workers Analytics Engine
