@@ -141,7 +141,11 @@ test("remote initialize answers with the requested protocol and CORS headers", a
   const body = await response.json();
   assert.equal(body.id, 1);
   assert.equal(body.result.protocolVersion, "2025-06-18");
-  assert.deepEqual(body.result.capabilities, { tools: {} });
+  assert.deepEqual(body.result.capabilities, {
+    tools: {},
+    resources: {},
+    extensions: { "io.modelcontextprotocol/skills": {} },
+  });
   assert.equal(body.result.serverInfo.name, "mcp-registry");
   assert.equal(body.result.serverInfo.version, pkg.version);
 });
@@ -192,7 +196,7 @@ test("remote tool input errors and unknown tools and methods keep their JSON-RPC
   body = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "delete_everything" } })).json();
   assert.equal(body.error.code, -32602);
 
-  body = await (await post({ jsonrpc: "2.0", id: 3, method: "resources/list" })).json();
+  body = await (await post({ jsonrpc: "2.0", id: 3, method: "prompts/list" })).json();
   assert.equal(body.error.code, -32601);
 
   body = await (await post({ jsonrpc: "2.0", id: 4, method: "ping" })).json();
