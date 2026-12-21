@@ -63,6 +63,8 @@ test("initialize advertises tools, resources, and the Skills extension", async (
 test("skills/list returns the mcp-registry skill with a matching digest and size", async () => {
   const listed = await rpc("skills/list", {});
   assert.equal(listed.result.resultType, "complete");
+  assert.equal(listed.result.ttlMs, 300_000);
+  assert.equal(listed.result.cacheScope, "public");
   assert.equal(listed.result.skills.length, 1);
   const skill = listed.result.skills[0];
   assert.equal(skill.uri, SKILL_URI);
@@ -81,6 +83,8 @@ test("skills/get returns the same entry as skills/list", async () => {
   const listed = await rpc("skills/list", {});
   const got = await rpc("skills/get", { uri: SKILL_URI });
   assert.equal(got.result.resultType, "complete");
+  assert.equal(got.result.ttlMs, 300_000);
+  assert.equal(got.result.cacheScope, "public");
   assert.deepEqual(got.result.skill, listed.result.skills[0]);
 });
 
@@ -114,6 +118,68 @@ test("skill:// resource reading returns SKILL.md and the digest verifies", async
 test("resources/read of an unknown URI is a not-found error", async () => {
   const missing = await rpc("resources/read", { uri: "skill://mcp-registry/missing.md" });
   assert.equal(missing.error.code, -32002);
+  assert.deepEqual(missing.error.data, { uri: "skill://mcp-registry/missing.md" });
+});
+
+test("resources/read without a uri is invalid params", async () => {
+  const missing = await rpc("resources/read", {});
+  assert.equal(missing.error.code, -32602);
+});
+
+test("resources/templates/list returns an empty template list", async () => {
+  const listed = await rpc("resources/templates/list", {});
+  assert.deepEqual(listed.result, { resourceTemplates: [] });
+});
+
+test("defined cursors are rejected on skills and resource list methods", async () => {
+  for (const method of ["skills/list", "resources/list", "resources/templates/list"]) {
+    for (const cursor of ["", null, "not-a-cursor"]) {
+      const response = await rpc(method, { cursor });
+      assert.equal(response.error.code, -32602, `${method} cursor=${JSON.stringify(cursor)}`);
+    }
+  }
+});
+
+test("non-object params are rejected on skills and resource methods", async () => {
+  for (const method of ["skills/list", "skills/get", "resources/list", "resources/templates/list", "resources/read"]) {
+    const response = await rpc(method, "nope");
+    assert.equal(response.error.code, -32602, method);
+  }
+});
+
+test("notifications are ignored before the method switch", async () => {
+  const ignored = await handleRequest({ jsonrpc: "2.0", method: "skills/list", params: {} });
+  assert.equal(ignored, null);
+});
+
+test("the cached skill entry is frozen", async () => {
+  const entry = await skillEntry();
+  assert.equal(Object.isFrozen(entry), true);
+  assert.equal(Object.isFrozen(entry.skill), true);
+  assert.equal(Object.isFrozen(entry.frontmatter), true);
+  assert.throws(() => {
+    entry.skill.uri = "skill://mutated/SKILL.md";
+  }, TypeError);
+});
+
+test("parseFrontmatter rejects empty, unsafe, and unsupported YAML", () => {
+  assert.throws(() => parseFrontmatter("---\n---\n# body\n"), /missing name/);
+  assert.throws(() => parseFrontmatter("---\n   : value\nname: mcp-registry\ndescription: x\n---\n"), /whitespace-only key/);
+  assert.throws(
+    () => parseFrontmatter("---\nname: mcp-registry\ndescription: x\n__proto__: polluted\n---\n"),
+    /not allowed/,
+  );
+  assert.throws(
+    () => parseFrontmatter("---\nname: mcp-registry\ndescription: |\n  folded\n---\n"),
+    /unsupported YAML/,
+  );
+  assert.throws(
+    () => parseFrontmatter("---\nname: mcp-registry\ndescription: x\nnested:\n  child: y\n---\n"),
+    /unsupported YAML/,
+  );
+  const parsed = parseFrontmatter(SKILL_FILE);
+  assert.equal(Object.getPrototypeOf(parsed), null);
+  assert.equal(parsed.name, "mcp-registry");
 });
 
 test("clients that do not support Skills still initialize, list tools, and call ping", async () => {
@@ -144,6 +210,16 @@ test("hosted HTTP answers skills/list, skills/get, and skill:// reads", async ()
   const listed = await (await post({ jsonrpc: "2.0", id: "list", method: "skills/list", params: {} })).json();
   assert.equal(listed.result.skills[0].uri, SKILL_URI);
   assert.equal(listed.result.skills[0].resources[0].digest, sha256Digest(SKILL_FILE));
+  assert.equal(listed.result.ttlMs, 300_000);
+  assert.equal(listed.result.cacheScope, "public");
+
+  const resources = await (await post({ jsonrpc: "2.0", id: "resources", method: "resources/list", params: {} })).json();
+  assert.equal(resources.result.resources[0].uri, SKILL_URI);
+
+  const templates = await (
+    await post({ jsonrpc: "2.0", id: "templates", method: "resources/templates/list", params: {} })
+  ).json();
+  assert.deepEqual(templates.result, { resourceTemplates: [] });
 
   const got = await (
     await post({ jsonrpc: "2.0", id: "get", method: "skills/get", params: { uri: SKILL_URI } })
@@ -186,7 +262,8 @@ test("stdio server answers skills/list, skills/get, and skill:// reads", async (
     { jsonrpc: "2.0", id: 2, method: "skills/list", params: {} },
     { jsonrpc: "2.0", id: 3, method: "skills/get", params: { uri: SKILL_URI } },
     { jsonrpc: "2.0", id: 4, method: "resources/read", params: { uri: SKILL_URI } },
-    { jsonrpc: "2.0", id: 5, method: "tools/list" },
+    { jsonrpc: "2.0", id: 5, method: "resources/list", params: {} },
+    { jsonrpc: "2.0", id: 6, method: "tools/list" },
   ];
   for (const message of messages) child.stdin.write(`${JSON.stringify(message)}\n`);
   child.stdin.end();
@@ -212,16 +289,19 @@ test("stdio server answers skills/list, skills/get, and skill:// reads", async (
     .filter(Boolean)
     .map((line) => JSON.parse(line));
   assert.equal(exitCode, 0, stderr.join(""));
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 6);
   assert.deepEqual(lines[0].result.capabilities.extensions, {
     "io.modelcontextprotocol/skills": {},
   });
   assert.equal(lines[1].result.skills[0].uri, SKILL_URI);
   assert.equal(lines[1].result.skills[0].resources[0].digest, sha256Digest(SKILL_FILE));
+  assert.equal(lines[1].result.ttlMs, 300_000);
+  assert.equal(lines[1].result.cacheScope, "public");
   assert.deepEqual(lines[2].result.skill, lines[1].result.skills[0]);
   assert.equal(lines[3].result.contents[0].text, SKILL_FILE);
+  assert.equal(lines[4].result.resources[0].uri, SKILL_URI);
   assert.deepEqual(
-    lines[4].result.tools.map((tool) => tool.name),
+    lines[5].result.tools.map((tool) => tool.name),
     TOOL_NAMES,
   );
 });
