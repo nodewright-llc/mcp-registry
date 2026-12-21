@@ -14,7 +14,7 @@ One data point per tool call, and nothing else:
 | `blob1` | tool | Tool name |
 | `blob2` | unused | Always an empty string. Search query text, server names, and filter strings are not stored. The column remains so older rows, and `blob3` / `blob4`, keep their positions. |
 | `blob3` | status | `ok`, `input_error`, `not_found`, `registry_http_error`, `registry_timeout`, `registry_error`, `cancelled`, `internal_error`, or `deadline` |
-| `blob4` | server_version | Package version of the Worker, such as `0.3.0` |
+| `blob4` | server_version | Package version of the Worker, such as `0.4.0` |
 | `double1` | result_count | Servers returned (`get_server`: 1; `check_server_health`: remotes checked) |
 | `double2` | latency_ms | Time the tool took, in milliseconds |
 | `double3` | zero_result | `1` when a successful call returned nothing, else `0` |

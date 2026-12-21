@@ -4,6 +4,8 @@ Independent project by NodeWright LLC. Not affiliated with the Model Context Pro
 
 Remote MCP server. Streamable HTTP. Zero auth required: no API key, no sign-in, no token.
 
+Read-only MCP Skills extension: `io.modelcontextprotocol/skills`. Skill URI: `skill://mcp-registry/SKILL.md`. Methods: `skills/list`, `skills/get`, `resources/list`, `resources/read`.
+
 ## Endpoint
 
 `https://mcp.nodewright.com/mcp`

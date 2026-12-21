@@ -1,6 +1,6 @@
 {
   "name": "nodewright-mcp-registry",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Search, browse and inspect servers in the official MCP Registry, and check whether a server's remote endpoint answers. Read-only, no API key.",
   "mcpServers": {
     "nodewright-mcp-registry": {

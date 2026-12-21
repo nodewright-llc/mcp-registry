@@ -348,6 +348,11 @@ function infoResponse(request, method) {
       transport: "streamable-http",
       protocolVersion: PROTOCOL_VERSION,
       source: "https://github.com/nodewright-llc/mcp-registry",
+      skills: {
+        extension: "io.modelcontextprotocol/skills",
+        uri: "skill://mcp-registry/SKILL.md",
+        methods: ["skills/list", "skills/get", "resources/list", "resources/read"],
+      },
       install: {
         cursor: links.cursor,
         cursorWeb: links.cursorWeb,

@@ -72,6 +72,11 @@ test("GET / for JSON clients keeps the info fields and adds install links", asyn
     assert.equal(body.endpoint, ENDPOINT);
     assert.equal(body.version, pkg.version);
     assert.equal(body.transport, "streamable-http");
+    assert.deepEqual(body.skills, {
+      extension: "io.modelcontextprotocol/skills",
+      uri: "skill://mcp-registry/SKILL.md",
+      methods: ["skills/list", "skills/get", "resources/list", "resources/read"],
+    });
     const links = installLinks(ENDPOINT);
     assert.equal(body.install.cursor, links.cursor);
     assert.equal(body.install.vscode, links.vscode);
@@ -98,6 +103,13 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
     assert.match(html, /verified vendor ranking/);
     assert.match(html, /CC0 1\.0 public-domain dedication/);
     assert.match(html, /built for registry aggregators/);
+    assert.match(html, new RegExp(`Version ${pkg.version.replaceAll(".", "\\.")}\\.`));
+    assert.match(html, /io\.modelcontextprotocol\/skills/);
+    assert.match(html, /skill:\/\/mcp-registry\/SKILL\.md/);
+    assert.match(html, /skills\/list/);
+    assert.match(html, /skills\/get/);
+    assert.match(html, /resources\/list/);
+    assert.match(html, /resources\/read/);
     assert.match(html, /https:\/\/modelcontextprotocol\.io\/registry\/terms-of-service/);
     assert.match(html, /https:\/\/modelcontextprotocol\.io\/registry\/registry-aggregators/);
     assert.match(html, /<h2>Example prompts<\/h2>/);

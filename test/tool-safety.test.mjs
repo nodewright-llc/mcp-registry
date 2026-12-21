@@ -175,6 +175,12 @@ test("declared versions match package.json and author has no email", () => {
   assert.equal(serverJson.version, pkg.version);
   assert.equal(serverJson.packages[0].version, pkg.version);
   assert.equal(plugin.version, pkg.version);
+  const cursorPlugin = JSON.parse(readFileSync(new URL("../.cursor-plugin/plugin.json", import.meta.url), "utf8"));
+  const gemini = JSON.parse(readFileSync(new URL("../gemini-extension.json", import.meta.url), "utf8"));
+  const antigravity = JSON.parse(readFileSync(new URL("../.antigravity-plugin/plugin.json", import.meta.url), "utf8"));
+  assert.equal(cursorPlugin.version, pkg.version);
+  assert.equal(gemini.version, pkg.version);
+  assert.equal(antigravity.version, pkg.version);
   assert.equal(SERVER_INFO.version, pkg.version);
   assert.equal(pkg.author, "NodeWright LLC");
   assert.equal(pkg.maintainers, undefined);
