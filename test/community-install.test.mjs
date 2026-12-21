@@ -110,6 +110,12 @@ test("llms-install.md documents the endpoint, zero auth, config, and a verificat
   assert.match(doc, /curl[\s\S]*POST https:\/\/mcp\.nodewright\.com\/mcp/);
   assert.match(doc, /"method":"initialize"/);
   assert.ok(doc.includes(INDEPENDENT_DISCLAIMER));
+  assert.ok(doc.includes("io.modelcontextprotocol/skills"));
+  assert.ok(doc.includes("skill://mcp-registry/SKILL.md"));
+  assert.ok(doc.includes("skills/list"));
+  assert.ok(doc.includes("skills/get"));
+  assert.ok(doc.includes("resources/list"));
+  assert.ok(doc.includes("resources/read"));
 });
 
 test("every status page has a compact install strip for the short name", () => {

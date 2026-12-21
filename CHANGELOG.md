@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-21
+- Package and server version is `0.4.0`. `/health`, MCP `initialize` `serverInfo`, the landing page, `server.json`, and the plugin manifests report that version.
+- The HTML landing page, `GET /` JSON, README, and `llms-install.md` advertise the read-only MCP Skills extension: `io.modelcontextprotocol/skills`, `skill://mcp-registry/SKILL.md`, `skills/list`, `skills/get`, `resources/list`, and `resources/read`. Tool behavior is unchanged.
 - Read-only support for the official MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640) on the hosted Worker and the stdio server. `initialize` advertises `tools`, `resources`, and the Skills extension. `skills/list` and `skills/get` return the existing `skills/mcp-registry/SKILL.md` skill at `skill://mcp-registry/SKILL.md` with its SHA-256 digest and byte size, plus `ttlMs: 300000` and `cacheScope: "public"`. The same file is readable with `resources/read`. `resources/templates/list` returns an empty `resourceTemplates` list. Clients that do not use the Skills extension keep the same tools, protocol versions, and tool results as before.
 - `check_server_health` has its own hosted rate limit: 30 calls per 60 seconds per client IP per Cloudflare location (new `MCP_HEALTH_RATE_LIMITER` binding, namespace 4202), on top of the general 600. Each call can make up to 5 outbound probes. Over the limit is the same HTTP 429 with `Retry-After: 60`. Without the binding only the general limit applies.
 - The general limiter no longer counts `Mcp-Session-Id` on its own key. At the same limit as the IP it never blocked anything the IP key would not, and it doubled limiter calls. `/privacy` and the README drop the session-id sentence.
