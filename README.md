@@ -133,7 +133,11 @@ MCP client config:
 }
 ```
 
-The npm package name is `nodewright-mcp-registry`. It ships the MCP server (`server.mjs` and a small launcher). It does not include `plugin.json`, `mcp.json`, or `skills/`.
+The npm package name is `nodewright-mcp-registry`. It ships the MCP server (`server.mjs` and a small launcher) and the bundled skill used by the Skills extension. It does not include `plugin.json` or `mcp.json`.
+
+## Skills extension
+
+The hosted endpoint and the stdio server support the official MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640), read-only. `initialize` advertises `tools`, `resources`, and that extension. A Skills-aware client can call `skills/list` and `skills/get` for `skill://mcp-registry/SKILL.md`, then read that URI with `resources/read`. The listing includes the file's SHA-256 digest and byte size. Clients that do not use the Skills extension keep using the five tools as before.
 
 ## Try it on Glama
 
@@ -215,6 +219,7 @@ The same tools can run as a remote MCP server, so web apps that connect by URL c
 The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Workers (free plan). `GET https://mcp.nodewright.com/` returns a short JSON description with the install links in `install`; a browser (an `Accept` header that asks for `text/html` and not JSON) gets a small HTML page with the same install buttons and configs. `GET /health` returns static JSON (`{"status":"ok","name":"mcp-registry","version":"..."}`, `Cache-Control: public, max-age=60`) for uptime checks and directory probes. It never calls the registry or runs a tool, so it only says the Worker is serving, not that the upstream registry is up. The code is in this repo:
 
 - `lib/core.mjs`: the tools, search, and official list, shared with the stdio server.
+- `lib/skills.mjs`: read-only Skills extension (`skills/list`, `skills/get`, and the `skill://mcp-registry/SKILL.md` resource).
 - `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
 - `remote/landing.mjs`: the install links and the HTML page for `GET /`.
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.

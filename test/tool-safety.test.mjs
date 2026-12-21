@@ -480,8 +480,11 @@ test("npm pack lists only the server files", () => {
     "lib/core.mjs",
     "lib/endpoint-checks.mjs",
     "lib/health.mjs",
+    "lib/skill-markdown.mjs",
+    "lib/skills.mjs",
     "package.json",
     "server.mjs",
+    "skills/mcp-registry/SKILL.md",
   ]);
 });
 

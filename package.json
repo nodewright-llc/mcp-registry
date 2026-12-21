@@ -12,6 +12,7 @@
   "files": [
     "server.mjs",
     "lib/",
+    "skills/mcp-registry/SKILL.md",
     "bin/",
     "LICENSE",
     "README.md"
