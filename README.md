@@ -4,6 +4,8 @@
 
 NodeWright Registry is a read-only downstream client of the open official MCP Registry at https://registry.modelcontextprotocol.io. That registry publishes its index for clients to build on, and it is in preview with no SLA. Official MCP Registry metadata is published under the [CC0 1.0 public-domain dedication](https://modelcontextprotocol.io/registry/terms-of-service) and the registry is [built for registry aggregators](https://modelcontextprotocol.io/registry/registry-aggregators). On that open index, NodeWright Registry adds its own live health checks, auth hints, verified-vendor flags, and status feeds. This server does not publish anything, and it needs no API key.
 
+mcp.nodewright.com focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so this site does not use them. There is no paid placement. Publisher namespaces are the ones the official MCP Registry verifies. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.
+
 Author: NodeWright LLC. License: MIT.
 
 ## Install

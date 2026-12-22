@@ -81,6 +81,7 @@ export function termsHtml() {
 <p>Tool names in the change feed are untrusted text supplied by the other server. The feed does not include tool descriptions.</p>
 <h2>Hosted MCP endpoint</h2>
 <p>NodeWright Registry is a read-only downstream client of the official MCP Registry, which is a preview service with no SLA and is published for clients to build on. Names, titles and descriptions returned by the tools are third-party text. NodeWright does not operate the servers the registry lists. Verified vendor labels, live health checks, and status pages are NodeWright's own observations on top of that index.</p>
+<p>mcp.nodewright.com focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so this site does not use them. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p>
 <h2>Neutrality</h2>
 <p>No paid placement or paid ranking, ever. Nobody can pay to be listed, ordered, badged, or left out.</p>
 <p>Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Corrections: <a href="/status/corrections">correction log</a>.</p>`,
