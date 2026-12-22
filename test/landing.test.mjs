@@ -101,6 +101,16 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
     assert.match(html, /600 requests per minute per client IP/);
     assert.match(html, /Search query text is not stored/);
     assert.match(html, /verified vendor ranking/);
+    assert.match(html, /verifiable provenance and neutrality/);
+    assert.match(html, /Install counts and popularity leaderboards can be faked/);
+    assert.match(html, /no paid placement/i);
+    assert.match(html, /MCP Registry verifies/);
+    assert.match(html, /signed with Ed25519/);
+    assert.match(html, /objective facts/);
+    assert.match(html, /not a safety verdict, a security audit, or a malware scan/);
+    assert.match(html, /does not mean the code is safe/);
+    assert.match(html, /not listed is not suspicious/);
+    assert.doesNotMatch(html, /\b(certified|audited)\b/i);
     assert.match(html, /CC0 1\.0 public-domain dedication/);
     assert.match(html, /built for registry aggregators/);
     assert.match(html, new RegExp(`Version ${pkg.version.replaceAll(".", "\\.")}\\.`));
@@ -207,6 +217,10 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
       assert.match(html, /point-in-time/);
       assert.match(html, /not a security certification/);
       assert.match(html, /no warranty/);
+      assert.match(html, /verifiable provenance/);
+      assert.match(html, /not a safety verdict, a security audit, or a malware scan/);
+      assert.match(html, /does not mean the code is safe/);
+      assert.match(html, /not listed is not suspicious/);
     }
     if (path === "/support") assert.match(html, /support@nodewright\.com/);
   }

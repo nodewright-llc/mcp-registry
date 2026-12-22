@@ -249,6 +249,23 @@ test("opted-out servers show the owner's request and no data", () => {
   assert.match(html, /noindex,follow/);
 });
 
+test("about and overview name provenance, not install counts, and the safety limits", () => {
+  const about = renderAbout().html;
+  const overview = renderOverview({ servers: [], nowMs: NOW }).html;
+  for (const html of [about, overview]) {
+    assert.match(html, /verifiable provenance/);
+    assert.match(html, /Install counts and popularity leaderboards can be faked/);
+    assert.match(html, /signed with Ed25519/);
+    assert.match(html, /not a safety verdict, a security audit, or a malware scan/);
+    assert.match(html, /does not mean the code is safe/);
+    assert.match(html, /not listed is not suspicious/);
+    assert.doesNotMatch(html, /\b(certified|audited)\b/i);
+    assert.doesNotMatch(html, /\u2013|\u2014/);
+  }
+  assert.match(about, /No paid placement or paid ranking, ever/);
+  assert.match(about, /registry-verified publisher namespaces/);
+});
+
 test("every page carries the footer disclaimer", () => {
   for (const html of [page(), renderAbout().html, renderNotFound(), renderOverview({ servers: [], nowMs: NOW }).html]) {
     assert.match(html, /Status reflects automated checks from Cloudflare&#39;s network and may be wrong\./);

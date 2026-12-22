@@ -91,3 +91,9 @@ pages say the owner asked not to be monitored.
 - Free-plan cadence: about 11,500 probes a day across all tracked remotes.
 - Remote URLs that a tracked server drops from the registry stay tracked
   until removed from D1 by hand (the daily sync only adds and refreshes).
+- The status site focuses on verifiable provenance and neutrality. Install
+  counts and popularity leaderboards can be faked, so they are not used.
+  Provenance data and signed change diffs are objective facts, not a safety
+  verdict, a security audit, or a malware scan. A listed repository or a
+  verified namespace does not mean the code is safe. A server that is not
+  listed is not suspicious for that reason.
