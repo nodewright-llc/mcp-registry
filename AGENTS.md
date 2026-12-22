@@ -12,7 +12,7 @@ Rules for any agent working in this repo.
 
 ## Merge and deploy rules
 - Every change goes through a PR.
-- One Gemini review pass at the PR's full 40-character head SHA.
+- One independent second-model review pass at the PR's full 40-character head SHA.
 - No merge or deploy until Ryan types an OK naming that SHA.
 - After merging, add a merge proof row in the Notion Team Log.
 
