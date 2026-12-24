@@ -2,6 +2,9 @@
 
 Rules for any agent working in this repo.
 
+Product, design, and security principles: `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/SECURITY.md`.
+Local verify steps: `.claude/skills/verify/SKILL.md`.
+
 ## Deploys
 - Deploy only through the Cloudflare API, with the same bindings as the config:
   - hosted MCP Worker: `wrangler.toml` at the repo root (`workers_dev = true`);
