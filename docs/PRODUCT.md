@@ -30,8 +30,8 @@ No API key and no sign-in are required for the hosted endpoint or the local serv
 2. **Provenance over popularity.** Publisher identity comes from the registry-verified namespace. Install counts and popularity leaderboards are not used. There is no paid placement.
 3. **Facts, not a safety verdict.** A listed repository, a verified namespace, an `official` flag, or an "up" status is not a security audit or a malware scan. A server that is not listed is not suspicious for that reason.
 4. **Untrusted third-party text.** Names, titles, and descriptions come from the registry. Tool results label that text as untrusted. Status pages HTML-escape it.
-5. **Privacy of search.** The hosted endpoint records aggregate tool-call counts. It does not store search query text, server names, IPs, user agents, or result contents. The stdio server and the local Node runner record nothing.
-6. **Honest status.** A remote that answers, including with an auth challenge, is up. "Not reachable" needs repeated failures over time. A checker stall is shown as unknown, not as down.
+5. **Privacy of search.** Hosted analytics and logs do not store search query text or result contents. They also do not store server names, IPs, or user agents. The hosted Worker's 5-minute search-result cache briefly stores finished results keyed by the query (`searchResultKey` in `lib/core.mjs`). The stdio server and the local Node runner record nothing.
+6. **Honest status.** A 2xx, or a 401/403 auth challenge, counts as answered. HTTP 5xx, timeout, and unreachable count as failure. A 404, 405, or redirect is unexpected: it is never "down", and three in a row can show as degraded (`status/src/state.mjs`). "Not reachable" needs repeated failures over time. A checker stall is shown as unknown, not as down.
 7. **Independent.** NodeWright LLC is not affiliated with the Model Context Protocol project, Anthropic, OpenAI, or GitHub.
 
 ## Non-goals
