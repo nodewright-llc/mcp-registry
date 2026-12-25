@@ -67,6 +67,19 @@ test("deploy workflow tests, uses Cloudflare secrets, and does not publish npm",
   assert.doesNotMatch(yml, /npm publish --/);
   assert.doesNotMatch(yml, /environment:\s*npm-publish/);
   assert.match(yml, /cancel-in-progress:\s*false/);
+  assert.match(yml, /queue:\s*max/);
+});
+
+test("plan waits for tests, Wrangler stays pinned, and a stale SHA cannot deploy", () => {
+  assert.match(yml, /plan:[\s\S]*?needs:\s*\[guard,\s*test\]/);
+  assert.match(yml, /WRANGLER_VERSION:\s*"4\.177\.0"/);
+  assert.match(yml, /wrangler@\$\{WRANGLER_VERSION\}/);
+  assert.doesNotMatch(yml, /wrangler@latest/);
+  assert.match(yml, /GITHUB_SHA.*main_sha|main_sha[\s\S]*GITHUB_SHA/);
+  assert.match(yml, /git ls-remote/);
+  assert.match(yml, /rollback-hold/);
+  assert.match(yml, /attempt \$\{attempt\}\/5/);
+  assert.match(yml, /::error::/);
 });
 
 test("deploy workflow actions are pinned to commit SHAs", () => {
@@ -79,6 +92,7 @@ test("deploy workflow actions are pinned to commit SHAs", () => {
 
 test("push deploys diff each Worker against its last successful deploy", () => {
   assert.match(yml, /workers\/commit_sha/);
+  assert.match(yml, /--tag "\$\{\{ github\.sha \}\}"/);
   assert.match(yml, /last_sha "\$MCP_WORKER"/);
   assert.match(yml, /last_sha "\$STATUS_WORKER"/);
   assert.doesNotMatch(yml, /github\.event\.before/);
@@ -88,7 +102,7 @@ test("push deploys diff each Worker against its last successful deploy", () => {
 });
 
 test("rollback rejects one version id for both Workers", () => {
-  assert.match(yml, /WORKER.*=.*"both".*VERSION_ID|worker=both/);
+  assert.match(yml, /if \[ "\$\{WORKER\}" = "both" \] && \[ -n "\$\{VERSION_ID\}" \]/);
   assert.match(yml, /A version_id can roll back only one Worker/);
 });
 

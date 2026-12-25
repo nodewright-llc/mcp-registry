@@ -10,10 +10,10 @@ Local verify steps: `.claude/skills/verify/SKILL.md`.
   - hosted MCP Worker: `wrangler.toml` at the repo root (`workers_dev = true`);
   - status Worker: `status/wrangler.toml` (its `STATUS_DB` D1 binding, its crons and routes, and `workers_dev = false`).
 - GitHub Actions authenticates with the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. Do not deploy from pull requests or forks.
-- Agents never deploy, publish, roll back, delete or set secrets with the Wrangler CLI from a laptop or agent shell. A test fails if any file other than the deploy workflow says to.
+- Agents never deploy, publish, roll back, delete or set secrets with the Wrangler CLI from a laptop or agent shell. A test fails if any file other than the named deploy and rollback steps in the deploy workflow says to.
 - Commands marked "Ryan-only, changes the live database" are never run by agents. A test fails if a live D1 command (d1 create, or any d1 command with `--remote`) appears without that warning on its line or in the 6 lines before it.
 - Record the new version id and the rollback (previous) version id. The deploy workflow prints both in the Actions log.
-- One-step rollback: run the Deploy Workers workflow on `main` with task `rollback` and the Worker name. Details: `DEPLOY.md`.
+- One-step rollback: run the Deploy Workers workflow on `main` with task `rollback` and the Worker name. After a rollback, that Worker stays on `rollback-hold` and push deploys skip it until a manual deploy clears the hold. Details: `DEPLOY.md`.
 
 ## Merge and deploy rules
 - Every change goes through a PR.

@@ -2,7 +2,9 @@
 
 Production deploys of the two Workers run from GitHub Actions when code lands on `main`. The workflow (`.github/workflows/deploy-workers.yml`) runs `npm test`, then deploys a Worker with Wrangler when that Worker's bundled files changed since its last successful deploy. Diffing against the last deploy, not only the latest push, keeps a replaced pending run from skipping a Worker. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the bindings in the two `wrangler.toml` files. It does not run on pull requests or forks. Record the new version id and the previous version id for each Worker from the Actions log.
 
-A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`, task `deploy`.
+A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`, task `deploy`. A re-run of an old workflow run fails unless that run's commit is still the current tip of `main`.
+
+After a rollback, that Worker is tagged `rollback-hold`. Push deploys skip a held Worker so `main` cannot overwrite the rollback. A manual deploy of that Worker clears the hold.
 
 npm publish and official MCP Registry publishing on `v*` tags stay in `publish.yml` and still wait for Ryan as reviewer on the `npm-publish` environment.
 
@@ -19,7 +21,7 @@ PR opened
        -> npm test
        -> deploy MCP Worker if its bundled files changed since its last deploy
        -> deploy status Worker if its bundled files changed since its last deploy
-       -> health checks
+       -> health checks (retry, then fail the job)
 ```
 
 MCP Worker files: `wrangler.toml`, `remote/`, `lib/`, `skills/`, `package.json`.
@@ -83,8 +85,11 @@ One step for either Worker:
 bad version live
   -> Run Deploy Workers (rollback, main)
   -> Wrangler restores the previous version
+  -> tag the Worker rollback-hold
   -> health check
 ```
+
+Push deploys skip a Worker while `rollback-hold` is set. Run a manual deploy of that Worker to clear the hold.
 
 The same restore can be done through the Cloudflare API by creating a deployment that sends all traffic to the previous version id:
 
