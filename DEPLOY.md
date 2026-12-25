@@ -4,6 +4,8 @@ Production deploys of the two Workers run from GitHub Actions when code lands on
 
 A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`. A re-run of an old workflow run fails unless that run's commit is still the current tip of `main`.
 
+If a deploy job skips because deploy is disabled or a rollback is queued or running, that Worker is not shipped. The run can still show green. The Actions log and step summary say `SKIPPED, not deployed` for that Worker. After deploy is re-enabled, the next push to `main` or a manual deploy ships it.
+
 npm publish and official MCP Registry publishing on `v*` tags stay in `publish.yml` and still wait for Ryan as reviewer on the `npm-publish` environment.
 
 The status Worker still checks servers if migration 0002 is missing: it skips the tool-change writes and the feeds come back empty. Apply the migration first so those writes are stored. The deploy workflow does not apply D1 migrations.
@@ -72,13 +74,14 @@ The hosted MCP Worker uses the bindings in the root `wrangler.toml`. It serves `
 Each Worker rolls back on its own. Rolling the status Worker back to the previous version is safe without undoing migration 0002. The new tables and columns can stay.
 
 1. Disable deploy-workers.yml.
-2. Cancel or wait for every queued or running Deploy Workers run (`gh run list --workflow deploy-workers.yml`).
+2. Cancel or wait for every queued or running Deploy Workers run (`gh run list --workflow deploy-workers.yml`, then `gh run cancel <id>`).
 3. Run rollback-workers.yml.
 4. Check again that no deploy run started.
 
 ```sh
 gh workflow disable deploy-workers.yml
 gh run list --workflow deploy-workers.yml
+gh run cancel <id>
 ```
 
 Then open Actions → Rollback Workers → Run workflow on `main`. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.

@@ -3,6 +3,7 @@
 // and rollback checks.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -11,6 +12,7 @@ const yml = readFileSync(new URL("../.github/workflows/deploy-workers.yml", impo
 const rollbackYml = readFileSync(new URL("../.github/workflows/rollback-workers.yml", import.meta.url), "utf8");
 const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const statusToml = readFileSync(new URL("../status/wrangler.toml", import.meta.url), "utf8");
+const deployMd = readFileSync(new URL("../DEPLOY.md", import.meta.url), "utf8");
 
 function jobBlock(source, name) {
   const match = source.match(new RegExp(`\\n  ${name}:\\n[\\s\\S]*?(?=\\n  [a-z0-9-]+:|$)`));
@@ -25,7 +27,13 @@ test("deploy workflow runs on main push and manual dispatch only", () => {
   assert.doesNotMatch(trigger, /pull_request/);
   assert.doesNotMatch(yml, /pull_request_target/);
   assert.doesNotMatch(yml, /task:\s*rollback|options:\s*\[deploy,\s*rollback\]/);
-  assert.match(yml, /permissions:\s*\n\s*contents:\s*read\n\s*actions:\s*read/);
+  assert.match(yml, /^permissions:\n  contents: read\n/m);
+  assert.doesNotMatch(yml.split(/^jobs:/m)[0], /actions:\s*read/);
+  assert.match(jobBlock(yml, "deploy-mcp"), /permissions:\s*\n\s*contents:\s*read\n\s*actions:\s*read/);
+  assert.match(jobBlock(yml, "deploy-status"), /permissions:\s*\n\s*contents:\s*read\n\s*actions:\s*read/);
+  assert.doesNotMatch(jobBlock(yml, "guard"), /actions:\s*read/);
+  assert.doesNotMatch(jobBlock(yml, "test"), /actions:\s*read/);
+  assert.doesNotMatch(jobBlock(yml, "health"), /actions:\s*read/);
   assert.doesNotMatch(yml, /actions:\s*write/);
 });
 
@@ -70,7 +78,8 @@ test("rollback lives in its own workflow and does not check the tip of main", ()
   assert.match(rollbackYml, /if \[ "\$\{WORKER\}" = "both" \] && \[ -n "\$\{VERSION_ID\}" \]/);
   assert.match(rollbackYml, /A version_id can roll back only one Worker/);
   assert.match(rollbackYml, /version_id must be a UUID or empty/);
-  assert.match(rollbackYml, /\[0-9a-fA-F\]\{8\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{12\}/);
+  assert.match(rollbackYml, /\[\[ "\$\{VERSION_ID\}" =~ \^\[0-9a-fA-F\]\{8\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{4\}-\[0-9a-fA-F\]\{12\}\$ \]\]/);
+  assert.doesNotMatch(rollbackYml, /printf '%s' "\$\{VERSION_ID\}" \| grep/);
   assert.match(jobBlock(rollbackYml, "rollback"), /group:\s*deploy-workers/);
   assert.match(rollbackYml, /cancel-in-progress:\s*false/);
   assert.match(rollbackYml, /queue:\s*max/);
@@ -125,7 +134,21 @@ test("every deploy ships both Workers and health-checks the ones that deployed",
   assert.match(health, /if \[ "\$\{STATUS_DEPLOYED\}" = "true" \]/);
   assert.match(jobBlock(yml, "deploy-mcp"), /Skip deploy if paused or a rollback is active/);
   assert.match(jobBlock(yml, "deploy-status"), /Skip deploy if paused or a rollback is active/);
-  assert.match(yml, /rollback-workers\.yml\/runs/);
+  assert.match(yml, /rollback-workers\.yml\/runs\?status=\$\{status\}&per_page=100/);
+  assert.match(yml, /for status in queued in_progress waiting pending requested/);
+  assert.doesNotMatch(yml, /per_page=20/);
+  assert.match(jobBlock(yml, "deploy-mcp"), /::notice::SKIPPED, not deployed \(MCP Worker\)/);
+  assert.match(jobBlock(yml, "deploy-status"), /::notice::SKIPPED, not deployed \(status Worker\)/);
+  assert.match(jobBlock(yml, "deploy-mcp"), /GITHUB_STEP_SUMMARY/);
+  assert.match(jobBlock(yml, "deploy-status"), /GITHUB_STEP_SUMMARY/);
+  assert.match(health, /::notice::SKIPPED, not deployed \(MCP Worker\)/);
+  assert.match(health, /::notice::SKIPPED, not deployed \(status Worker\)/);
+  assert.match(health, /GITHUB_STEP_SUMMARY/);
+  assert.match(deployMd, /SKIPPED, not deployed/);
+  assert.match(deployMd, /show green/);
+  assert.match(deployMd, /next push to `main` or a manual deploy/);
+  assert.match(deployMd, /gh run list --workflow deploy-workers\.yml/);
+  assert.match(deployMd, /gh run cancel <id>/);
   assert.match(health, /if \[ "\$\{MCP_RESULT\}" != "success" \] \|\| \[ "\$\{STATUS_RESULT\}" != "success" \]/);
   assert.match(health, /https:\/\/mcp\.nodewright\.com\/health/);
   assert.match(health, /https:\/\/mcp\.nodewright\.com\/status\/about/);
@@ -177,6 +200,38 @@ test("CI has a Worker preview job that dry-runs and serves both Workers", () => 
   assert.doesNotMatch(preview, /--remote/);
   assert.doesNotMatch(ci, /secrets\./);
   assert.doesNotMatch(preview, /CLOUDFLARE_API_TOKEN/);
+});
+
+test("pause check and curl --fail stay on deploy-mcp", () => {
+  const mcp = jobBlock(yml, "deploy-mcp");
+  assert.match(mcp, /Skip deploy if paused or a rollback is active/);
+  assert.match(mcp, /curl --fail --silent --show-error --max-time 30/);
+
+  const withoutPause = yml.replace(
+    /\n      - name: Skip deploy if paused or a rollback is active\n[\s\S]*?(?=\n      - name: Deploy MCP Worker)/,
+    "",
+  );
+  assert.notEqual(withoutPause, yml);
+  assert.throws(() => {
+    assert.match(jobBlock(withoutPause, "deploy-mcp"), /Skip deploy if paused or a rollback is active/);
+  });
+
+  const withoutFail = mcp.replace("curl --fail --silent --show-error --max-time 30", "curl --silent --show-error --max-time 30");
+  assert.notEqual(withoutFail, mcp);
+  assert.throws(() => {
+    assert.match(withoutFail, /curl --fail --silent --show-error --max-time 30/);
+  });
+});
+
+test("rollback UUID check rejects a multiline value", () => {
+  const uuid = "11111111-1111-1111-1111-111111111111";
+  const check = 'VERSION_ID="$1"; if [ -n "${VERSION_ID}" ] && ! [[ "${VERSION_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then exit 1; fi';
+  const ok = spawnSync("bash", ["-c", check, "uuid-check", uuid], { encoding: "utf8" });
+  assert.equal(ok.status, 0, ok.stderr);
+  const multiline = spawnSync("bash", ["-c", check, "uuid-check", `${uuid}\nnope`], { encoding: "utf8" });
+  assert.equal(multiline.status, 1);
+  const grepWouldPass = spawnSync("bash", ["-c", 'printf "%s" "$1" | grep -Eq "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"', "grep-check", `${uuid}\nnope`], { encoding: "utf8" });
+  assert.equal(grepWouldPass.status, 0);
 });
 
 test("status Worker config has the live D1 id, not the placeholder", () => {

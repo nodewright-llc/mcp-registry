@@ -208,7 +208,7 @@ of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
 ### Roll back
 
 1) Disable deploy-workers.yml. 2) Cancel or wait for every queued or running
-Deploy Workers run (`gh run list --workflow deploy-workers.yml`). 3) Run
+Deploy Workers run (`gh run list --workflow deploy-workers.yml`, then `gh run cancel <id>`). 3) Run
 rollback-workers.yml on `main` with worker `status`. 4) Check again that no
 deploy run started. See [DEPLOY.md](../DEPLOY.md). You can also restore the
 previous version id through the Cloudflare API, or from the Worker's

@@ -106,7 +106,7 @@ jobs:
             echo "A version_id can roll back only one Worker. Leave it empty for both, or pick mcp or status."
             exit 1
           fi
-          if [ -n "${VERSION_ID}" ] && ! printf '%s' "${VERSION_ID}" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+          if [ -n "${VERSION_ID}" ] && ! [[ "${VERSION_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
             echo "version_id must be a UUID or empty."
             exit 1
           fi
