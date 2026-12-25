@@ -91,6 +91,7 @@ jobs:
       queue: max
     outputs:
       deployed: ${{ steps.deploy.outputs.deployed }}
+      deploy_outcome: ${{ steps.deploy.outcome }}
     steps:
       - name: Require current tip of main
         run: |
@@ -131,6 +132,7 @@ jobs:
           fi
 
       - name: Record current MCP Worker version
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -204,6 +206,7 @@ jobs:
 
       - name: Record new MCP Worker version
         if: steps.deploy.outputs.deployed == 'true'
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -228,6 +231,7 @@ jobs:
       queue: max
     outputs:
       deployed: ${{ steps.deploy.outputs.deployed }}
+      deploy_outcome: ${{ steps.deploy.outcome }}
     steps:
       - name: Require current tip of main
         run: |
@@ -273,6 +277,7 @@ jobs:
           grep -q 'database_id = "7b14fd43-b950-4a98-982f-627ed9cf0e02"' status/wrangler.toml
 
       - name: Record current status Worker version
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -347,6 +352,7 @@ jobs:
 
       - name: Record new status Worker version
         if: steps.deploy.outputs.deployed == 'true'
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -365,8 +371,10 @@ jobs:
     steps:
       - name: Check whichever Worker deployed
         env:
-          MCP_RESULT: ${{ needs.deploy-mcp.result }}
-          STATUS_RESULT: ${{ needs.deploy-status.result }}
+          MCP_JOB: ${{ needs.deploy-mcp.result }}
+          STATUS_JOB: ${{ needs.deploy-status.result }}
+          MCP_RESULT: ${{ needs.deploy-mcp.outputs.deploy_outcome }}
+          STATUS_RESULT: ${{ needs.deploy-status.outputs.deploy_outcome }}
           MCP_DEPLOYED: ${{ needs.deploy-mcp.outputs.deployed }}
           STATUS_DEPLOYED: ${{ needs.deploy-status.outputs.deployed }}
         run: |
@@ -392,7 +400,7 @@ jobs:
           failed=0
           if [ "${MCP_DEPLOYED}" = "true" ]; then
             check_url "https://mcp.nodewright.com/health" || failed=1
-          elif [ "${MCP_RESULT}" = "success" ]; then
+          elif [ "${MCP_RESULT}" = "skipped" ] && [ "${MCP_JOB}" = "success" ]; then
             echo "::notice::SKIPPED, not deployed (MCP Worker)"
             echo "SKIPPED, not deployed (MCP Worker)" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -400,13 +408,13 @@ jobs:
           fi
           if [ "${STATUS_DEPLOYED}" = "true" ]; then
             check_url "https://mcp.nodewright.com/status/about" || failed=1
-          elif [ "${STATUS_RESULT}" = "success" ]; then
+          elif [ "${STATUS_RESULT}" = "skipped" ] && [ "${STATUS_JOB}" = "success" ]; then
             echo "::notice::SKIPPED, not deployed (status Worker)"
             echo "SKIPPED, not deployed (status Worker)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "status Worker was not deployed."
           fi
-          if [ "${MCP_RESULT}" != "success" ] || [ "${STATUS_RESULT}" != "success" ]; then
+          if [ "${MCP_RESULT}" = "failure" ] || [ "${STATUS_RESULT}" = "failure" ] || [ "${MCP_JOB}" != "success" ] || [ "${STATUS_JOB}" != "success" ]; then
             echo "::error::A Worker deploy did not succeed."
             failed=1
           fi

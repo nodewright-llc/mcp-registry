@@ -128,6 +128,8 @@ test("every deploy ships both Workers and health-checks the ones that deployed",
   assert.match(health, /timeout-minutes:\s*12/);
   assert.match(health, /needs\.deploy-mcp\.result/);
   assert.match(health, /needs\.deploy-status\.result/);
+  assert.match(health, /needs\.deploy-mcp\.outputs\.deploy_outcome/);
+  assert.match(health, /needs\.deploy-status\.outputs\.deploy_outcome/);
   assert.match(health, /needs\.deploy-mcp\.outputs\.deployed/);
   assert.match(health, /needs\.deploy-status\.outputs\.deployed/);
   assert.match(health, /if \[ "\$\{MCP_DEPLOYED\}" = "true" \]/);
@@ -149,7 +151,7 @@ test("every deploy ships both Workers and health-checks the ones that deployed",
   assert.match(deployMd, /next push to `main` or a manual deploy/);
   assert.match(deployMd, /gh run list --workflow deploy-workers\.yml/);
   assert.match(deployMd, /gh run cancel <id>/);
-  assert.match(health, /if \[ "\$\{MCP_RESULT\}" != "success" \] \|\| \[ "\$\{STATUS_RESULT\}" != "success" \]/);
+  assert.match(health, /if \[ "\$\{MCP_RESULT\}" = "failure" \] \|\| \[ "\$\{STATUS_RESULT\}" = "failure" \] \|\| \[ "\$\{MCP_JOB\}" != "success" \] \|\| \[ "\$\{STATUS_JOB\}" != "success" \]/);
   assert.match(health, /https:\/\/mcp\.nodewright\.com\/health/);
   assert.match(health, /https:\/\/mcp\.nodewright\.com\/status\/about/);
   assert.match(health, /for attempt in 1 2 3 4 5/);
