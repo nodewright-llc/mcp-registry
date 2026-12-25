@@ -1,14 +1,12 @@
 # Deploy or roll back the two Cloudflare Workers.
-# Push to main: run tests, then deploy a Worker when its bundled files changed
-# since that Worker's last successful deploy. Diffing against the last deploy
-# (not only this push) means a replaced pending run cannot skip a Worker.
-# Manual workflow_dispatch on main: deploy or roll back.
+# Push to main, or a manual deploy on main: guard, run tests, deploy both
+# Workers, then health-check both. Rollback is a manual workflow_dispatch.
 # Never runs on pull requests or from forks. npm publish stays in publish.yml.
 #
 # Secrets (GitHub Actions): CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
 # Wrangler is pinned. Actions are pinned to full commit SHAs.
-# queue: max keeps a waiting rollback from being replaced by a later push.
-# After a rollback, that Worker stays on rollback-hold until a manual deploy.
+# After a rollback, disable this workflow so a later push cannot redeploy main.
+# See DEPLOY.md.
 
 name: Deploy Workers
 
@@ -23,10 +21,10 @@ on:
         options: [deploy, rollback]
         default: deploy
       worker:
-        description: Which Worker. "changed" deploys Workers whose bundled files changed since the last deploy (push) or both (manual deploy).
+        description: For rollback only. Pick mcp, status, or both. Deploy always ships both Workers.
         type: choice
-        options: [changed, both, mcp, status]
-        default: changed
+        options: [mcp, status, both]
+        default: mcp
       version_id:
         description: Optional version id to roll back to. Empty rolls back to the previous version. Not allowed with worker=both.
         type: string
@@ -35,16 +33,10 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-workers
-  cancel-in-progress: false
-  queue: max
-
 env:
   WRANGLER_VERSION: "4.177.0"
   MCP_WORKER: nodewright-mcp-registry
   STATUS_WORKER: nodewright-mcp-status
-  ROLLBACK_HOLD_TAG: rollback-hold
 
 jobs:
   guard:
@@ -61,13 +53,11 @@ jobs:
           set -euo pipefail
           if [ "${GITHUB_REPOSITORY}" != "nodewright-llc/mcp-registry" ]; then
             echo "Refusing to run outside nodewright-llc/mcp-registry."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            exit 1
           fi
           if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "Refusing to deploy or roll back from ${GITHUB_REF}. Use main."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "Refusing to deploy or roll back from ${GITHUB_REF}. Use refs/heads/main."
+            exit 1
           fi
           main_sha="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | awk '{print $1}')"
           if [ -z "${main_sha}" ]; then
@@ -106,141 +96,16 @@ jobs:
       - name: Test
         run: npm test
 
-  plan:
-    name: plan
+  deploy-mcp:
+    name: deploy mcp
     needs: [guard, test]
     if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'deploy'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      mcp: ${{ steps.plan.outputs.mcp }}
-      status: ${{ steps.plan.outputs.status }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
-      - name: Choose Workers to deploy
-        id: plan
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          WORKER: ${{ inputs.worker }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          mcp=false
-          status=false
-          worker="${WORKER:-changed}"
-
-          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
-            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set."
-            exit 1
-          fi
-
-          cf_get() {
-            curl --fail --silent --show-error --max-time 30 \
-              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}$1"
-          }
-
-          last_sha() {
-            local name="$1"
-            cf_get "/workers/scripts/${name}/settings" | node -e '
-              let raw = "";
-              process.stdin.on("data", (chunk) => { raw += chunk; });
-              process.stdin.on("end", () => {
-                const parsed = JSON.parse(raw);
-                const annotations = parsed?.result?.annotations || {};
-                const sha = annotations["workers/commit_sha"] || "";
-                const tag = annotations["workers/tag"] || "";
-                const message = annotations["workers/message"] || "";
-                const fromMessage = (message.match(/\b[0-9a-f]{40}\b/i) || [])[0] || "";
-                const pick = [sha, tag, fromMessage].find((value) => /^[0-9a-f]{40}$/i.test(value)) || "";
-                process.stdout.write(pick);
-              });
-            '
-          }
-
-          has_hold() {
-            local name="$1"
-            cf_get "/workers/scripts/${name}/script-settings" | node -e '
-              let raw = "";
-              process.stdin.on("data", (chunk) => { raw += chunk; });
-              process.stdin.on("end", () => {
-                const parsed = JSON.parse(raw);
-                const tags = parsed?.result?.tags || [];
-                process.stdout.write(tags.includes(process.argv[1]) ? "true" : "false");
-              });
-            ' "$ROLLBACK_HOLD_TAG"
-          }
-
-          changed_since() {
-            local sha="$1"
-            local out="$2"
-            if [ -z "$sha" ] || ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
-              echo "__ALL__" > "$out"
-              return 0
-            fi
-            git diff --name-only "$sha" "$GITHUB_SHA" > "$out"
-          }
-
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$worker" != "changed" ]; then
-            case "$worker" in
-              both) mcp=true; status=true ;;
-              mcp) mcp=true ;;
-              status) status=true ;;
-            esac
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            mcp=true
-            status=true
-          else
-            mcp_sha="$(last_sha "$MCP_WORKER")"
-            status_sha="$(last_sha "$STATUS_WORKER")"
-            changed_since "$mcp_sha" /tmp/mcp-files.txt
-            changed_since "$status_sha" /tmp/status-files.txt
-
-            plan="$(node --input-type=module -e '
-              import { readFileSync } from "node:fs";
-              import { workersForFiles } from "./scripts/worker-deploy-plan.mjs";
-              const read = (path) => readFileSync(path, "utf8").split(/\r?\n/).filter(Boolean);
-              const mcpFiles = read("/tmp/mcp-files.txt");
-              const statusFiles = read("/tmp/status-files.txt");
-              const mcp = mcpFiles[0] === "__ALL__" ? true : workersForFiles(mcpFiles).mcp;
-              const status = statusFiles[0] === "__ALL__" ? true : workersForFiles(statusFiles).status;
-              process.stdout.write(JSON.stringify({ mcp, status }));
-            ')"
-            mcp="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).mcp))' "$plan")"
-            status="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).status))' "$plan")"
-
-            if [ "$mcp" = "true" ] && [ "$(has_hold "$MCP_WORKER")" = "true" ]; then
-              echo "MCP Worker is on rollback hold. Skipping auto-deploy until a manual deploy clears the hold."
-              mcp=false
-            fi
-            if [ "$status" = "true" ] && [ "$(has_hold "$STATUS_WORKER")" = "true" ]; then
-              echo "Status Worker is on rollback hold. Skipping auto-deploy until a manual deploy clears the hold."
-              status=false
-            fi
-          fi
-
-          echo "mcp=${mcp}" >> "$GITHUB_OUTPUT"
-          echo "status=${status}" >> "$GITHUB_OUTPUT"
-          echo "Deploy MCP Worker: ${mcp}"
-          echo "Deploy status Worker: ${status}"
-
-  deploy-mcp:
-    name: deploy mcp
-    needs: [guard, plan]
-    if: needs.guard.outputs.proceed == 'true' && needs.plan.outputs.mcp == 'true'
-    runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: deploy-workers
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -285,7 +150,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: wrangler deploy --keep-vars --autoconfig=false --tag "${{ github.sha }}" --message "Deploy ${{ github.sha }} from GitHub Actions"
+        run: wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
 
       - name: Record new MCP Worker version
         env:
@@ -302,56 +167,16 @@ jobs:
             console.log("New version id: " + version);
           '
 
-      - name: Clear MCP rollback hold after manual deploy
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          settings="$(curl --fail --silent --show-error --max-time 30 \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${MCP_WORKER}/script-settings")"
-          tags="$(printf '%s' "$settings" | node -e '
-            let raw = "";
-            process.stdin.on("data", (chunk) => { raw += chunk; });
-            process.stdin.on("end", () => {
-              const parsed = JSON.parse(raw);
-              const tags = (parsed?.result?.tags || []).filter((tag) => tag !== process.argv[1]);
-              process.stdout.write(JSON.stringify(tags));
-            });
-          ' "$ROLLBACK_HOLD_TAG")"
-          curl --fail --silent --show-error --max-time 30 \
-            -X PATCH \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            --data "{\"tags\":${tags}}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${MCP_WORKER}/script-settings" >/dev/null
-          echo "Cleared rollback hold on ${MCP_WORKER}."
-
-      - name: Check hosted health
-        run: |
-          set -euo pipefail
-          ok=false
-          for attempt in 1 2 3 4 5; do
-            if curl --fail --silent --show-error --max-time 30 https://mcp.nodewright.com/health; then
-              ok=true
-              break
-            fi
-            echo "Hosted health check failed (attempt ${attempt}/5)."
-            sleep 5
-          done
-          if [ "$ok" != "true" ]; then
-            echo "::error::Hosted health check failed after 5 attempts."
-            exit 1
-          fi
-
   deploy-status:
     name: deploy status
-    needs: [guard, plan]
-    if: needs.guard.outputs.proceed == 'true' && needs.plan.outputs.status == 'true'
+    needs: [guard, test]
+    if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'deploy'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: deploy-workers
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -402,7 +227,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: wrangler deploy --keep-vars --autoconfig=false --tag "${{ github.sha }}" --message "Deploy ${{ github.sha }} from GitHub Actions"
+        run: wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
 
       - name: Record new status Worker version
         env:
@@ -419,50 +244,36 @@ jobs:
             console.log("New version id: " + version);
           '
 
-      - name: Clear status rollback hold after manual deploy
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+  health:
+    name: health
+    needs: [guard, deploy-mcp, deploy-status]
+    if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check both Workers
         run: |
           set -euo pipefail
-          settings="$(curl --fail --silent --show-error --max-time 30 \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${STATUS_WORKER}/script-settings")"
-          tags="$(printf '%s' "$settings" | node -e '
-            let raw = "";
-            process.stdin.on("data", (chunk) => { raw += chunk; });
-            process.stdin.on("end", () => {
-              const parsed = JSON.parse(raw);
-              const tags = (parsed?.result?.tags || []).filter((tag) => tag !== process.argv[1]);
-              process.stdout.write(JSON.stringify(tags));
-            });
-          ' "$ROLLBACK_HOLD_TAG")"
-          curl --fail --silent --show-error --max-time 30 \
-            -X PATCH \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            --data "{\"tags\":${tags}}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${STATUS_WORKER}/script-settings" >/dev/null
-          echo "Cleared rollback hold on ${STATUS_WORKER}."
-
-      - name: Check status page
-        run: |
-          set -euo pipefail
-          ok=false
-          for attempt in 1 2 3 4 5; do
-            code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" https://mcp.nodewright.com/status/about)"
-            echo "status/about HTTP ${code} (attempt ${attempt}/5)"
-            if [ "$code" = "200" ]; then
-              ok=true
-              break
-            fi
-            sleep 5
-          done
-          if [ "$ok" != "true" ]; then
-            echo "::error::Status page health check failed after 5 attempts."
-            exit 1
-          fi
+          check_url() {
+            local url="$1"
+            local attempt code
+            for attempt in 1 2 3 4 5; do
+              code=""
+              if code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" "$url")"; then
+                echo "${url} HTTP ${code} (attempt ${attempt}/5)"
+                if [ "$code" = "200" ]; then
+                  return 0
+                fi
+              else
+                echo "${url} network error (attempt ${attempt}/5)"
+              fi
+              sleep 5
+            done
+            echo "::error::${url} health check failed after 5 attempts."
+            return 1
+          }
+          check_url "https://mcp.nodewright.com/health"
+          check_url "https://mcp.nodewright.com/status/about"
 
   rollback:
     name: rollback
@@ -470,6 +281,10 @@ jobs:
     if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'rollback'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: rollback-workers
+      cancel-in-progress: false
+      queue: max
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -505,7 +320,7 @@ jobs:
           case "${WORKER}" in
             mcp|status|both) ;;
             *)
-              echo "Rollback needs worker=mcp, worker=status, or worker=both."
+              echo "Rollback needs an explicit worker=mcp, worker=status, or worker=both."
               exit 1
               ;;
           esac
@@ -533,34 +348,6 @@ jobs:
             wrangler rollback --name "$MCP_WORKER" --yes --message "Rollback from GitHub Actions"
           fi
 
-      - name: Hold MCP Worker after rollback
-        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'mcp' }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          settings="$(curl --fail --silent --show-error --max-time 30 \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${MCP_WORKER}/script-settings")"
-          tags="$(printf '%s' "$settings" | node -e '
-            let raw = "";
-            process.stdin.on("data", (chunk) => { raw += chunk; });
-            process.stdin.on("end", () => {
-              const parsed = JSON.parse(raw);
-              const tags = new Set(parsed?.result?.tags || []);
-              tags.add(process.argv[1]);
-              process.stdout.write(JSON.stringify([...tags]));
-            });
-          ' "$ROLLBACK_HOLD_TAG")"
-          curl --fail --silent --show-error --max-time 30 \
-            -X PATCH \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            --data "{\"tags\":${tags}}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${MCP_WORKER}/script-settings" >/dev/null
-          echo "Set rollback hold on ${MCP_WORKER}. Auto-deploy will skip this Worker until a manual deploy."
-
       - name: Roll back status Worker
         if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'status' }}
         env:
@@ -576,67 +363,35 @@ jobs:
             wrangler rollback --name "$STATUS_WORKER" --yes --message "Rollback from GitHub Actions"
           fi
 
-      - name: Hold status Worker after rollback
-        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'status' }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Check rolled-back Workers
         run: |
           set -euo pipefail
-          settings="$(curl --fail --silent --show-error --max-time 30 \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${STATUS_WORKER}/script-settings")"
-          tags="$(printf '%s' "$settings" | node -e '
-            let raw = "";
-            process.stdin.on("data", (chunk) => { raw += chunk; });
-            process.stdin.on("end", () => {
-              const parsed = JSON.parse(raw);
-              const tags = new Set(parsed?.result?.tags || []);
-              tags.add(process.argv[1]);
-              process.stdout.write(JSON.stringify([...tags]));
-            });
-          ' "$ROLLBACK_HOLD_TAG")"
-          curl --fail --silent --show-error --max-time 30 \
-            -X PATCH \
-            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            --data "{\"tags\":${tags}}" \
-            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${STATUS_WORKER}/script-settings" >/dev/null
-          echo "Set rollback hold on ${STATUS_WORKER}. Auto-deploy will skip this Worker until a manual deploy."
-
-      - name: Check hosted health after rollback
-        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'mcp' }}
-        run: |
-          set -euo pipefail
-          ok=false
-          for attempt in 1 2 3 4 5; do
-            if curl --fail --silent --show-error --max-time 30 https://mcp.nodewright.com/health; then
-              ok=true
-              break
-            fi
-            echo "Hosted health check failed (attempt ${attempt}/5)."
-            sleep 5
-          done
-          if [ "$ok" != "true" ]; then
-            echo "::error::Hosted health check failed after rollback."
-            exit 1
+          check_url() {
+            local url="$1"
+            local attempt code
+            for attempt in 1 2 3 4 5; do
+              code=""
+              if code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" "$url")"; then
+                echo "${url} HTTP ${code} (attempt ${attempt}/5)"
+                if [ "$code" = "200" ]; then
+                  return 0
+                fi
+              else
+                echo "${url} network error (attempt ${attempt}/5)"
+              fi
+              sleep 5
+            done
+            echo "::error::${url} health check failed after rollback."
+            return 1
+          }
+          worker="${{ steps.pick.outputs.worker }}"
+          if [ "$worker" = "both" ] || [ "$worker" = "mcp" ]; then
+            check_url "https://mcp.nodewright.com/health"
           fi
-
-      - name: Check status page after rollback
-        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'status' }}
-        run: |
-          set -euo pipefail
-          ok=false
-          for attempt in 1 2 3 4 5; do
-            code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" https://mcp.nodewright.com/status/about)"
-            echo "status/about HTTP ${code} (attempt ${attempt}/5)"
-            if [ "$code" = "200" ]; then
-              ok=true
-              break
-            fi
-            sleep 5
-          done
-          if [ "$ok" != "true" ]; then
-            echo "::error::Status page health check failed after rollback."
-            exit 1
+          if [ "$worker" = "both" ] || [ "$worker" = "status" ]; then
+            check_url "https://mcp.nodewright.com/status/about"
           fi
+          echo "Rollback finished. Disable this workflow before the next push to main:"
+          echo "  gh workflow disable deploy-workers.yml"
+          echo "After the fix is on main, re-enable it:"
+          echo "  gh workflow enable deploy-workers.yml"

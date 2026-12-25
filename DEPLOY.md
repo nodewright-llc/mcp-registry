@@ -1,10 +1,8 @@
 # Deploy order
 
-Production deploys of the two Workers run from GitHub Actions when code lands on `main`. The workflow (`.github/workflows/deploy-workers.yml`) runs `npm test`, then deploys a Worker with Wrangler when that Worker's bundled files changed since its last successful deploy. Diffing against the last deploy, not only the latest push, keeps a replaced pending run from skipping a Worker. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the bindings in the two `wrangler.toml` files. It does not run on pull requests or forks. Record the new version id and the previous version id for each Worker from the Actions log.
+Production deploys of the two Workers run from GitHub Actions when code lands on `main`. The workflow (`.github/workflows/deploy-workers.yml`) checks that the run is this repo on the current tip of `main`, runs `npm test`, then deploys both Workers with Wrangler. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the bindings in the two `wrangler.toml` files. It does not run on pull requests or forks. Record the new version id and the previous version id for each Worker from the Actions log.
 
 A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`, task `deploy`. A re-run of an old workflow run fails unless that run's commit is still the current tip of `main`.
-
-After a rollback, that Worker is tagged `rollback-hold`. Push deploys skip a held Worker so `main` cannot overwrite the rollback. A manual deploy of that Worker clears the hold.
 
 npm publish and official MCP Registry publishing on `v*` tags stay in `publish.yml` and still wait for Ryan as reviewer on the `npm-publish` environment.
 
@@ -18,14 +16,12 @@ PR opened
   -> gates at the exact head SHA
   -> merge to main
   -> Deploy Workers workflow
+       -> guard: this repo, refs/heads/main, current tip of main
        -> npm test
-       -> deploy MCP Worker if its bundled files changed since its last deploy
-       -> deploy status Worker if its bundled files changed since its last deploy
-       -> health checks (retry, then fail the job)
+       -> deploy MCP Worker
+       -> deploy status Worker
+       -> health-check both Workers (retry, then fail the job)
 ```
-
-MCP Worker files: `wrangler.toml`, `remote/`, `lib/`, `skills/`, `package.json`.
-Status Worker files: `status/`, `lib/`, `skills/`, `package.json`, `remote/community-install.mjs`.
 
 ## First-time setup (already done for mcp.nodewright.com)
 
@@ -85,11 +81,23 @@ One step for either Worker:
 bad version live
   -> Run Deploy Workers (rollback, main)
   -> Wrangler restores the previous version
-  -> tag the Worker rollback-hold
   -> health check
+  -> gh workflow disable deploy-workers.yml
 ```
 
-Push deploys skip a Worker while `rollback-hold` is set. Run a manual deploy of that Worker to clear the hold.
+A push cannot cancel or replace a waiting rollback. After a rollback, disable the Deploy Workers workflow so the next push to `main` cannot redeploy the bad code:
+
+```sh
+gh workflow disable deploy-workers.yml
+```
+
+After the fix is on `main`, re-enable the workflow, then let the next push or a manual deploy ship it:
+
+```sh
+gh workflow enable deploy-workers.yml
+```
+
+The rollback job does not disable the workflow itself. That would need `actions: write`, and this workflow stays at `contents: read`.
 
 The same restore can be done through the Cloudflare API by creating a deployment that sends all traffic to the previous version id:
 
