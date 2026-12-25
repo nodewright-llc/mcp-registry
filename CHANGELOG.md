@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Production deploys of the hosted MCP Worker and the status Worker run from GitHub Actions on push to `main` (and manual dispatch on `main`). The workflow tests, then deploys both Workers. Pull requests run a Worker preview job. Rollback: 1) Disable deploy-workers.yml. 2) Cancel or wait for every queued or running Deploy Workers run (`gh run list --workflow deploy-workers.yml`, then `gh run cancel <id>`). 3) Run rollback-workers.yml. 4) Check again that no deploy run started. Leave deploy disabled until the fix is on `main`. npm publish on `v*` tags is unchanged and still waits for the `npm-publish` reviewer.
+- `status/wrangler.toml` now has the live D1 database id and the live canary URLs, so a production deploy keeps the same bindings the live Worker already uses.
+
 ## 0.4.0 - 2026-12-21
 - Package and server version is `0.4.0`. `/health`, MCP `initialize` `serverInfo`, the landing page, `server.json`, and the plugin manifests report that version.
 - The HTML landing page, `GET /` JSON, README, and `llms-install.md` advertise the read-only MCP Skills extension: `io.modelcontextprotocol/skills`, `skill://mcp-registry/SKILL.md`, `skills/list`, `skills/get`, `resources/list`, and `resources/read`. Tool behavior is unchanged.

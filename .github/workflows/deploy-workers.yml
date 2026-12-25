@@ -1,0 +1,435 @@
+# Deploy the two Cloudflare Workers.
+# Push to main, or a manual deploy on main: guard, run tests, deploy both
+# Workers, then health-check whichever Worker deployed.
+# Never runs on pull requests or from forks. npm publish stays in publish.yml.
+# Rollback lives in rollback-workers.yml so it can still run after this
+# workflow is disabled.
+#
+# Secrets (GitHub Actions): CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+# Wrangler is pinned. Actions are pinned to full commit SHAs.
+# See DEPLOY.md.
+
+name: Deploy Workers
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_VERSION: "4.177.0"
+  MCP_WORKER: nodewright-mcp-registry
+  STATUS_WORKER: nodewright-mcp-status
+
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      proceed: ${{ steps.check.outputs.proceed }}
+    steps:
+      - name: Allow only this repository on the current tip of main
+        id: check
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY}" != "nodewright-llc/mcp-registry" ]; then
+            echo "Refusing to run outside nodewright-llc/mcp-registry."
+            exit 1
+          fi
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Refusing to deploy from ${GITHUB_REF}. Use refs/heads/main."
+            exit 1
+          fi
+          main_sha="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | awk '{print $1}')"
+          if [ -z "${main_sha}" ]; then
+            echo "Could not read the current tip of main."
+            exit 1
+          fi
+          if [ "${GITHUB_SHA}" != "${main_sha}" ]; then
+            echo "This run is for ${GITHUB_SHA}, but main is now ${main_sha}."
+            echo "Re-running an old workflow run would deploy old code. Start a new run from the current tip of main."
+            exit 1
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test
+    needs: guard
+    if: needs.guard.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Test
+        run: npm test
+
+  deploy-mcp:
+    name: deploy mcp
+    needs: [guard, test]
+    if: needs.guard.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: deploy-workers
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+    steps:
+      - name: Require current tip of main
+        run: |
+          set -euo pipefail
+          main_sha="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | awk '{print $1}')"
+          if [ -z "${main_sha}" ]; then
+            echo "Could not read the current tip of main."
+            exit 1
+          fi
+          if [ "${GITHUB_SHA}" != "${main_sha}" ]; then
+            echo "This deploy is for ${GITHUB_SHA}, but main is now ${main_sha}."
+            echo "An older run must not deploy after a newer one."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Wrangler
+        run: npm install -g "wrangler@${WRANGLER_VERSION}"
+
+      - name: Require Cloudflare secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set."
+            exit 1
+          fi
+
+      - name: Record current MCP Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler deployments list --name "$MCP_WORKER" --json > /tmp/mcp-before.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/mcp-before.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("Rollback (previous) version id: " + version);
+          '
+
+      - name: Skip deploy if paused or a rollback is active
+        id: pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api() {
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}$1"
+          }
+          state="$(api "/actions/workflows/deploy-workers.yml" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              process.stdout.write(JSON.parse(raw).state || "");
+            });
+          ')"
+          skip() {
+            echo "$1"
+            echo "::notice::SKIPPED, not deployed (MCP Worker)"
+            echo "SKIPPED, not deployed (MCP Worker)" >> "$GITHUB_STEP_SUMMARY"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$state" != "active" ]; then
+            skip "deploy-workers.yml is ${state:-unknown}. Skipping deploy."
+          fi
+          busy=false
+          for status in queued in_progress waiting pending requested; do
+            total="$(api "/actions/workflows/rollback-workers.yml/runs?status=${status}&per_page=100" | node -e '
+              let raw = "";
+              process.stdin.on("data", (chunk) => { raw += chunk; });
+              process.stdin.on("end", () => {
+                const body = JSON.parse(raw);
+                const runs = body.workflow_runs || [];
+                const total = Number.isFinite(body.total_count) ? body.total_count : runs.length;
+                process.stdout.write(String(total));
+              });
+            ')"
+            if [ "${total}" != "0" ]; then
+              busy=true
+              break
+            fi
+          done
+          if [ "$busy" = "true" ]; then
+            skip "A rollback is queued or running. Skipping deploy."
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy MCP Worker
+        id: deploy
+        if: steps.pause.outputs.deploy == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Record new MCP Worker version
+        if: steps.deploy.outputs.deployed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler deployments list --name "$MCP_WORKER" --json > /tmp/mcp-after.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/mcp-after.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("New version id: " + version);
+          '
+
+  deploy-status:
+    name: deploy status
+    needs: [guard, test]
+    if: needs.guard.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: deploy-workers
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
+    steps:
+      - name: Require current tip of main
+        run: |
+          set -euo pipefail
+          main_sha="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | awk '{print $1}')"
+          if [ -z "${main_sha}" ]; then
+            echo "Could not read the current tip of main."
+            exit 1
+          fi
+          if [ "${GITHUB_SHA}" != "${main_sha}" ]; then
+            echo "This deploy is for ${GITHUB_SHA}, but main is now ${main_sha}."
+            echo "An older run must not deploy after a newer one."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Wrangler
+        run: npm install -g "wrangler@${WRANGLER_VERSION}"
+
+      - name: Require live D1 id and Cloudflare secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set."
+            exit 1
+          fi
+          if grep -q 'database_id = "00000000-0000-0000-0000-000000000000"' status/wrangler.toml; then
+            echo "status/wrangler.toml still has the placeholder D1 database_id."
+            exit 1
+          fi
+          grep -q 'database_id = "7b14fd43-b950-4a98-982f-627ed9cf0e02"' status/wrangler.toml
+
+      - name: Record current status Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler deployments list --name "$STATUS_WORKER" --json > /tmp/status-before.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/status-before.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("Rollback (previous) version id: " + version);
+          '
+
+      - name: Skip deploy if paused or a rollback is active
+        id: pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api() {
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}$1"
+          }
+          state="$(api "/actions/workflows/deploy-workers.yml" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              process.stdout.write(JSON.parse(raw).state || "");
+            });
+          ')"
+          skip() {
+            echo "$1"
+            echo "::notice::SKIPPED, not deployed (status Worker)"
+            echo "SKIPPED, not deployed (status Worker)" >> "$GITHUB_STEP_SUMMARY"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$state" != "active" ]; then
+            skip "deploy-workers.yml is ${state:-unknown}. Skipping deploy."
+          fi
+          busy=false
+          for status in queued in_progress waiting pending requested; do
+            total="$(api "/actions/workflows/rollback-workers.yml/runs?status=${status}&per_page=100" | node -e '
+              let raw = "";
+              process.stdin.on("data", (chunk) => { raw += chunk; });
+              process.stdin.on("end", () => {
+                const body = JSON.parse(raw);
+                const runs = body.workflow_runs || [];
+                const total = Number.isFinite(body.total_count) ? body.total_count : runs.length;
+                process.stdout.write(String(total));
+              });
+            ')"
+            if [ "${total}" != "0" ]; then
+              busy=true
+              break
+            fi
+          done
+          if [ "$busy" = "true" ]; then
+            skip "A rollback is queued or running. Skipping deploy."
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy status Worker
+        id: deploy
+        if: steps.pause.outputs.deploy == 'true'
+        working-directory: status
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Record new status Worker version
+        if: steps.deploy.outputs.deployed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          wrangler deployments list --name "$STATUS_WORKER" --json > /tmp/status-after.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/status-after.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("New version id: " + version);
+          '
+
+  health:
+    name: health
+    needs: [guard, test, deploy-mcp, deploy-status]
+    if: always() && needs.guard.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check whichever Worker deployed
+        env:
+          MCP_RESULT: ${{ needs.deploy-mcp.result }}
+          STATUS_RESULT: ${{ needs.deploy-status.result }}
+          MCP_DEPLOYED: ${{ needs.deploy-mcp.outputs.deployed }}
+          STATUS_DEPLOYED: ${{ needs.deploy-status.outputs.deployed }}
+        run: |
+          set -uo pipefail
+          check_url() {
+            local url="$1"
+            local attempt code
+            for attempt in 1 2 3 4 5; do
+              code=""
+              if code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" "$url")"; then
+                echo "${url} HTTP ${code} (attempt ${attempt}/5)"
+                if [ "$code" = "200" ]; then
+                  return 0
+                fi
+              else
+                echo "${url} network error (attempt ${attempt}/5)"
+              fi
+              sleep 5
+            done
+            echo "::error::${url} health check failed after 5 attempts."
+            return 1
+          }
+          failed=0
+          if [ "${MCP_DEPLOYED}" = "true" ]; then
+            check_url "https://mcp.nodewright.com/health" || failed=1
+          elif [ "${MCP_RESULT}" = "success" ]; then
+            echo "::notice::SKIPPED, not deployed (MCP Worker)"
+            echo "SKIPPED, not deployed (MCP Worker)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "MCP Worker was not deployed."
+          fi
+          if [ "${STATUS_DEPLOYED}" = "true" ]; then
+            check_url "https://mcp.nodewright.com/status/about" || failed=1
+          elif [ "${STATUS_RESULT}" = "success" ]; then
+            echo "::notice::SKIPPED, not deployed (status Worker)"
+            echo "SKIPPED, not deployed (status Worker)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "status Worker was not deployed."
+          fi
+          if [ "${MCP_RESULT}" != "success" ] || [ "${STATUS_RESULT}" != "success" ]; then
+            echo "::error::A Worker deploy did not succeed."
+            failed=1
+          fi
+          if [ "$failed" != "0" ]; then
+            exit 1
+          fi

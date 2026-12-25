@@ -7,7 +7,7 @@
 # Worker secret named FEED_SIGNING_PRIVATE_KEY (PKCS#8 PEM). It is not in
 # this file. Set it through the Cloudflare API. Without it, feeds are served
 # with the signature header "unsigned". Run commands from this status/ folder.
-# Do not deploy until reviewed; see status/README.md for the exact steps.
+# Production deploys run from GitHub Actions on main; see DEPLOY.md.
 name = "nodewright-mcp-status"
 main = "worker.mjs"
 compatibility_date = "2025-12-01"
@@ -43,10 +43,10 @@ crons = ["*/5 * * * *", "17 3 * * *"]
 [[d1_databases]]
 binding = "STATUS_DB"
 database_name = "nodewright-mcp-status"
-# Placeholder. Ryan-only, changes the live database (agents never run it):
-# `npx wrangler d1 create nodewright-mcp-status` prints the real id; paste it
-# here before applying migrations remotely or deploying.
-database_id = "00000000-0000-0000-0000-000000000000"
+# Live nodewright-mcp-status D1 id. Do not create a second database.
+# Ryan-only, changes the live database (agents never run it):
+# `npx wrangler d1 create nodewright-mcp-status` prints an id for a new account.
+database_id = "7b14fd43-b950-4a98-982f-627ed9cf0e02"
 migrations_dir = "migrations"
 
 # Optional, free: one aggregate data point per cron run (probed, ok, failed,
@@ -58,5 +58,6 @@ dataset = "mcp_status_runs"
 [vars]
 # Up to 3 known-good public MCP URLs (comma-separated) probed each run as a
 # canary for our own network. Empty = no canary; the 30% breaker still works.
-# Pick URLs that reliably answer (e.g. a large vendor's OAuth-gated /mcp).
-STATUS_CANARY_URLS = ""
+# These are the live canaries. Keep them in this file so a deploy does not
+# clear the Worker vars.
+STATUS_CANARY_URLS = "https://mcp.nodewright.com/mcp,https://mcp.notion.com/mcp,https://mcp.stripe.com"

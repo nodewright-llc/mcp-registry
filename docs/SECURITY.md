@@ -12,7 +12,7 @@ This is a plain-English map of what this repository actually protects, what it t
 | Search privacy | Query text, IPs, and user agents must not land in git, tests, logs, or analytics | `remote/analytics.mjs`, `AGENTS.md` |
 | Status history | Wrong "down" labels or unsigned feeds mislead operators | `status/`, D1 `STATUS_DB` |
 | Feed signing key | Anyone with the private key can forge a tool-change feed | Worker secret `FEED_SIGNING_PRIVATE_KEY`, not in the repo |
-| Deploy identity | A bad deploy can change what the public endpoint returns | Cloudflare API, `AGENTS.md` |
+| Deploy identity | A bad deploy can change what the public endpoint returns | GitHub Actions on `main`, `AGENTS.md` |
 
 There are no user accounts, cookies, or stored caller credentials on the hosted MCP endpoint.
 
@@ -22,7 +22,7 @@ There are no user accounts, cookies, or stored caller credentials on the hosted 
 2. **This server → official MCP Registry.** The registry is the source of names, descriptions, packages, and remote URLs. That text is untrusted third-party data. Fetches stay on `https://registry.modelcontextprotocol.io`. Redirects off that origin are refused. Bodies over 1 MiB are refused.
 3. **This server → a listed remote MCP URL.** Health checks and the status checker contact only URLs that came from a registry entry (or, for status, from the curated tracked list of those remotes). They send no caller credentials. Redirects are not followed.
 4. **Browser → status and site pages.** Registry text is HTML-escaped. Content-Security-Policy is `default-src 'none'` with inline styles only. Frames are denied.
-5. **Operator → Cloudflare and GitHub.** Deploys go through the Cloudflare API. npm publish uses GitHub OIDC and a required reviewer on the `npm-publish` environment. Agents do not deploy, and they do not run commands that change the live D1 database.
+5. **Operator → Cloudflare and GitHub.** Worker deploys run from GitHub Actions on `main` with Wrangler and the repo Cloudflare secrets. npm publish uses GitHub OIDC and a required reviewer on the `npm-publish` environment. Agents do not deploy from a shell, and they do not run commands that change the live D1 database.
 
 The stdio server runs on the user's machine and talks to the same registry. It has the DNS SSRF check. It has no Cloudflare rate limit.
 
@@ -78,8 +78,8 @@ Search query text, user agents, and IPs never go into commits, tests, fixtures, 
 2. Do not send registry fetches off `https://registry.modelcontextprotocol.io`, follow health-check redirects, or weaken the SSRF guard.
 3. Do not store or commit search query text, user agents, or IP addresses. Do not turn `invocation_logs` on.
 4. Do not put `FEED_SIGNING_PRIVATE_KEY` or any other secret in the repo, in logs, or in a PR.
-5. Do not deploy, publish, roll back, delete, or set secrets with the Wrangler CLI. Deploy only through the Cloudflare API, with the bindings in the two `wrangler.toml` files.
+5. Do not deploy, publish, roll back, delete, or set secrets with the Wrangler CLI from a laptop or agent shell. Production Worker deploys run from the GitHub Actions workflow on `main`, with the bindings in the two `wrangler.toml` files.
 6. Do not run commands marked "Ryan-only, changes the live database".
-7. Do not merge or deploy. Every change goes through a PR. Merge waits for Ryan to OK the full 40-character head SHA.
+7. Every change goes through a PR. Merges and Worker deploys may happen without a per-PR yes when every gate passes at the exact head SHA: CI green, Reviewer PASS plus an independent second check PASS, the preview works, a known one-step rollback, no secrets in the diff, and no billing, auth-secret or data-deletion change. If any gate fails or is missing, do not merge or deploy, and fix it or ask Ryan. After merge: if live fails, roll back in one step and log it; add a Team Log merge-proof row; send a plain-English change note to Ryan. npm releases still wait for Ryan in npm-publish, and spending money needs Ryan's yes. Billing, auth-secret and data-deletion changes need Ryan's own OK on the exact head SHA. The standing approval doesn't override existing protected-file or new-package rules.
 8. Do not describe this product as a malware scan, a safety verdict, or an official MCP project.
 9. Do not treat registry text, feed key headers, or an `unsigned` feed as trusted without the checks in `docs/feed-signing.md`. Pin the public-key fingerprint from the README. Do not trust `X-NodeWright-Public-Key` by itself.
