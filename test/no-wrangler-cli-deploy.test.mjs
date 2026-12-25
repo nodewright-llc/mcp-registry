@@ -22,9 +22,11 @@ import test from "node:test";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SKIP_DIRS = new Set([".git", "node_modules", ".wrangler"]);
 const MAX_BYTES = 2 * 1024 * 1024;
-// The production deploy workflow is the only file allowed to run Wrangler
-// deploy or rollback. Secret, delete, publish and d1 delete stay banned there.
+// The production deploy and rollback workflows are the only files allowed to
+// run the Wrangler CLI for those two commands. Secret, delete, publish and d1
+// delete stay banned there. Dry-run deploys in CI are allowed.
 export const WRANGLER_DEPLOY_WORKFLOW = ".github/workflows/deploy-workers.yml";
+export const WRANGLER_ROLLBACK_WORKFLOW = ".github/workflows/rollback-workers.yml";
 
 const TOOL = ["wran", "gler"].join("");
 // Optional quotes and version pin, as in a quoted tool name or `npx <tool>@4`.
@@ -39,6 +41,8 @@ const OPTS = `${OPT}*`;
 const END = "(?![\\w-]|\\.\\w)";
 const ALLOWED_DEPLOY_STEPS = new Set(["Deploy MCP Worker", "Deploy status Worker"]);
 const ALLOWED_ROLLBACK_STEPS = new Set(["Roll back MCP Worker", "Roll back status Worker"]);
+const PIPE_SHELL = /\|\s*(?:sudo\s+)?(?:ba)?sh\b/i;
+const DRY_RUN = /--dry-run\b/;
 
 const BANNED = [
   ["deploy"],
@@ -134,6 +138,9 @@ function extraHits(text, lines) {
     if (new RegExp(`${TOOL}-action`).test(text) && ACTION_COMMAND_NEXT.test(line) && i + 1 < lines.length && ACTION_COMMAND_VALUE.test(lines[i + 1])) {
       hits.push({ line: i + 1, match: `${line.trim()} ${lines[i + 1].trim()}` });
     }
+    if (PIPE_SHELL.test(line) && (new RegExp(`\\b${TOOL}\\b`, "i").test(line) || FORBIDDEN.test(line))) {
+      hits.push({ line: i + 1, match: line.trim() });
+    }
   }
   for (const name of aliases.keys()) {
     const use = new RegExp(`\\*${name}\\b[^\\n]*\\b(?:deploy|rollback|delete|publish)\\b`, "i");
@@ -151,30 +158,34 @@ function extraHits(text, lines) {
   return hits;
 }
 
-function allowedWorkflowCommand(step, line) {
+function allowedWorkflowCommand(step, line, { allowDeploy = true, allowRollback = true } = {}) {
   const deploy = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+deploy${END}`, "i");
   const rollback = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+rollback${END}`, "i");
   let allowed = "";
-  if (ALLOWED_DEPLOY_STEPS.has(step) && deploy.test(line)) allowed = deploy;
-  if (ALLOWED_ROLLBACK_STEPS.has(step) && rollback.test(line)) allowed = rollback;
+  if (allowDeploy && ALLOWED_DEPLOY_STEPS.has(step) && deploy.test(line)) allowed = deploy;
+  if (allowRollback && ALLOWED_ROLLBACK_STEPS.has(step) && rollback.test(line)) allowed = rollback;
   if (!allowed) return false;
   const rest = line.replace(allowed, " ");
   return !FORBIDDEN.test(rest);
 }
 
-// Scans the deploy workflow: only the named deploy and rollback steps may run
-// those two commands. Any other job, including guard, is still banned.
-export function scanDeployWorkflow(text) {
+// Scans an allowlisted workflow: only the named deploy or rollback steps may
+// run those commands. Unnamed steps and any other job are still banned.
+export function scanDeployWorkflow(text, options = {}) {
   const lines = text.split(/\r?\n/);
   const deploys = [];
   let step = "";
   for (const { start, text: line } of logicalLines(lines)) {
+    if (/^\s*- /.test(line) && !/^\s*- name:/.test(line)) step = "";
     const named = line.match(/^\s*- name:\s*(.+)\s*$/);
     if (named) step = named[1].replace(/^["']|["']$/g, "");
     const match = line.match(FORBIDDEN);
-    if (match && !allowedWorkflowCommand(step, line)) {
+    if (match && DRY_RUN.test(line) && /\bdeploy\b/i.test(line) && !/\b(?:rollback|delete|publish)\b/i.test(line)) {
+      continue;
+    }
+    if (match && !allowedWorkflowCommand(step, line, options)) {
       deploys.push({ line: start + 1, match: match[0].replace(/\s+/g, " ") });
-    } else if (DEPLOY_OR_ROLLBACK.test(line) && !allowedWorkflowCommand(step, line)) {
+    } else if (DEPLOY_OR_ROLLBACK.test(line) && !allowedWorkflowCommand(step, line, options) && !DRY_RUN.test(line)) {
       deploys.push({ line: start + 1, match: line.trim() });
     }
   }
@@ -183,14 +194,16 @@ export function scanDeployWorkflow(text) {
 }
 
 // Scans one file's text. Line numbers in the result are 1-based.
-export function scanText(text, { allowDeployRollback = false } = {}) {
+export function scanText(text, { allowDeployRollback = false, allowDryRun = false } = {}) {
   const lines = text.split(/\r?\n/);
   const deploys = [];
   const unfenced = [];
   const forbidden = allowDeployRollback ? FORBIDDEN_IN_DEPLOY_WORKFLOW : FORBIDDEN;
   for (const { start, end, text: line } of logicalLines(lines)) {
     const match = line.match(forbidden);
-    if (match) deploys.push({ line: start + 1, match: match[0].replace(/\s+/g, " ") });
+    if (match && !(allowDryRun && DRY_RUN.test(line) && /\bdeploy\b/i.test(line) && !/\b(?:rollback|delete|publish)\b/i.test(line))) {
+      deploys.push({ line: start + 1, match: match[0].replace(/\s+/g, " ") });
+    }
     const live = liveDbCommands(line);
     if (live.length === 0) continue;
     const window = lines.slice(Math.max(0, start - FENCE_WINDOW), end + 1).join("\n");
@@ -211,9 +224,15 @@ function scanRepo(root = ROOT) {
     const text = readText(path);
     if (text === null) continue;
     const rel = relative(root, path).split(sep).join("/");
-    const found = rel === WRANGLER_DEPLOY_WORKFLOW ? scanDeployWorkflow(text) : scanText(text);
+    const found = rel === WRANGLER_DEPLOY_WORKFLOW
+      ? scanDeployWorkflow(text, { allowDeploy: true, allowRollback: false })
+      : rel === WRANGLER_ROLLBACK_WORKFLOW
+        ? scanDeployWorkflow(text, { allowDeploy: false, allowRollback: true })
+        : rel === ".github/workflows/ci.yml"
+          ? scanText(text, { allowDryRun: true })
+          : scanText(text);
     for (const h of found.deploys) deploys.push(`${rel}:${h.line}: ${h.match}`);
-    if (rel !== WRANGLER_DEPLOY_WORKFLOW && new RegExp(`${TOOL}-action`).test(text) && /command:\s*(deploy|rollback|delete)\b/i.test(text)) {
+    if (rel !== WRANGLER_DEPLOY_WORKFLOW && rel !== WRANGLER_ROLLBACK_WORKFLOW && new RegExp(`${TOOL}-action`).test(text) && /command:\s*(deploy|rollback|delete)\b/i.test(text)) {
       deploys.push(`${rel}: ${TOOL}-action command deploy/rollback/delete`);
     }
     for (const h of found.unfenced) unfenced.push(`${rel}:${h.line}: ${h.match}`);
@@ -345,16 +364,18 @@ test("the scanner allowlist covers only the named deploy and rollback steps", ()
     ["quoted wrangler", `"${TOOL}" deploy`],
     ["YAML alias", `x-bin: &w ${TOOL}\nrun: *w deploy`],
     ["chained delete", ["jobs:", "  deploy-mcp:", "    steps:", "      - name: Deploy MCP Worker", `        run: ${TOOL} deploy --keep-vars --autoconfig=false && ${TOOL} delete`].join("\n")],
+    ["pipe to shell", `echo ${TOOL} deploy | ${["ba", "sh"].join("")}`],
+    ["unnamed step", ["jobs:", "  deploy-mcp:", "    steps:", `      - run: ${TOOL} deploy --keep-vars --autoconfig=false`].join("\n")],
   ];
   for (const [label, sample] of bypasses) {
-    const hits = label === "guard deploy" || label === "chained delete" ? scanDeployWorkflow(sample).deploys : scanText(sample).deploys;
+    const hits = label === "guard deploy" || label === "chained delete" || label === "unnamed step" ? scanDeployWorkflow(sample).deploys : scanText(sample).deploys;
     assert.ok(hits.length > 0, `not caught: ${label}`);
   }
 });
 
 test("no file tells anyone to deploy, publish, roll back, delete or set secrets with the Wrangler CLI", () => {
   const { deploys } = scanRepo();
-  assert.deepEqual(deploys, [], `Wrangler CLI deploy/publish/rollback/delete/secret command found (only ${WRANGLER_DEPLOY_WORKFLOW} may deploy or roll back; see AGENTS.md):\n${deploys.join("\n")}`);
+  assert.deepEqual(deploys, [], `Wrangler CLI deploy/publish/rollback/delete/secret command found (only named steps in ${WRANGLER_DEPLOY_WORKFLOW} and ${WRANGLER_ROLLBACK_WORKFLOW} may deploy or roll back; see AGENTS.md):\n${deploys.join("\n")}`);
 });
 
 test(`every live database command sits under "${FENCE}"`, () => {

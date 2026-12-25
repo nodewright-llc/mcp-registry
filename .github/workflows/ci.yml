@@ -31,3 +31,71 @@ jobs:
 
       - name: Test
         run: npm test
+
+  preview:
+    name: Worker preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_VERSION: "4.177.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Wrangler
+        run: npm install -g "wrangler@${WRANGLER_VERSION}"
+
+      - name: Dry-run both Worker deploys
+        run: |
+          set -euo pipefail
+          wrangler deploy --dry-run --keep-vars --autoconfig=false
+          (
+            cd status
+            wrangler deploy --dry-run --keep-vars --autoconfig=false
+          )
+
+      - name: Serve both Workers locally and hit health routes
+        run: |
+          set -euo pipefail
+          wrangler dev --local --ip 127.0.0.1 --port 8787 > /tmp/mcp-dev.log 2>&1 &
+          mcp_pid=$!
+          (
+            cd status
+            wrangler dev --local --ip 127.0.0.1 --port 8788 > /tmp/status-dev.log 2>&1 &
+            echo $! > /tmp/status-dev.pid
+          )
+          cleanup() {
+            kill "$mcp_pid" 2>/dev/null || true
+            if [ -f /tmp/status-dev.pid ]; then
+              kill "$(cat /tmp/status-dev.pid)" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+          wait_http() {
+            local url="$1"
+            local attempt code
+            for attempt in 1 2 3 4 5 6 7 8 9 10; do
+              code=""
+              if code="$(curl --silent --show-error --max-time 5 -o /dev/null -w "%{http_code}" "$url")"; then
+                echo "${url} HTTP ${code} (attempt ${attempt}/10)"
+                if [ "$code" = "200" ]; then
+                  return 0
+                fi
+              else
+                echo "${url} not ready (attempt ${attempt}/10)"
+              fi
+              sleep 2
+            done
+            echo "::error::${url} did not return HTTP 200."
+            return 1
+          }
+          wait_http "http://127.0.0.1:8787/health"
+          wait_http "http://127.0.0.1:8788/status/about"
+

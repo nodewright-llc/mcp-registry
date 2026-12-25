@@ -207,7 +207,7 @@ of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
 
 ### Roll back
 
-One step: run the Deploy Workers workflow on `main` with task `rollback` and
+Disable deploy-workers.yml, then run rollback-workers.yml on `main` with
 worker `status` (see [DEPLOY.md](../DEPLOY.md)). You can also restore the
 previous version id through the Cloudflare API, or from the Worker's
 Deployments page in the Cloudflare dashboard. To take the status pages down completely, delete the

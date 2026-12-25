@@ -20,8 +20,10 @@ PR opened
        -> npm test
        -> deploy MCP Worker
        -> deploy status Worker
-       -> health-check both Workers (retry, then fail the job)
+       -> health-check whichever Worker deployed (retry, then fail the job)
 ```
+
+Pull requests run a **Worker preview** job: a dry-run of both Worker uploads, then each Worker locally, hitting `/health` and `/status/about`.
 
 ## First-time setup (already done for mcp.nodewright.com)
 
@@ -69,22 +71,21 @@ The hosted MCP Worker uses the bindings in the root `wrangler.toml`. It serves `
 
 Each Worker rolls back on its own. Rolling the status Worker back to the previous version is safe without undoing migration 0002. The new tables and columns can stay.
 
-Disable the workflow, then roll back:
+Disable deploy-workers.yml, then run rollback-workers.yml:
 
 ```sh
 gh workflow disable deploy-workers.yml
 ```
 
-1. Open Actions → Deploy Workers → Run workflow.
+1. Open Actions → Rollback Workers → Run workflow.
 2. Use branch `main`.
-3. Set task to `rollback`.
-4. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required.
-5. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
+3. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required.
+4. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
 
 ```
 bad version live
   -> gh workflow disable deploy-workers.yml
-  -> Run Deploy Workers (rollback, main)
+  -> Run Rollback Workers on main
   -> Wrangler restores the previous version
   -> health check
 ```
