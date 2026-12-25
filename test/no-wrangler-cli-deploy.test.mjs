@@ -136,6 +136,9 @@ function scanRepo(root = ROOT) {
     const rel = relative(root, path).split(sep).join("/");
     const found = scanText(text, { allowDeployRollback: rel === WRANGLER_DEPLOY_WORKFLOW });
     for (const h of found.deploys) deploys.push(`${rel}:${h.line}: ${h.match}`);
+    if (rel !== WRANGLER_DEPLOY_WORKFLOW && /wrangler-action/.test(text) && /command:\s*(deploy|rollback)\b/i.test(text)) {
+      deploys.push(`${rel}: wrangler-action command deploy/rollback`);
+    }
     for (const h of found.unfenced) unfenced.push(`${rel}:${h.line}: ${h.match}`);
   }
   return { deploys, unfenced };

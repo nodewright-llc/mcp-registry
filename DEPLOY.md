@@ -1,6 +1,6 @@
 # Deploy order
 
-Production deploys of the two Workers run from GitHub Actions when code lands on `main`. The workflow (`.github/workflows/deploy-workers.yml`) runs `npm test`, then deploys a Worker with Wrangler only when that Worker's files changed. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the bindings in the two `wrangler.toml` files. It does not run on pull requests or forks. Record the new version id and the previous version id for each Worker from the Actions log.
+Production deploys of the two Workers run from GitHub Actions when code lands on `main`. The workflow (`.github/workflows/deploy-workers.yml`) runs `npm test`, then deploys a Worker with Wrangler when that Worker's bundled files changed since its last successful deploy. Diffing against the last deploy, not only the latest push, keeps a replaced pending run from skipping a Worker. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the bindings in the two `wrangler.toml` files. It does not run on pull requests or forks. Record the new version id and the previous version id for each Worker from the Actions log.
 
 A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`, task `deploy`.
 
@@ -17,13 +17,13 @@ PR opened
   -> merge to main
   -> Deploy Workers workflow
        -> npm test
-       -> deploy MCP Worker if its files changed
-       -> deploy status Worker if its files changed
+       -> deploy MCP Worker if its bundled files changed since its last deploy
+       -> deploy status Worker if its bundled files changed since its last deploy
        -> health checks
 ```
 
 MCP Worker files: `wrangler.toml`, `remote/`, `lib/`, `skills/`, `package.json`.
-Status Worker files: `status/`, `lib/`, `package.json`.
+Status Worker files: `status/`, `lib/`, `skills/`, `package.json`, `remote/community-install.mjs`.
 
 ## First-time setup (already done for mcp.nodewright.com)
 
@@ -77,7 +77,7 @@ One step for either Worker:
 2. Use branch `main`.
 3. Set task to `rollback`.
 4. Set worker to `mcp` (`nodewright-mcp-registry`) or `status` (`nodewright-mcp-status`). Use `both` only when both should go back.
-5. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log.
+5. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
 
 ```
 bad version live

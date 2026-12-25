@@ -18,10 +18,10 @@ Local verify steps: `.claude/skills/verify/SKILL.md`.
 ## Merge and deploy rules
 - Every change goes through a PR.
 - One independent second-model review pass at the PR's full 40-character head SHA.
-- Merges and Worker deploys may happen without a per-PR yes when every gate passes at the exact head SHA: CI green, Reviewer PASS plus an independent second check PASS, a working preview or test run, a known one-step rollback, no secrets in the diff, and no billing, auth-secret or data-deletion change.
+- Merges and Worker deploys may happen without a per-PR yes when every gate passes at the exact head SHA: CI green, Reviewer PASS plus an independent second check PASS, the preview works, a known one-step rollback, no secrets in the diff, and no billing, auth-secret or data-deletion change.
 - If any gate fails or is missing, do not merge or deploy, and fix it or ask Ryan.
 - After merge: if live fails, roll back in one step and log it; add a Team Log merge-proof row; send a plain-English change note to Ryan.
-- npm releases still wait for Ryan in npm-publish, and spending money needs Ryan's yes. Billing, auth-secret and data-deletion changes need Ryan's OK on the exact SHA. Official MCP Registry publishing on `v*` tags stays as it is.
+- npm releases still wait for Ryan in npm-publish, and spending money needs Ryan's yes. Billing, auth-secret and data-deletion changes need Ryan's own OK on the exact head SHA. Official MCP Registry publishing on `v*` tags stays as it is.
 - The standing approval doesn't override existing protected-file or new-package rules.
 
 ## Search data stays private
