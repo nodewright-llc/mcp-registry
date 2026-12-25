@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   WRANGLER_VERSION: "4.177.0"
@@ -86,6 +87,8 @@ jobs:
       group: deploy-workers
       cancel-in-progress: false
       queue: max
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
     steps:
       - name: Require current tip of main
         run: |
@@ -140,13 +143,59 @@ jobs:
             console.log("Rollback (previous) version id: " + version);
           '
 
+      - name: Skip deploy if paused or a rollback is active
+        id: pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api() {
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}$1"
+          }
+          state="$(api "/actions/workflows/deploy-workers.yml" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              process.stdout.write(JSON.parse(raw).state || "");
+            });
+          ')"
+          if [ "$state" != "active" ]; then
+            echo "deploy-workers.yml is ${state:-unknown}. Skipping deploy."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          active="$(api "/actions/workflows/rollback-workers.yml/runs?per_page=20" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              const runs = JSON.parse(raw).workflow_runs || [];
+              const busy = runs.some((run) => ["queued", "in_progress", "waiting", "pending", "requested"].includes(run.status));
+              process.stdout.write(busy ? "true" : "false");
+            });
+          ')"
+          if [ "$active" = "true" ]; then
+            echo "A rollback is queued or running. Skipping deploy."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
       - name: Deploy MCP Worker
+        id: deploy
+        if: steps.pause.outputs.deploy == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+        run: |
+          set -euo pipefail
+          wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
 
       - name: Record new MCP Worker version
+        if: steps.deploy.outputs.deployed == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -171,6 +220,8 @@ jobs:
       group: deploy-workers
       cancel-in-progress: false
       queue: max
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
     steps:
       - name: Require current tip of main
         run: |
@@ -230,14 +281,60 @@ jobs:
             console.log("Rollback (previous) version id: " + version);
           '
 
+      - name: Skip deploy if paused or a rollback is active
+        id: pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api() {
+            curl --fail --silent --show-error --max-time 30 \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}$1"
+          }
+          state="$(api "/actions/workflows/deploy-workers.yml" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              process.stdout.write(JSON.parse(raw).state || "");
+            });
+          ')"
+          if [ "$state" != "active" ]; then
+            echo "deploy-workers.yml is ${state:-unknown}. Skipping deploy."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          active="$(api "/actions/workflows/rollback-workers.yml/runs?per_page=20" | node -e '
+            let raw = "";
+            process.stdin.on("data", (chunk) => { raw += chunk; });
+            process.stdin.on("end", () => {
+              const runs = JSON.parse(raw).workflow_runs || [];
+              const busy = runs.some((run) => ["queued", "in_progress", "waiting", "pending", "requested"].includes(run.status));
+              process.stdout.write(busy ? "true" : "false");
+            });
+          ')"
+          if [ "$active" = "true" ]; then
+            echo "A rollback is queued or running. Skipping deploy."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
       - name: Deploy status Worker
+        id: deploy
+        if: steps.pause.outputs.deploy == 'true'
         working-directory: status
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+        run: |
+          set -euo pipefail
+          wrangler deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
 
       - name: Record new status Worker version
+        if: steps.deploy.outputs.deployed == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -263,6 +360,8 @@ jobs:
         env:
           MCP_RESULT: ${{ needs.deploy-mcp.result }}
           STATUS_RESULT: ${{ needs.deploy-status.result }}
+          MCP_DEPLOYED: ${{ needs.deploy-mcp.outputs.deployed }}
+          STATUS_DEPLOYED: ${{ needs.deploy-status.outputs.deployed }}
         run: |
           set -uo pipefail
           check_url() {
@@ -284,15 +383,15 @@ jobs:
             return 1
           }
           failed=0
-          if [ "${MCP_RESULT}" = "success" ]; then
+          if [ "${MCP_DEPLOYED}" = "true" ]; then
             check_url "https://mcp.nodewright.com/health" || failed=1
           else
-            echo "Skipping MCP health check because deploy-mcp result is ${MCP_RESULT}."
+            echo "Skipping MCP health check because the MCP Worker was not deployed."
           fi
-          if [ "${STATUS_RESULT}" = "success" ]; then
+          if [ "${STATUS_DEPLOYED}" = "true" ]; then
             check_url "https://mcp.nodewright.com/status/about" || failed=1
           else
-            echo "Skipping status health check because deploy-status result is ${STATUS_RESULT}."
+            echo "Skipping status health check because the status Worker was not deployed."
           fi
           if [ "${MCP_RESULT}" != "success" ] || [ "${STATUS_RESULT}" != "success" ]; then
             echo "::error::A Worker deploy did not succeed."

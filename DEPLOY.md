@@ -2,7 +2,7 @@
 
 Production deploys of the two Workers run from GitHub Actions when code lands on `main`. The workflow (`.github/workflows/deploy-workers.yml`) checks that the run is this repo on the current tip of `main`, runs `npm test`, then deploys both Workers with Wrangler. It uses the repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, and the bindings in the two `wrangler.toml` files. It does not run on pull requests or forks. Record the new version id and the previous version id for each Worker from the Actions log.
 
-A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`, task `deploy`. A re-run of an old workflow run fails unless that run's commit is still the current tip of `main`.
+A manual deploy is the same workflow: Actions → Deploy Workers → Run workflow, on `main`. A re-run of an old workflow run fails unless that run's commit is still the current tip of `main`.
 
 npm publish and official MCP Registry publishing on `v*` tags stay in `publish.yml` and still wait for Ryan as reviewer on the `npm-publish` environment.
 
@@ -71,23 +71,26 @@ The hosted MCP Worker uses the bindings in the root `wrangler.toml`. It serves `
 
 Each Worker rolls back on its own. Rolling the status Worker back to the previous version is safe without undoing migration 0002. The new tables and columns can stay.
 
-Disable deploy-workers.yml, then run rollback-workers.yml:
+1. Disable deploy-workers.yml.
+2. Cancel or wait for every queued or running Deploy Workers run (`gh run list --workflow deploy-workers.yml`).
+3. Run rollback-workers.yml.
+4. Check again that no deploy run started.
 
 ```sh
 gh workflow disable deploy-workers.yml
+gh run list --workflow deploy-workers.yml
 ```
 
-1. Open Actions → Rollback Workers → Run workflow.
-2. Use branch `main`.
-3. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required.
-4. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
+Then open Actions → Rollback Workers → Run workflow on `main`. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
 
 ```
 bad version live
   -> gh workflow disable deploy-workers.yml
+  -> cancel or wait for every Deploy Workers run
   -> Run Rollback Workers on main
   -> Wrangler restores the previous version
   -> health check
+  -> check again that no deploy run started
 ```
 
 Deploy and rollback share one concurrency group with `queue: max`, so a push cannot cancel or replace a waiting rollback, and the two cannot overlap.

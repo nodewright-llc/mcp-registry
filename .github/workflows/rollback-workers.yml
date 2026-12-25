@@ -113,7 +113,9 @@ jobs:
           echo "worker=${WORKER}" >> "$GITHUB_OUTPUT"
 
       - name: Roll back MCP Worker
+        id: mcp
         if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'mcp' }}
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -127,7 +129,9 @@ jobs:
           fi
 
       - name: Roll back status Worker
+        id: status
         if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'status' }}
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -141,7 +145,33 @@ jobs:
             wrangler rollback --name "$STATUS_WORKER" --yes --message "Rollback from GitHub Actions"
           fi
 
+      - name: Fail if either rollback failed
+        if: always() && steps.pick.outputs.worker != ''
+        env:
+          WORKER: ${{ steps.pick.outputs.worker }}
+          MCP_OUTCOME: ${{ steps.mcp.outcome }}
+          STATUS_OUTCOME: ${{ steps.status.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if [ "${WORKER}" = "both" ] || [ "${WORKER}" = "mcp" ]; then
+            if [ "${MCP_OUTCOME}" != "success" ]; then
+              echo "::error::MCP rollback did not succeed (${MCP_OUTCOME})."
+              failed=1
+            fi
+          fi
+          if [ "${WORKER}" = "both" ] || [ "${WORKER}" = "status" ]; then
+            if [ "${STATUS_OUTCOME}" != "success" ]; then
+              echo "::error::Status rollback did not succeed (${STATUS_OUTCOME})."
+              failed=1
+            fi
+          fi
+          if [ "$failed" != "0" ]; then
+            exit 1
+          fi
+
       - name: Check rolled-back Workers
+        if: always() && steps.pick.outputs.worker != ''
         run: |
           set -uo pipefail
           check_url() {

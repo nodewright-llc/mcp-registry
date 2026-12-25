@@ -207,8 +207,10 @@ of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
 
 ### Roll back
 
-Disable deploy-workers.yml, then run rollback-workers.yml on `main` with
-worker `status` (see [DEPLOY.md](../DEPLOY.md)). You can also restore the
+1) Disable deploy-workers.yml. 2) Cancel or wait for every queued or running
+Deploy Workers run (`gh run list --workflow deploy-workers.yml`). 3) Run
+rollback-workers.yml on `main` with worker `status`. 4) Check again that no
+deploy run started. See [DEPLOY.md](../DEPLOY.md). You can also restore the
 previous version id through the Cloudflare API, or from the Worker's
 Deployments page in the Cloudflare dashboard. To take the status pages down completely, delete the
 `nodewright-mcp-status` Worker in the dashboard or through the API; that

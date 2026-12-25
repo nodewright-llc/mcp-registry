@@ -13,7 +13,7 @@ Local verify steps: `.claude/skills/verify/SKILL.md`.
 - Agents never deploy, publish, roll back, delete or set secrets with the Wrangler CLI from a laptop or agent shell. A test fails if any file other than the named deploy steps in `deploy-workers.yml` and the named rollback steps in `rollback-workers.yml` says to.
 - Commands marked "Ryan-only, changes the live database" are never run by agents. A test fails if a live D1 command (d1 create, or any d1 command with `--remote`) appears without that warning on its line or in the 6 lines before it.
 - Record the new version id and the rollback (previous) version id. The deploy workflow prints both in the Actions log.
-- One-step rollback: disable deploy-workers.yml, then run rollback-workers.yml. Use `gh workflow disable deploy-workers.yml`, then run Rollback Workers on `main` with a required worker (`mcp`, `status`, or `both`). After the fix is on `main`, re-enable deploy with `gh workflow enable deploy-workers.yml`. Details: `DEPLOY.md`.
+- Rollback: 1) Disable deploy-workers.yml. 2) Cancel or wait for every queued or running Deploy Workers run (`gh run list --workflow deploy-workers.yml`). 3) Run rollback-workers.yml on `main` with a required worker (`mcp`, `status`, or `both`). 4) Check again that no deploy run started. After the fix is on `main`, re-enable deploy with `gh workflow enable deploy-workers.yml`. Details: `DEPLOY.md`.
 
 ## Merge and deploy rules
 - Every change goes through a PR.

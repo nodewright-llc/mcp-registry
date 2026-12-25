@@ -158,6 +158,25 @@ function extraHits(text, lines) {
   return hits;
 }
 
+function onlyDryRunDeploys(line) {
+  if (!DRY_RUN.test(line) || !/\bdeploy\b/i.test(line)) return false;
+  const deployCmd = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+deploy${END}`, "gi");
+  const parts = line.split(/&&|\|\||;/);
+  let sawDryRun = false;
+  for (const part of parts) {
+    if (deployCmd.test(part)) {
+      deployCmd.lastIndex = 0;
+      if (!DRY_RUN.test(part)) return false;
+      sawDryRun = true;
+      const rest = part.replace(deployCmd, " ");
+      if (FORBIDDEN.test(rest)) return false;
+    } else if (FORBIDDEN.test(part) || DEPLOY_OR_ROLLBACK.test(part)) {
+      return false;
+    }
+  }
+  return sawDryRun;
+}
+
 function allowedWorkflowCommand(step, line, { allowDeploy = true, allowRollback = true } = {}) {
   const deploy = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+deploy${END}`, "i");
   const rollback = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+rollback${END}`, "i");
@@ -180,7 +199,7 @@ export function scanDeployWorkflow(text, options = {}) {
     const named = line.match(/^\s*- name:\s*(.+)\s*$/);
     if (named) step = named[1].replace(/^["']|["']$/g, "");
     const match = line.match(FORBIDDEN);
-    if (match && DRY_RUN.test(line) && /\bdeploy\b/i.test(line) && !/\b(?:rollback|delete|publish)\b/i.test(line)) {
+    if (match && onlyDryRunDeploys(line)) {
       continue;
     }
     if (match && !allowedWorkflowCommand(step, line, options)) {
@@ -201,7 +220,7 @@ export function scanText(text, { allowDeployRollback = false, allowDryRun = fals
   const forbidden = allowDeployRollback ? FORBIDDEN_IN_DEPLOY_WORKFLOW : FORBIDDEN;
   for (const { start, end, text: line } of logicalLines(lines)) {
     const match = line.match(forbidden);
-    if (match && !(allowDryRun && DRY_RUN.test(line) && /\bdeploy\b/i.test(line) && !/\b(?:rollback|delete|publish)\b/i.test(line))) {
+    if (match && !(allowDryRun && onlyDryRunDeploys(line))) {
       deploys.push({ line: start + 1, match: match[0].replace(/\s+/g, " ") });
     }
     const live = liveDbCommands(line);
@@ -366,9 +385,14 @@ test("the scanner allowlist covers only the named deploy and rollback steps", ()
     ["chained delete", ["jobs:", "  deploy-mcp:", "    steps:", "      - name: Deploy MCP Worker", `        run: ${TOOL} deploy --keep-vars --autoconfig=false && ${TOOL} delete`].join("\n")],
     ["pipe to shell", `echo ${TOOL} deploy | ${["ba", "sh"].join("")}`],
     ["unnamed step", ["jobs:", "  deploy-mcp:", "    steps:", `      - run: ${TOOL} deploy --keep-vars --autoconfig=false`].join("\n")],
+    ["dry-run chained to real deploy", `${TOOL} deploy --dry-run --keep-vars --autoconfig=false && ${TOOL} deploy --keep-vars --autoconfig=false`],
   ];
   for (const [label, sample] of bypasses) {
-    const hits = label === "guard deploy" || label === "chained delete" || label === "unnamed step" ? scanDeployWorkflow(sample).deploys : scanText(sample).deploys;
+    const hits = label === "guard deploy" || label === "chained delete" || label === "unnamed step"
+      ? scanDeployWorkflow(sample).deploys
+      : label === "dry-run chained to real deploy"
+        ? scanText(sample, { allowDryRun: true }).deploys
+        : scanText(sample).deploys;
     assert.ok(hits.length > 0, `not caught: ${label}`);
   }
 });

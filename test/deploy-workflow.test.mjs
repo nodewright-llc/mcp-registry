@@ -25,7 +25,7 @@ test("deploy workflow runs on main push and manual dispatch only", () => {
   assert.doesNotMatch(trigger, /pull_request/);
   assert.doesNotMatch(yml, /pull_request_target/);
   assert.doesNotMatch(yml, /task:\s*rollback|options:\s*\[deploy,\s*rollback\]/);
-  assert.match(yml, /permissions:\s*\n\s*contents:\s*read/);
+  assert.match(yml, /permissions:\s*\n\s*contents:\s*read\n\s*actions:\s*read/);
   assert.doesNotMatch(yml, /actions:\s*write/);
 });
 
@@ -75,6 +75,10 @@ test("rollback lives in its own workflow and does not check the tip of main", ()
   assert.match(rollbackYml, /cancel-in-progress:\s*false/);
   assert.match(rollbackYml, /queue:\s*max/);
   assert.match(rollbackYml, /timeout-minutes:\s*15/);
+  assert.match(jobBlock(rollbackYml, "rollback"), /continue-on-error:\s*true/);
+  assert.match(rollbackYml, /Fail if either rollback failed/);
+  assert.match(rollbackYml, /MCP rollback did not succeed/);
+  assert.match(rollbackYml, /Status rollback did not succeed/);
 });
 
 test("deploy workflow tests, uses Cloudflare secrets, and does not publish npm", () => {
@@ -111,12 +115,17 @@ test("every deploy ships both Workers and health-checks the ones that deployed",
   assert.match(jobBlock(yml, "deploy-status"), new RegExp(`${TOOL} deploy --keep-vars --autoconfig=false`));
   const health = jobBlock(yml, "health");
   assert.match(health, /needs:\s*\[guard,\s*test,\s*deploy-mcp,\s*deploy-status\]/);
-  assert.match(health, /if:\s*always\(\)/);
+  assert.match(health, /if:\s*always\(\) && needs\.guard\.outputs\.proceed == 'true'/);
   assert.match(health, /timeout-minutes:\s*12/);
   assert.match(health, /needs\.deploy-mcp\.result/);
   assert.match(health, /needs\.deploy-status\.result/);
-  assert.match(health, /if \[ "\$\{MCP_RESULT\}" = "success" \]/);
-  assert.match(health, /if \[ "\$\{STATUS_RESULT\}" = "success" \]/);
+  assert.match(health, /needs\.deploy-mcp\.outputs\.deployed/);
+  assert.match(health, /needs\.deploy-status\.outputs\.deployed/);
+  assert.match(health, /if \[ "\$\{MCP_DEPLOYED\}" = "true" \]/);
+  assert.match(health, /if \[ "\$\{STATUS_DEPLOYED\}" = "true" \]/);
+  assert.match(jobBlock(yml, "deploy-mcp"), /Skip deploy if paused or a rollback is active/);
+  assert.match(jobBlock(yml, "deploy-status"), /Skip deploy if paused or a rollback is active/);
+  assert.match(yml, /rollback-workers\.yml\/runs/);
   assert.match(health, /if \[ "\$\{MCP_RESULT\}" != "success" \] \|\| \[ "\$\{STATUS_RESULT\}" != "success" \]/);
   assert.match(health, /https:\/\/mcp\.nodewright\.com\/health/);
   assert.match(health, /https:\/\/mcp\.nodewright\.com\/status\/about/);
@@ -158,11 +167,16 @@ test("deploy uses Wrangler CLI in the allowlisted workflow, not wrangler-action 
 });
 
 test("CI has a Worker preview job that dry-runs and serves both Workers", () => {
+  const preview = jobBlock(ci, "preview");
   assert.match(ci, /name: Worker preview/);
-  assert.match(ci, new RegExp(`${TOOL} deploy --dry-run --keep-vars --autoconfig=false`));
-  assert.match(ci, /wrangler dev --local/);
-  assert.match(ci, /http:\/\/127\.0\.0\.1:8787\/health/);
-  assert.match(ci, /http:\/\/127\.0\.0\.1:8788\/status\/about/);
+  assert.match(preview, new RegExp(`${TOOL} deploy --dry-run --keep-vars --autoconfig=false`));
+  assert.match(preview, /wrangler dev --local/);
+  assert.match(preview, /http:\/\/127\.0\.0\.1:8787\/health/);
+  assert.match(preview, /http:\/\/127\.0\.0\.1:8788\/status\/about/);
+  assert.match(preview, /\[ "\$code" = "200" \]/);
+  assert.doesNotMatch(preview, /--remote/);
+  assert.doesNotMatch(ci, /secrets\./);
+  assert.doesNotMatch(preview, /CLOUDFLARE_API_TOKEN/);
 });
 
 test("status Worker config has the live D1 id, not the placeholder", () => {
