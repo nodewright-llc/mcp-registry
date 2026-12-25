@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- Production deploys of the hosted MCP Worker and the status Worker run from GitHub Actions on push to `main` (and manual dispatch on `main`). The workflow tests, then deploys both Workers. Rollback is a manual run of the same workflow. After a rollback, disable the workflow until the fix is on `main`. npm publish on `v*` tags is unchanged and still waits for the `npm-publish` reviewer.
+- Production deploys of the hosted MCP Worker and the status Worker run from GitHub Actions on push to `main` (and manual dispatch on `main`). The workflow tests, then deploys both Workers. Rollback is a manual run of the same workflow. Disable the workflow, then roll back, and leave it disabled until the fix is on `main`. npm publish on `v*` tags is unchanged and still waits for the `npm-publish` reviewer.
 - `status/wrangler.toml` now has the live D1 database id and the live canary URLs, so a production deploy keeps the same bindings the live Worker already uses.
 
 ## 0.4.0 - 2026-12-21

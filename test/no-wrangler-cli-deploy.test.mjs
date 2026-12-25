@@ -152,13 +152,14 @@ function extraHits(text, lines) {
 }
 
 function allowedWorkflowCommand(step, line) {
-  if (ALLOWED_DEPLOY_STEPS.has(step) && new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+deploy${END}`, "i").test(line)) {
-    return true;
-  }
-  if (ALLOWED_ROLLBACK_STEPS.has(step) && new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+rollback${END}`, "i").test(line)) {
-    return true;
-  }
-  return false;
+  const deploy = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+deploy${END}`, "i");
+  const rollback = new RegExp(`\\b${TOOL_REF}${VER}${OPTS}\\s+rollback${END}`, "i");
+  let allowed = "";
+  if (ALLOWED_DEPLOY_STEPS.has(step) && deploy.test(line)) allowed = deploy;
+  if (ALLOWED_ROLLBACK_STEPS.has(step) && rollback.test(line)) allowed = rollback;
+  if (!allowed) return false;
+  const rest = line.replace(allowed, " ");
+  return !FORBIDDEN.test(rest);
 }
 
 // Scans the deploy workflow: only the named deploy and rollback steps may run
@@ -343,9 +344,10 @@ test("the scanner allowlist covers only the named deploy and rollback steps", ()
     ["renamed binary", `W=${TOOL}\n$W deploy`],
     ["quoted wrangler", `"${TOOL}" deploy`],
     ["YAML alias", `x-bin: &w ${TOOL}\nrun: *w deploy`],
+    ["chained delete", ["jobs:", "  deploy-mcp:", "    steps:", "      - name: Deploy MCP Worker", `        run: ${TOOL} deploy --keep-vars --autoconfig=false && ${TOOL} delete`].join("\n")],
   ];
   for (const [label, sample] of bypasses) {
-    const hits = label === "guard deploy" ? scanDeployWorkflow(sample).deploys : scanText(sample).deploys;
+    const hits = label === "guard deploy" || label === "chained delete" ? scanDeployWorkflow(sample).deploys : scanText(sample).deploys;
     assert.ok(hits.length > 0, `not caught: ${label}`);
   }
 });

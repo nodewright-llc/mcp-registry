@@ -69,27 +69,27 @@ The hosted MCP Worker uses the bindings in the root `wrangler.toml`. It serves `
 
 Each Worker rolls back on its own. Rolling the status Worker back to the previous version is safe without undoing migration 0002. The new tables and columns can stay.
 
-One step for either Worker:
-
-1. Open Actions → Deploy Workers → Run workflow.
-2. Use branch `main`.
-3. Set task to `rollback`.
-4. Set worker to `mcp` (`nodewright-mcp-registry`) or `status` (`nodewright-mcp-status`). Use `both` only when both should go back.
-5. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
-
-```
-bad version live
-  -> Run Deploy Workers (rollback, main)
-  -> Wrangler restores the previous version
-  -> health check
-  -> gh workflow disable deploy-workers.yml
-```
-
-A push cannot cancel or replace a waiting rollback. After a rollback, disable the Deploy Workers workflow so the next push to `main` cannot redeploy the bad code:
+Disable the workflow, then roll back:
 
 ```sh
 gh workflow disable deploy-workers.yml
 ```
+
+1. Open Actions → Deploy Workers → Run workflow.
+2. Use branch `main`.
+3. Set task to `rollback`.
+4. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required.
+5. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
+
+```
+bad version live
+  -> gh workflow disable deploy-workers.yml
+  -> Run Deploy Workers (rollback, main)
+  -> Wrangler restores the previous version
+  -> health check
+```
+
+Deploy and rollback share one concurrency group with `queue: max`, so a push cannot cancel or replace a waiting rollback, and the two cannot overlap.
 
 After the fix is on `main`, re-enable the workflow, then let the next push or a manual deploy ship it:
 
