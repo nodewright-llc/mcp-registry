@@ -120,7 +120,7 @@ cron also refreshes metadata of tracked servers from the registry
 (`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
 servers. It never adds new servers by itself.
 
-## Deploy (Ryan, after review)
+## Deploy
 
 Run these from the `status/` folder. They touch your Cloudflare account.
 Agents never run the commands marked "Ryan-only, changes the live database"
@@ -130,8 +130,8 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    ```sh
    npx wrangler d1 create nodewright-mcp-status
    ```
-   Copy the printed `database_id` into `status/wrangler.toml`, replacing
-   `00000000-0000-0000-0000-000000000000`.
+   Copy the printed `database_id` into `status/wrangler.toml`. The live
+   `nodewright-mcp-status` id is already in that file.
 2. **Apply the schema**. Ryan-only, changes the live database:
    ```sh
    npx wrangler d1 migrations apply nodewright-mcp-status --remote
@@ -145,7 +145,9 @@ Agents never run the commands marked "Ryan-only, changes the live database"
 4. **(Optional) Canaries**: put up to 3 known-good public MCP URLs in
    `STATUS_CANARY_URLS` in `wrangler.toml` (comma-separated). Leave it empty
    to rely on the 30% breaker only.
-5. **Deploy** (creates the Worker, its two crons, and its routes): upload
+5. **Deploy** (creates the Worker, its two crons, and its routes): on this
+   repo, merge to `main` and let `.github/workflows/deploy-workers.yml` deploy
+   with the settings in `status/wrangler.toml`. For a new account, upload
    `worker.mjs` and the modules it imports as an ES module Worker through the
    Cloudflare API (Workers script upload), with the same settings as
    `status/wrangler.toml`:
@@ -205,9 +207,10 @@ of a host: `UPDATE servers SET opted_out = 1 WHERE name = 'com.example/mcp'`.
 
 ### Roll back
 
-Redeploy the previous version (the id recorded at deploy) through the
-Cloudflare API, or from the Worker's Deployments page in the Cloudflare
-dashboard. To take the status pages down completely, delete the
+One step: run the Deploy Workers workflow on `main` with task `rollback` and
+worker `status` (see [DEPLOY.md](../DEPLOY.md)). You can also restore the
+previous version id through the Cloudflare API, or from the Worker's
+Deployments page in the Cloudflare dashboard. To take the status pages down completely, delete the
 `nodewright-mcp-status` Worker in the dashboard or through the API; that
 removes its routes and crons, and `/mcp` is unaffected. The D1 database stays
 until it is deleted separately in the dashboard or through the API.

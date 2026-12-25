@@ -1,6 +1,7 @@
 // Guard: no file in the repo may tell anyone (people or agents) to deploy,
-// publish, roll back, delete or set secrets with the Wrangler CLI. Deploys go
-// only through the Cloudflare API; see AGENTS.md.
+// publish, roll back, delete or set secrets with the Wrangler CLI, except the
+// GitHub Actions workflow that deploys and rolls back the two Workers on main.
+// Agents still never run those commands themselves. See AGENTS.md.
 //
 // A second check: a CLI command that changes the live D1 database (a d1
 // create, or any d1 command with --remote) must sit under the warning
@@ -20,6 +21,9 @@ import test from "node:test";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SKIP_DIRS = new Set([".git", "node_modules", ".wrangler"]);
 const MAX_BYTES = 2 * 1024 * 1024;
+// The production deploy workflow is the only file allowed to run Wrangler
+// deploy or rollback. Secret, delete, publish and d1 delete stay banned there.
+export const WRANGLER_DEPLOY_WORKFLOW = ".github/workflows/deploy-workers.yml";
 
 const TOOL = ["wran", "gler"].join("");
 // Optional version pin, as in `npx <tool>@4 ...`.
@@ -44,8 +48,11 @@ const BANNED = [
   ["secret", "(?:put|delete|bulk)"],
   ["d1", "delete"],
 ];
+const WORKFLOW_BANNED = BANNED.filter((words) => words[0] !== "deploy" && words[0] !== "rollback");
 const COMMANDS = BANNED.map((words) => words.join(`${OPTS}\\s+`)).join("|");
+const WORKFLOW_COMMANDS = WORKFLOW_BANNED.map((words) => words.join(`${OPTS}\\s+`)).join("|");
 export const FORBIDDEN = new RegExp(`\\b${TOOL}${VER}${OPTS}\\s+(?:${COMMANDS})${END}`, "i");
+export const FORBIDDEN_IN_DEPLOY_WORKFLOW = new RegExp(`\\b${TOOL}${VER}${OPTS}\\s+(?:${WORKFLOW_COMMANDS})${END}`, "i");
 
 export const FENCE = "Ryan-only, changes the live database";
 export const FENCE_WINDOW = 6;
@@ -102,12 +109,13 @@ function liveDbCommands(text) {
 }
 
 // Scans one file's text. Line numbers in the result are 1-based.
-export function scanText(text) {
+export function scanText(text, { allowDeployRollback = false } = {}) {
   const lines = text.split(/\r?\n/);
   const deploys = [];
   const unfenced = [];
+  const forbidden = allowDeployRollback ? FORBIDDEN_IN_DEPLOY_WORKFLOW : FORBIDDEN;
   for (const { start, end, text: line } of logicalLines(lines)) {
-    const match = line.match(FORBIDDEN);
+    const match = line.match(forbidden);
     if (match) deploys.push({ line: start + 1, match: match[0].replace(/\s+/g, " ") });
     const live = liveDbCommands(line);
     if (live.length === 0) continue;
@@ -126,7 +134,7 @@ function scanRepo(root = ROOT) {
     const text = readText(path);
     if (text === null) continue;
     const rel = relative(root, path).split(sep).join("/");
-    const found = scanText(text);
+    const found = scanText(text, { allowDeployRollback: rel === WRANGLER_DEPLOY_WORKFLOW });
     for (const h of found.deploys) deploys.push(`${rel}:${h.line}: ${h.match}`);
     for (const h of found.unfenced) unfenced.push(`${rel}:${h.line}: ${h.match}`);
   }
@@ -227,9 +235,17 @@ test("the walk scans this test file too (it is not skipped)", () => {
   assert.ok(files.includes("test/no-wrangler-cli-deploy.test.mjs"));
 });
 
+test("the deploy workflow may run the allowed Worker commands, and nothing else banned", () => {
+  assert.equal(caught(`${TOOL} rollback --name example --yes`), true);
+  assert.equal(scanText(`${TOOL} rollback --name example --yes`, { allowDeployRollback: true }).deploys.length, 0);
+  assert.equal(scanText(`${TOOL} deploy`, { allowDeployRollback: true }).deploys.length, 0);
+  assert.ok(scanText(`${TOOL} secret put EXAMPLE_TOKEN`, { allowDeployRollback: true }).deploys.length > 0);
+  assert.ok(scanText(`${TOOL} delete`, { allowDeployRollback: true }).deploys.length > 0);
+});
+
 test("no file tells anyone to deploy, publish, roll back, delete or set secrets with the Wrangler CLI", () => {
   const { deploys } = scanRepo();
-  assert.deepEqual(deploys, [], `Wrangler CLI deploy/publish/rollback/delete/secret command found (deploy only through the Cloudflare API, see AGENTS.md):\n${deploys.join("\n")}`);
+  assert.deepEqual(deploys, [], `Wrangler CLI deploy/publish/rollback/delete/secret command found (only ${WRANGLER_DEPLOY_WORKFLOW} may deploy or roll back; see AGENTS.md):\n${deploys.join("\n")}`);
 });
 
 test(`every live database command sits under "${FENCE}"`, () => {

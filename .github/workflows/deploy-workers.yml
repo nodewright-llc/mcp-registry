@@ -1,0 +1,387 @@
+# Deploy or roll back the two Cloudflare Workers.
+# Push to main: run tests, then deploy a Worker only when its files changed.
+# Manual workflow_dispatch on main: deploy or roll back.
+# Never runs on pull requests or from forks. npm publish stays in publish.yml.
+#
+# Secrets (GitHub Actions): CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+# Wrangler is pinned. Actions are pinned to full commit SHAs.
+
+name: Deploy Workers
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Deploy current main, or roll a Worker back
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+      worker:
+        description: Which Worker. "changed" deploys only Workers whose files changed (push) or both (manual deploy).
+        type: choice
+        options: [changed, both, mcp, status]
+        default: changed
+      version_id:
+        description: Optional version id to roll back to. Empty rolls back to the previous version.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-workers
+  cancel-in-progress: false
+
+env:
+  WRANGLER_VERSION: "4.177.0"
+  MCP_WORKER: nodewright-mcp-registry
+  STATUS_WORKER: nodewright-mcp-status
+
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      proceed: ${{ steps.check.outputs.proceed }}
+      task: ${{ steps.check.outputs.task }}
+    steps:
+      - name: Allow only this repository on main
+        id: check
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY}" != "nodewright-llc/mcp-registry" ]; then
+            echo "Refusing to run outside nodewright-llc/mcp-registry."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Refusing to deploy or roll back from ${GITHUB_REF}. Use main."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          task="deploy"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            task="${{ inputs.task }}"
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+          echo "task=${task}" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test
+    needs: guard
+    if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Test
+        run: npm test
+
+  plan:
+    name: plan
+    needs: [guard, test]
+    if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mcp: ${{ steps.plan.outputs.mcp }}
+      status: ${{ steps.plan.outputs.status }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Choose Workers to deploy
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          WORKER: ${{ inputs.worker }}
+        run: |
+          set -euo pipefail
+          mcp=false
+          status=false
+          worker="${WORKER:-changed}"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$worker" != "changed" ]; then
+            case "$worker" in
+              both) mcp=true; status=true ;;
+              mcp) mcp=true ;;
+              status) status=true ;;
+            esac
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            mcp=true
+            status=true
+          else
+            if [ -z "${BEFORE}" ] || [ "${BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+              mcp=true
+              status=true
+            else
+              mapfile -t files < <(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+              for f in "${files[@]}"; do
+                case "$f" in
+                  wrangler.toml|remote/*|lib/*|skills/*|package.json)
+                    mcp=true
+                    ;;
+                esac
+                case "$f" in
+                  status/*|lib/*|package.json)
+                    status=true
+                    ;;
+                esac
+              done
+            fi
+          fi
+
+          echo "mcp=${mcp}" >> "$GITHUB_OUTPUT"
+          echo "status=${status}" >> "$GITHUB_OUTPUT"
+          echo "Deploy MCP Worker: ${mcp}"
+          echo "Deploy status Worker: ${status}"
+
+  deploy-mcp:
+    name: deploy mcp
+    needs: [guard, plan]
+    if: needs.guard.outputs.proceed == 'true' && needs.plan.outputs.mcp == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require Cloudflare secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set."
+            exit 1
+          fi
+
+      - name: Record current MCP Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes "wrangler@${WRANGLER_VERSION}" deployments list --name "$MCP_WORKER" --json > /tmp/mcp-before.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/mcp-before.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("Rollback (previous) version id: " + version);
+          '
+
+      - name: Deploy MCP Worker
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.177.0"
+          command: deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+
+      - name: Record new MCP Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes "wrangler@${WRANGLER_VERSION}" deployments list --name "$MCP_WORKER" --json > /tmp/mcp-after.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/mcp-after.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("New version id: " + version);
+          '
+
+      - name: Check hosted health
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 30 https://mcp.nodewright.com/health
+
+  deploy-status:
+    name: deploy status
+    needs: [guard, plan]
+    if: needs.guard.outputs.proceed == 'true' && needs.plan.outputs.status == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require live D1 id and Cloudflare secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set."
+            exit 1
+          fi
+          if grep -q 'database_id = "00000000-0000-0000-0000-000000000000"' status/wrangler.toml; then
+            echo "status/wrangler.toml still has the placeholder D1 database_id."
+            exit 1
+          fi
+
+      - name: Record current status Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes "wrangler@${WRANGLER_VERSION}" deployments list --name "$STATUS_WORKER" --json > /tmp/status-before.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/status-before.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("Rollback (previous) version id: " + version);
+          '
+
+      - name: Deploy status Worker
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.177.0"
+          workingDirectory: status
+          command: deploy --keep-vars --autoconfig=false --message "Deploy ${{ github.sha }} from GitHub Actions"
+
+      - name: Record new status Worker version
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes "wrangler@${WRANGLER_VERSION}" deployments list --name "$STATUS_WORKER" --json > /tmp/status-after.json
+          node -e '
+            const rows = JSON.parse(require("fs").readFileSync("/tmp/status-after.json", "utf8"));
+            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
+            const current = list[0];
+            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
+            console.log("New version id: " + version);
+          '
+
+      - name: Check status page
+        run: |
+          set -euo pipefail
+          code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" https://mcp.nodewright.com/status/about)"
+          echo "status/about HTTP ${code}"
+          test "$code" = "200"
+
+  rollback:
+    name: rollback
+    needs: guard
+    if: needs.guard.outputs.proceed == 'true' && needs.guard.outputs.task == 'rollback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require Cloudflare secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
+            echo "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID must be set."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Wrangler
+        run: npm install -g "wrangler@${WRANGLER_VERSION}"
+
+      - name: Choose Workers to roll back
+        id: pick
+        env:
+          WORKER: ${{ inputs.worker }}
+          VERSION_ID: ${{ inputs.version_id }}
+        run: |
+          set -euo pipefail
+          case "${WORKER}" in
+            mcp|status|both) ;;
+            *)
+              echo "Rollback needs worker=mcp, worker=status, or worker=both."
+              exit 1
+              ;;
+          esac
+          if [ -n "${VERSION_ID}" ] && ! printf '%s' "${VERSION_ID}" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+            echo "version_id must be a UUID or empty."
+            exit 1
+          fi
+          echo "worker=${WORKER}" >> "$GITHUB_OUTPUT"
+
+      - name: Roll back MCP Worker
+        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'mcp' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION_ID: ${{ inputs.version_id }}
+        run: |
+          set -euo pipefail
+          if [ -n "${VERSION_ID}" ]; then
+            wrangler rollback "${VERSION_ID}" --name "$MCP_WORKER" --yes --message "Rollback from GitHub Actions"
+          else
+            wrangler rollback --name "$MCP_WORKER" --yes --message "Rollback from GitHub Actions"
+          fi
+
+      - name: Roll back status Worker
+        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'status' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION_ID: ${{ inputs.version_id }}
+        working-directory: status
+        run: |
+          set -euo pipefail
+          if [ -n "${VERSION_ID}" ]; then
+            wrangler rollback "${VERSION_ID}" --name "$STATUS_WORKER" --yes --message "Rollback from GitHub Actions"
+          else
+            wrangler rollback --name "$STATUS_WORKER" --yes --message "Rollback from GitHub Actions"
+          fi
+
+      - name: Check hosted health after rollback
+        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'mcp' }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 30 https://mcp.nodewright.com/health
+
+      - name: Check status page after rollback
+        if: ${{ steps.pick.outputs.worker == 'both' || steps.pick.outputs.worker == 'status' }}
+        run: |
+          set -euo pipefail
+          code="$(curl --silent --show-error --max-time 30 -o /dev/null -w "%{http_code}" https://mcp.nodewright.com/status/about)"
+          echo "status/about HTTP ${code}"
+          test "$code" = "200"
