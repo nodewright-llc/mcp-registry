@@ -136,14 +136,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          wrangler deployments list --name "$MCP_WORKER" --json > /tmp/mcp-before.json
-          node -e '
-            const rows = JSON.parse(require("fs").readFileSync("/tmp/mcp-before.json", "utf8"));
-            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
-            const current = list[0];
-            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
-            console.log("Rollback (previous) version id: " + version);
-          '
+          wrangler deployments status --name "$MCP_WORKER" --json > /tmp/mcp-before.json
+          version="$(node scripts/current-worker-version.mjs /tmp/mcp-before.json)"
+          echo "Rollback (previous) version id: $version"
 
       - name: Skip deploy if paused or a rollback is active
         id: pause
@@ -214,14 +209,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          wrangler deployments list --name "$MCP_WORKER" --json > /tmp/mcp-after.json
-          node -e '
-            const rows = JSON.parse(require("fs").readFileSync("/tmp/mcp-after.json", "utf8"));
-            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
-            const current = list[0];
-            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
-            console.log("New version id: " + version);
-          '
+          wrangler deployments status --name "$MCP_WORKER" --json > /tmp/mcp-after.json
+          version="$(node scripts/current-worker-version.mjs /tmp/mcp-after.json)"
+          echo "New version id: $version"
 
   deploy-status:
     name: deploy status
@@ -288,14 +278,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          wrangler deployments list --name "$STATUS_WORKER" --json > /tmp/status-before.json
-          node -e '
-            const rows = JSON.parse(require("fs").readFileSync("/tmp/status-before.json", "utf8"));
-            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
-            const current = list[0];
-            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
-            console.log("Rollback (previous) version id: " + version);
-          '
+          wrangler deployments status --name "$STATUS_WORKER" --json > /tmp/status-before.json
+          version="$(node scripts/current-worker-version.mjs /tmp/status-before.json)"
+          echo "Rollback (previous) version id: $version"
 
       - name: Skip deploy if paused or a rollback is active
         id: pause
@@ -367,14 +352,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          wrangler deployments list --name "$STATUS_WORKER" --json > /tmp/status-after.json
-          node -e '
-            const rows = JSON.parse(require("fs").readFileSync("/tmp/status-after.json", "utf8"));
-            const list = Array.isArray(rows) ? rows : (rows.deployments || []);
-            const current = list[0];
-            const version = current?.versions?.[0]?.version_id || current?.id || "unknown";
-            console.log("New version id: " + version);
-          '
+          wrangler deployments status --name "$STATUS_WORKER" --json > /tmp/status-after.json
+          version="$(node scripts/current-worker-version.mjs /tmp/status-after.json)"
+          echo "New version id: $version"
 
   health:
     name: health
