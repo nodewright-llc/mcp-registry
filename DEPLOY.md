@@ -84,7 +84,7 @@ gh run list --workflow deploy-workers.yml
 gh run cancel <id>
 ```
 
-Then open Actions → Rollback Workers → Run workflow on `main`. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`.
+Then open Actions → Rollback Workers → Run workflow on `main`. Set worker to `mcp` (`nodewright-mcp-registry`), `status` (`nodewright-mcp-status`), or `both`. The worker input is required. Leave `version_id` empty to restore the previous version, or paste a version id from the deploy log. A version id can be used with `mcp` or `status` only, not with `both`. After a partial `both` rollback, retry only the failed Worker.
 
 ```
 bad version live
