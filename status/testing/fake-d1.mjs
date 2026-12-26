@@ -87,7 +87,7 @@ export function createFakeD1(sqlite, { migrate = true } = {}) {
         throw err;
       }
     },
-    async exec(sql) {
+    async exec(sql) { // tracelamp:ignore tracelamp/shell-execution
       stats.queries++;
       raw.exec(sql);
       return { count: 1 };

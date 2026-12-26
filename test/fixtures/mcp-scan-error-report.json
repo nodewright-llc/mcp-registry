@@ -1,0 +1,12 @@
+{
+  "target": "http://127.0.0.1:8799/mcp",
+  "summary": { "error": 1 },
+  "findings": [
+    {
+      "id": "BASE-01",
+      "status": "error",
+      "severity": "info",
+      "title": "Initialize and capability listing"
+    }
+  ]
+}

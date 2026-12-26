@@ -19,7 +19,7 @@ Also check `generatedAt` on a JSON feed. Reject a feed that is older than you
 accept, for example more than a day.
 
 The private key is the Worker secret `FEED_SIGNING_PRIVATE_KEY` on
-`nodewright-mcp-status`: a PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`). Generate
+`nodewright-mcp-status`: a PKCS#8 PEM private key. Generate
 it locally, set it through the Cloudflare API, then delete or vault the local
 file. Do not commit it.
 

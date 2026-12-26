@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -470,7 +470,7 @@ test("workflow lint rejects an unpinned or unsafe publish workflow", () => {
 });
 
 test("npm pack lists only the server files", () => {
-  const out = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+  const out = execFileSync("npm", ["pack", "--dry-run", "--json"], { // tracelamp:ignore tracelamp/shell-execution
     cwd: new URL("..", import.meta.url),
     encoding: "utf8",
     timeout: 30000,

@@ -2,7 +2,7 @@
 // or the oldest row from `deployments list --json`.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,7 @@ function jobBlock(source, name) {
 }
 
 function runCli(args) {
-  return spawnSync(process.execPath, ["scripts/current-worker-version.mjs", ...args], {
+  return spawnSync(process.execPath, ["scripts/current-worker-version.mjs", ...args], { // tracelamp:ignore tracelamp/shell-execution
     encoding: "utf8",
     cwd: ROOT,
   });

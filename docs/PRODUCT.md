@@ -19,7 +19,7 @@ The product does not publish servers, install them, or call their tools.
 ## Audience
 
 - People and agents choosing which MCP server to connect
-- Clients that speak MCP over Streamable HTTP (`https://mcp.nodewright.com/mcp`) or stdio (`npx -y nodewright-mcp-registry`)
+- Clients that speak MCP over Streamable HTTP (`https://mcp.nodewright.com/mcp`) or stdio (`npx -y nodewright-mcp-registry@0.4.0`)
 - Operators who need a public, crawlable status page for tracked remotes (`https://mcp.nodewright.com/status`)
 
 No API key and no sign-in are required for the hosted endpoint or the local server.

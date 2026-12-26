@@ -119,7 +119,7 @@ gemini extensions install https://github.com/nodewright-llc/mcp-registry
 Run the same five tools on your own machine over stdio. Nothing is collected in this mode. Node.js 18 or newer. Check with `node -v`.
 
 ```bash
-npx -y nodewright-mcp-registry
+npx -y nodewright-mcp-registry@0.4.0
 ```
 
 MCP client config:
@@ -129,7 +129,7 @@ MCP client config:
   "mcpServers": {
     "mcp-registry": {
       "command": "npx",
-      "args": ["-y", "nodewright-mcp-registry"]
+      "args": ["-y", "nodewright-mcp-registry@0.4.0"]
     }
   }
 }
@@ -179,7 +179,7 @@ SSRF protection: a remote is `blocked` unless it is `https:` on port 443 or 8443
 
 NodeWright Registry does not collect or store user accounts, authentication tokens, cookies, or personal user profiles.
 
-The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the result count, a zero-result flag, the latency, a status class, and (for `search_servers`) a match tier. It does not record search query text, server names, filter strings, IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry`) and the Node runner record nothing.
+The hosted endpoint (https://mcp.nodewright.com/mcp) records one anonymous, aggregate data point per tool call in Cloudflare Workers Analytics Engine: the tool name, the result count, a zero-result flag, the latency, a status class, and (for `search_servers`) a match tier. It does not record search query text, server names, filter strings, IP addresses, request headers, the user agent, tokens or cookies, session ids, or result contents. The local stdio server (`npx -y nodewright-mcp-registry@0.4.0`) and the Node runner record nothing.
 
 The Worker does not set its own expiry. Cloudflare Workers Analytics Engine keeps each data point for up to about 3 months, which is that product's retention, and then deletes it. Points already stored may still include a masked search string until that retention ends. New points do not. Both `wrangler.toml` files set `[observability.logs]` to `enabled = true` and `invocation_logs = false`. Per-request Cloudflare invocation logs are off, so Workers Logs do not record request headers, client IPs, user agents, or session ids. Workers Logs keep only explicit runtime error logs the code writes, uncaught exceptions, and on the status Worker a short run summary. Workers Traces are not enabled. Application code does not write search query text into them. The rate limiters read the client IP only to count requests for a short window. Those counts are not stored in a database.
 
@@ -231,7 +231,7 @@ The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Wor
 - `status/`: the Live MCP Server Status & Directory, live at https://mcp.nodewright.com/status. It is a separate Cloudflare Worker. Methodology and opt-out: [docs/status.md](docs/status.md); setup: [status/README.md](status/README.md).
 - `remote/node.mjs`: a Node runner for local testing.
 
-Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry` only runs the stdio server.
+Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry@0.4.0` only runs the stdio server.
 
 ```bash
 git clone https://github.com/nodewright-llc/mcp-registry.git
@@ -253,7 +253,7 @@ On Cloudflare the Worker also has two free-plan protections. The Node runner and
 
 ## Cursor plugin
 
-This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). mcp.json starts the server with npx -y nodewright-mcp-registry over stdio, so no working directory is needed. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.
+This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). mcp.json starts the server with npx -y nodewright-mcp-registry@0.4.0 over stdio, so no working directory is needed. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.
 
 The Grok Marketplace manifest is `.cursor-plugin/plugin.json` (`nodewright-mcp-registry`). It connects to the hosted endpoint `https://mcp.nodewright.com/mcp` and includes the skill in `skills/mcp-registry/`. It needs no API key and no environment variables. Submit the repository from the Marketplace publish page.
 

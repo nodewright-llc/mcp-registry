@@ -195,6 +195,7 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
       assert.match(html, /privacy questions or deletion inquiries/);
       assert.match(html, /does not collect or store user accounts, authentication tokens, cookies, or personal user profiles/);
       assert.match(html, /does not contain search query text/);
+      assert.match(html, /npx -y nodewright-mcp-registry@0\.4\.0/);
       assert.match(html, /Points already stored from before this change may still include a masked search string/);
       assert.match(html, /New points do not include search query text/);
       assert.match(html, /Application code does not write search query text/);
