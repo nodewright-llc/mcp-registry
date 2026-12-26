@@ -98,6 +98,14 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
     assert.ok(html.includes("Add custom connector"));
     assert.ok(html.includes(links.claudeCode));
     assert.match(html, /<h1>NodeWright Registry<\/h1>/);
+    assert.match(html, /Finds MCP servers from the official registry and shows whether they are up\./);
+    assert.match(html, /href="\/status">See which servers are up<\/a>/);
+    assert.match(html, /You can look at the live status page without installing anything/);
+    const ledeAt = html.indexOf("Finds MCP servers from the official registry");
+    const tryAt = html.indexOf('href="/status">See which servers are up');
+    const installAt = html.indexOf('aria-label="Install NodeWright"');
+    assert.ok(ledeAt !== -1 && tryAt > ledeAt && installAt > tryAt);
+    assert.doesNotMatch(html.slice(0, installAt), /\u2013|\u2014/);
     assert.match(html, /600 requests per minute per client IP/);
     assert.match(html, /Search query text is not stored/);
     assert.match(html, /verified vendor ranking/);
