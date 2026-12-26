@@ -1,0 +1,171 @@
+# Pull-request security scan. TraceLamp reads the repo. mcp-security-scanner
+# talks only to a local wrangler --local Worker. No production host, no
+# secrets, contents: read. SARIF is kept as a short-retention artifact
+# because this job does not upload to GitHub code scanning.
+#
+# TraceLamp 0.2.0 archive hash is the GitHub release SHA256SUMS value.
+# mcp-security-scanner is pinned to commit 308f353bfdf0827b5590fac4379dd3df34e46d18.
+
+name: Security scan
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tracelamp:
+    name: TraceLamp
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TRACELAMP_VERSION: "0.2.0"
+      TRACELAMP_ARCHIVE: tracelamp-0.2.0-x86_64-unknown-linux-gnu.tar.gz
+      TRACELAMP_SHA256: 7e55b27a06551063f54e4ceeeb53ee98c2c58e7cc7af27af161979cbabd3a840
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify TraceLamp
+        run: |
+          set -euo pipefail
+          base="https://github.com/cdobratz/TraceLamp/releases/download/v${TRACELAMP_VERSION}"
+          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o SHA256SUMS "${base}/SHA256SUMS"
+          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o "${TRACELAMP_ARCHIVE}" "${base}/${TRACELAMP_ARCHIVE}"
+          grep -E "  ${TRACELAMP_ARCHIVE}$" SHA256SUMS | grep -F "${TRACELAMP_SHA256}"
+          echo "${TRACELAMP_SHA256}  ${TRACELAMP_ARCHIVE}" | sha256sum --check --strict
+          tar -xzf "${TRACELAMP_ARCHIVE}"
+          ./tracelamp --version
+
+      - name: Scan repository
+        run: |
+          set -euo pipefail
+          ./tracelamp scan . --format json > tracelamp.json
+          ./tracelamp scan . --format sarif > tracelamp.sarif
+          python3 - <<'PY'
+          import json
+          from collections import Counter
+          data = json.load(open("tracelamp.json", encoding="utf-8"))
+          findings = data.get("findings") or []
+          counts = Counter(f.get("severity") for f in findings)
+          print("TraceLamp findings:", dict(counts), "files:", data.get("files_scanned"))
+          blocking = [f for f in findings if f.get("severity") in ("critical", "high")]
+          for f in blocking:
+              print(f"{f.get('severity')}: {f.get('file')}:{f.get('line')} {f.get('title')}")
+          if blocking:
+              raise SystemExit(f"TraceLamp found {len(blocking)} high or critical finding(s).")
+          PY
+
+      - name: Save SARIF artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tracelamp-sarif
+          path: |
+            tracelamp.sarif
+            tracelamp.json
+          retention-days: 7
+          if-no-files-found: error
+
+  mcp-scanner:
+    name: Local MCP scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_VERSION: "4.177.0"
+      MCP_SCANNER_SHA: "308f353bfdf0827b5590fac4379dd3df34e46d18"
+      MCP_SCAN_URL: "http://127.0.0.1:8787/mcp"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Wrangler
+        run: npm install -g "wrangler@${WRANGLER_VERSION}"
+
+      - name: Install mcp-security-scanner
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/sidhpurwala-huzaifa/mcp-security-scanner.git@${MCP_SCANNER_SHA}"
+
+      - name: Scan the local Worker only
+        run: |
+          set -euo pipefail
+          case "${MCP_SCAN_URL}" in
+            http://127.0.0.1:*|http://localhost:*) ;;
+            *)
+              echo "::error::Refusing non-local scanner target."
+              exit 1
+              ;;
+          esac
+          if printf '%s' "${MCP_SCAN_URL}" | grep -qi 'nodewright\.com'; then
+            echo "::error::Refusing production scanner target."
+            exit 1
+          fi
+          wrangler dev --local --ip 127.0.0.1 --port 8787 --inspector-port 9229 --show-interactive-dev-session=false > /tmp/mcp-dev.log 2>&1 &
+          mcp_pid=$!
+          cleanup() { kill "$mcp_pid" 2>/dev/null || true; }
+          trap cleanup EXIT
+          ready=0
+          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+            code=""
+            if code="$(curl --silent --show-error --max-time 5 -o /dev/null -w "%{http_code}" "http://127.0.0.1:8787/health")"; then
+              echo "http://127.0.0.1:8787/health HTTP ${code} (attempt ${attempt}/30)"
+              if [ "$code" = "200" ]; then
+                ready=1
+                break
+              fi
+            else
+              echo "health not ready (attempt ${attempt}/30)"
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "1" ]; then
+            echo "::error::Local Worker did not return HTTP 200."
+            cat /tmp/mcp-dev.log || true
+            exit 1
+          fi
+          mcp-scan scan --url "${MCP_SCAN_URL}" --transport http --probe-level safe --fail-on never --format json --output mcp-scan-safe.json --timeout 20
+          mcp-scan scan --url "${MCP_SCAN_URL}" --transport http --probe-level active --i-have-authorization --fail-on never --format json --output mcp-scan-active.json --timeout 20
+          python3 - <<'PY'
+          import json
+          for name in ("safe", "active"):
+              report = json.load(open(f"mcp-scan-{name}.json", encoding="utf-8"))
+              target = str(report.get("target") or "")
+              if "127.0.0.1" not in target and "localhost" not in target:
+                  raise SystemExit(f"{name} report target is not local: {target}")
+              print(f"{name} summary:", report.get("summary"))
+              for finding in report.get("findings") or []:
+                  status = finding.get("status")
+                  if status in ("fail", "error"):
+                      print(f"  {finding.get('id')} {status} {finding.get('severity')} {finding.get('title')}")
+          PY
+
+      - name: Save scanner reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-security-scanner
+          path: |
+            mcp-scan-safe.json
+            mcp-scan-active.json
+          retention-days: 7
+          if-no-files-found: warn

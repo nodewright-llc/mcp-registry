@@ -1,0 +1,41 @@
+// Guard the PR-only security scan: pinned tools, local Worker only, no
+// secrets, and no production host.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const yml = readFileSync(new URL("../.github/workflows/security-scan.yml", import.meta.url), "utf8");
+
+test("security scan runs on pull requests only, with contents read and no secrets", () => {
+  const trigger = yml.split(/^permissions:/m)[0];
+  assert.match(trigger, /pull_request:/);
+  assert.doesNotMatch(trigger, /push:/);
+  assert.doesNotMatch(trigger, /workflow_dispatch:/);
+  assert.doesNotMatch(yml, /pull_request_target/);
+  assert.match(yml, /^permissions:\n  contents: read\n/m);
+  assert.doesNotMatch(yml, /secrets\./);
+  assert.doesNotMatch(yml, /^\s*security-events:/m);
+});
+
+test("security scan pins TraceLamp, the MCP scanner, Wrangler, and actions", () => {
+  assert.match(yml, /TRACELAMP_VERSION:\s*"0\.2\.0"/);
+  assert.match(yml, /TRACELAMP_SHA256: 7e55b27a06551063f54e4ceeeb53ee98c2c58e7cc7af27af161979cbabd3a840/);
+  assert.match(yml, /MCP_SCANNER_SHA:\s*"308f353bfdf0827b5590fac4379dd3df34e46d18"/);
+  assert.match(yml, /WRANGLER_VERSION:\s*"4\.177\.0"/);
+  assert.match(yml, /wrangler@\$\{WRANGLER_VERSION\}/);
+  const uses = [...yml.matchAll(/^\s*uses:\s*(\S+)/gm)].map((match) => match[1]);
+  assert.ok(uses.length >= 4);
+  for (const use of uses) {
+    assert.match(use, /@[0-9a-f]{40}$/, use);
+  }
+});
+
+test("MCP scanner targets only the local Worker preview", () => {
+  assert.match(yml, /MCP_SCAN_URL:\s*"http:\/\/127\.0\.0\.1:8787\/mcp"/);
+  assert.match(yml, /wrangler dev --local --ip 127\.0\.0\.1 --port 8787/);
+  assert.match(yml, /Refusing non-local scanner target/);
+  assert.match(yml, /Refusing production scanner target/);
+  assert.doesNotMatch(yml, /mcp\.nodewright\.com/);
+  assert.doesNotMatch(yml, /--remote/);
+});
