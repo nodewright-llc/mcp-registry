@@ -4,6 +4,7 @@ Rules for any agent working in this repo.
 
 Product, design, and security principles: `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/SECURITY.md`.
 Local verify steps: `.claude/skills/verify/SKILL.md`.
+Folder-specific rules: `.claude/rules/` (load when matching files are opened).
 
 ## Deploys
 - Production deploys of the two Workers run from GitHub Actions (`.github/workflows/deploy-workers.yml`) on push to `main`, and from a manual `workflow_dispatch` on `main`. Every deploy ships both Workers. The workflow uses Wrangler with the same bindings as the config:
