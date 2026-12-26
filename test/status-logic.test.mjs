@@ -14,6 +14,7 @@ import {
   MAX_PROBES_PER_RUN,
   STATUS_USER_AGENT,
   TIER_INTERVAL_MS,
+  TIER_LABEL,
 } from "../status/src/config.mjs";
 import {
   TOOL_BATCH_BUDGET,
@@ -59,6 +60,13 @@ function run(remote, steps) {
 }
 
 // --- classification -----------------------------------------------------------
+
+test("tier 1 stays 30 minutes; tier 2 is 24 hours", () => {
+  assert.equal(TIER_INTERVAL_MS[1], 30 * MIN);
+  assert.equal(TIER_INTERVAL_MS[2], 24 * 60 * MIN);
+  assert.equal(TIER_LABEL[1], "30 minutes");
+  assert.equal(TIER_LABEL[2], "24 hours");
+});
 
 test("classify: auth challenges and 2xx are ok; timeouts, unreachable and 5xx fail", () => {
   assert.equal(classify(r("open", 200)), "ok");

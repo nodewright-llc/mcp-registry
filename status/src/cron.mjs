@@ -1,11 +1,13 @@
 // Cron dispatch for the status Worker, separate from worker.mjs so tests can
 // import it (worker.mjs imports package.json, which only wrangler bundles).
 
-import { runDaily } from "./daily.mjs";
+import { runDaily, runDiscoverySlice } from "./daily.mjs";
 import { parseCanaries, runProbeCycle } from "./scheduler.mjs";
 import { watchRemotes } from "./tool-watch.mjs";
 
 export const DAILY_CRON = "17 3 * * *";
+export const DISCOVERY_CRON = "7,22,37,52 * * * *";
+export const PROBE_CRON = "0-16,18-59 * * * *";
 
 export function logError(err) {
   console.error("mcp-status: error:", err instanceof Error ? err.stack || err.message : String(err));
@@ -35,6 +37,12 @@ export async function scheduled(event, env, options = {}) {
       const summary = await runDaily(db, options);
       recordRun(env, "daily", null, Date.now() - started);
       console.log("mcp-status: daily", JSON.stringify(summary));
+      return summary;
+    }
+    if (event?.cron === DISCOVERY_CRON) {
+      const summary = await runDiscoverySlice(db, options);
+      recordRun(env, "discover", null, Date.now() - started);
+      console.log("mcp-status: discover", JSON.stringify(summary));
       return summary;
     }
     const summary = await runProbeCycle(db, {

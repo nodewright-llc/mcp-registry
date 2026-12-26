@@ -214,18 +214,20 @@ ${relatedHtml}`;
 // --- Overview ----------------------------------------------------------------
 
 // servers: grouped servers, each with .state, .authHint, .indexable, .lastChange
-export function renderOverview({ servers, nowMs, lastRun }) {
-  const counts = { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
-  for (const s of servers) {
-    if (s.opted_out) continue;
-    if (s.state === "up") {
-      if (s.authHint === "oauth" || s.authHint === "auth_required") counts.upAuth++;
-      else counts.up++;
-    } else if (s.state in counts) counts[s.state]++;
-    else counts.unknown++;
+export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null }) {
+  const counts = givenCounts ?? { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
+  if (!givenCounts) {
+    for (const s of servers) {
+      if (s.opted_out) continue;
+      if (s.state === "up") {
+        if (s.authHint === "oauth" || s.authHint === "auth_required") counts.upAuth++;
+        else counts.up++;
+      } else if (s.state in counts) counts[s.state]++;
+      else counts.unknown++;
+    }
   }
   const visible = servers.filter((s) => !s.opted_out);
-  const n = visible.length;
+  const n = total ?? visible.length;
   const attention = visible.filter((s) => s.state === "down" || s.state === "degraded").slice(0, 25);
   const recent = visible
     .filter((s) => s.lastChange)
@@ -387,7 +389,7 @@ ${keyBlock}
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Vendors' own servers about every 30 minutes, other tracked servers every 2 to 12 hours, at most 2 remotes per host per run, 80 checks per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
+<p>Vendors' own servers about every 30 minutes, other tracked servers every 24 hours, at most 2 remotes per host per run, 80 checks per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>

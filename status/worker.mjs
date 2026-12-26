@@ -10,7 +10,8 @@
 // - STATUS_CANARY_URLS (var, optional): up to 3 known-good MCP URLs probed each
 //   run as a canary for our own network (counts toward the 40-probe budget).
 //
-// Crons: "*/5 * * * *" probes due remotes; "17 3 * * *" runs the daily job.
+// Crons: "0-16,18-59 * * * *" probes due remotes; "7,22,37,52 * * * *" runs a
+// discovery slice; "17 3 * * *" runs the daily job.
 
 import pkg from "../package.json";
 import { setPackageVersion } from "./src/core-bridge.mjs";

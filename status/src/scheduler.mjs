@@ -1,4 +1,4 @@
-// The */5 cron: pick due remotes, probe them, advance each remote's state,
+// The probe cron: pick due remotes, probe them, advance each remote's state,
 // and write status in one D1 batch. Tool snapshots and change rows go in a
 // second batch so a failure there cannot roll back the status write.
 //

@@ -10,7 +10,7 @@ import { isIndexable } from "../status/src/db.mjs";
 import { esc, jsonLd, layout, safeHref } from "../status/src/html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks, installableUrl } from "../status/src/install.mjs";
 import { renderAbout, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
-import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
+import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus, summaryCacheSuffix } from "../status/src/routes.mjs";
 
 const NOW = Date.parse("2026-12-12T12:00:00Z");
 const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
@@ -107,6 +107,13 @@ test("the feed cache key keeps only normalized paging fields", () => {
   assert.notEqual(feedCacheSuffix(sameMinute("20"), nowMs), feedCacheSuffix(sameMinute("40"), nowMs));
   assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.atom?utm=1&since=2026-12-01T00:00:37.500Z"), nowMs), "");
   assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.rss?since=1999-01-01T00:00:01.000Z"), nowMs), "");
+});
+
+test("the summary cache key includes page and pageSize", () => {
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status/api/summary.json")), "?page=1&pageSize=500");
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status/api/summary.json?page=2&pageSize=10")), "?page=2&pageSize=10");
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status/api/summary.json?limit=10")), "?page=1&pageSize=10");
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status")), "");
 });
 
 test("esc escapes every HTML-significant character", () => {
@@ -264,6 +271,9 @@ test("about and overview name provenance, not install counts, and the safety lim
   }
   assert.match(about, /No paid placement or paid ranking, ever/);
   assert.match(about, /registry-verified publisher namespaces/);
+  assert.match(about, /every 30 minutes/);
+  assert.match(about, /every 24 hours/);
+  assert.doesNotMatch(about, /every 2 to 12 hours/);
 });
 
 test("every page carries the footer disclaimer", () => {

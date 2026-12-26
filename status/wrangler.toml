@@ -1,12 +1,12 @@
 # Cloudflare Workers config for the Live MCP Server Status & Directory
 # (status/README.md). A separate Worker from the /mcp endpoint, whose
 # wrangler.toml at the repo root stays unchanged. The account is on Workers
-# Paid, which raises the subrequest cap so more servers can be checked. D1
-# stays on its free allowance. Bindings: D1, two cron triggers, optional
-# Analytics Engine. No KV, R2 or Durable Objects. The Ed25519 feed key is a
-# Worker secret named FEED_SIGNING_PRIVATE_KEY (PKCS#8 PEM). It is not in
-# this file. Set it through the Cloudflare API. Without it, feeds are served
-# with the signature header "unsigned". Run commands from this status/ folder.
+# Paid, which raises the subrequest cap so more servers can be checked.
+# Bindings: D1, three cron triggers, optional Analytics Engine. No KV, R2 or
+# Durable Objects. The Ed25519 feed key is a Worker secret named
+# FEED_SIGNING_PRIVATE_KEY (PKCS#8 PEM). It is not in this file. Set it
+# through the Cloudflare API. Without it, feeds are served with the signature
+# header "unsigned". Run commands from this status/ folder.
 # Production deploys run from GitHub Actions on main; see DEPLOY.md.
 name = "nodewright-mcp-status"
 main = "worker.mjs"
@@ -36,9 +36,12 @@ enabled = true
 invocation_logs = false
 
 [triggers]
-# */5: probe due remotes (<= 40 fetches per run). 17 3: daily rollup, prune,
-# indexable recompute, registry metadata sync (<= 15 registry fetches).
-crons = ["*/5 * * * *", "17 3 * * *"]
+# 0-16,18-59: probe due remotes every minute except minute 17 (<= 80 checks
+# per run). 7,22,37,52: discovery slice every 15 minutes (3 recent + 12
+# backfill pages). 17 3: daily rollup, prune, indexable recompute, registry
+# metadata sync (<= 15 registry fetches). Minute 17 is left out of the probe
+# cron so it never collides with the daily job.
+crons = ["0-16,18-59 * * * *", "7,22,37,52 * * * *", "17 3 * * *"]
 
 [[d1_databases]]
 binding = "STATUS_DB"

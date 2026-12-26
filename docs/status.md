@@ -7,13 +7,15 @@ endpoints of a curated set of MCP Registry servers answer.
 ## What is checked
 
 - Only the public `remotes[]` URLs that publishers list in the official MCP
-  Registry, for servers in `status/tracked.json` and servers the daily job
-  later discovers. Never arbitrary URLs. The daily cron skips `deleted`,
-  `deprecated`, package-only, test/template names, and servers `tierFor`
-  rejects; it adds tier 1 servers up to 1,000 tracked remotes and tier 2
-  servers only while tracked remotes stay at or under 600, at most 25 new
-  servers per UTC day (`discover_day`, `discover_day_count`). Discovery state
-  lives in `meta` keys `discover_recent_since`, `discover_recent_cursor`,
+  Registry, for servers in `status/tracked.json` and servers a discovery
+  slice later discovers. Never arbitrary URLs. Discovery runs every 15
+  minutes and skips `deleted`, `deprecated`, package-only, test/template
+  names, and servers `tierFor` rejects; it adds tier 1 and tier 2 servers up
+  to 40,000 tracked remotes, at most 1,000 new servers per UTC day
+  (`discover_day`, `discover_day_count`). Each slice walks at most 3 recent
+  pages and 12 backfill pages. Newly discovered remotes get `next_check_at`
+  spread across the next 24 hours. Discovery state lives in `meta` keys
+  `discover_recent_since`, `discover_recent_cursor`,
   `discover_backfill_cursor`, and `discover_last_run` (saved on a successful
   discovery run).
 - Unauthenticated requests only, through the same SSRF guard as
@@ -29,11 +31,11 @@ endpoints of a curated set of MCP Registry servers answer.
 - `check_server_health` is unchanged: one `initialize` (or SSE GET), body
   unread. The tool-list read is only the status checker.
 - User-Agent: `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`.
-- Cadence: Tier 1 (vendors' own namespaces) every 30 min, Tier 2 every 2 h,
+- Cadence: Tier 1 (vendors' own namespaces) every 30 min, Tier 2 every 24 h,
   Tier 3 every 12 h, ±10% jitter; at most 80 checks per run and 2 remotes per
-  host per run. A tool-list read adds a few HTTP calls to that same host.
-  The account is on Workers Paid, which is why a run can do 80 checks. That
-  is enough for many more than the original ~59 servers.
+  host per run. Probe runs fire every minute except minute 17. A tool-list
+  read adds a few HTTP calls to that same host. The account is on Workers
+  Paid, which is why a run can do 80 checks. Caps are 40,000 tracked remotes.
 
 ## What a check means
 
@@ -78,7 +80,8 @@ live status in structured data.
 
 `checks` (raw results, plus the list hash, tool count and protocol version
 when a list was read) for 8 days, `daily` rollups for 90 days, `runs` for
-8 days, tool-list snapshots and change events for 90 days. No cookies, no
+8 days, tool-list change events for 90 days, and the newest 3 tool-list
+snapshots per remote. No cookies, no
 tracking scripts, no visitor counts, no raw IP addresses. Each tool has
 five SHA-256 hashes: name and title together, description, input schema,
 output schema, and annotations. A change event names which of those hashes
@@ -96,7 +99,10 @@ pages say the owner asked not to be monitored.
 ## Known limits
 
 - One vantage point per run (whichever Cloudflare location runs the cron).
-- Free-plan cadence: about 11,500 probes a day across all tracked remotes.
+- Workers Paid cadence: 80 probes per minute except minute 17, enough for
+  the reachable public remote set at the tier intervals above.
+- `/status/api/summary.json` returns one page of servers (default 500, max
+  1,000) plus aggregate counts.
 - Remote URLs that a tracked server drops from the registry stay tracked
   until removed from D1 by hand (the daily sync only adds and refreshes).
 - The status site focuses on verifiable provenance and neutrality. Install
