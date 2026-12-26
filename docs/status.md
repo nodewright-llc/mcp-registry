@@ -12,8 +12,10 @@ endpoints of a curated set of MCP Registry servers answer.
   `deprecated`, package-only, test/template names, and servers `tierFor`
   rejects; it adds tier 1 servers up to 1,000 tracked remotes and tier 2
   servers only while tracked remotes stay at or under 600, at most 25 new
-  servers a day. Discovery state lives in `meta` keys `discover_recent_since`,
-  `discover_recent_cursor`, `discover_backfill_cursor`, and `discover_last_run`.
+  servers per UTC day (`discover_day`, `discover_day_count`). Discovery state
+  lives in `meta` keys `discover_recent_since`, `discover_recent_cursor`,
+  `discover_backfill_cursor`, and `discover_last_run` (saved on a successful
+  discovery run).
 - Unauthenticated requests only, through the same SSRF guard as
   `check_server_health` (`lib/health.mjs`): https on 443/8443 only, no
   credentials, no private or metadata hosts, redirects not followed, 4 s

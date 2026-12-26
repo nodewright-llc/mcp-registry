@@ -247,11 +247,29 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   return { statements, pages, seen, updated: updates.length, remotesOffered: newRemotes.length, done };
 }
 
-const DISCOVER_META_KEYS = ["discover_recent_since", "discover_recent_cursor", "discover_backfill_cursor", "discover_last_run"];
+const DISCOVER_META_KEYS = [
+  "discover_recent_since",
+  "discover_recent_cursor",
+  "discover_backfill_cursor",
+  "discover_last_run",
+  "discover_day",
+  "discover_day_count",
+];
 
 function nextCursorOf(body) {
   const next = body?.metadata?.nextCursor;
   return typeof next === "string" && next ? next : undefined;
+}
+
+// Cross-name remote identity: lowercase scheme/host, strip a non-root trailing slash.
+export function remoteDedupKey(url) {
+  try {
+    const parsed = new URL(String(url).trim());
+    const path = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`;
+  } catch {
+    return String(url ?? "").trim().toLowerCase();
+  }
 }
 
 async function walkRegistryPages(fetcher, query, maxPages, startCursor) {
@@ -262,7 +280,10 @@ async function walkRegistryPages(fetcher, query, maxPages, startCursor) {
   while (pages < maxPages) {
     const body = await fetcher({ ...query, cursor });
     pages++;
-    for (const item of Array.isArray(body?.servers) ? body.servers : []) items.push(item);
+    if (!Array.isArray(body?.servers)) {
+      throw new Error("registry page missing servers array");
+    }
+    for (const item of body.servers) items.push(item);
     cursor = nextCursorOf(body);
     if (!cursor) {
       done = true;
@@ -300,8 +321,10 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
     ...(serverRows.results ?? []).map((r) => r.slug),
     ...(aliasRows.results ?? []).map((r) => r.old_slug),
   ]);
-  const trackedUrls = new Set((remoteRows.results ?? []).map((r) => r.url));
+  const trackedUrls = new Set((remoteRows.results ?? []).map((r) => remoteDedupKey(r.url)));
   let remoteTotal = remoteCount?.n ?? 0;
+  const today = isoDay(nowMs);
+  const alreadyToday = meta.discover_day === today ? Number(meta.discover_day_count) || 0 : 0;
 
   const recentSince = meta.discover_recent_since || rfc3339(nowMs - 2 * DAY_MS);
   const recent = await walkRegistryPages(
@@ -323,27 +346,28 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
     const name = serverOf(item).name;
     if (!name || seenNames.has(name) || trackedNames.has(name) || discoverySkip(item, nowMs)) continue;
     seenNames.add(name);
-    const remotes = metadataOf(item).remotes.filter((r) => !trackedUrls.has(r.url));
+    const remotes = metadataOf(item).remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
     if (remotes.length === 0) continue;
     candidates.push({ item, name, tier: tierFor(item, nowMs), remotes, meta: metadataOf(item) });
   }
   candidates.sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name));
 
   const admitted = [];
-  let newServers = 0;
+  let newServers = alreadyToday;
   for (const c of candidates) {
     if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY) break;
     if (remoteTotal >= MAX_TRACKED_REMOTES) break;
     if (c.tier === 2 && remoteTotal >= DISCOVERY_REMOTE_CAP) continue;
     const remotes = [];
     for (const r of c.remotes) {
-      if (trackedUrls.has(r.url)) continue;
+      const key = remoteDedupKey(r.url);
+      if (trackedUrls.has(key)) continue;
       if (remoteTotal + remotes.length >= MAX_TRACKED_REMOTES) break;
       if (c.tier === 2 && remoteTotal + remotes.length >= DISCOVERY_REMOTE_CAP) break;
       remotes.push(r);
     }
     if (remotes.length === 0) continue;
-    for (const r of remotes) trackedUrls.add(r.url);
+    for (const r of remotes) trackedUrls.add(remoteDedupKey(r.url));
     remoteTotal += remotes.length;
     admitted.push({ ...c, remotes });
     newServers++;
@@ -375,14 +399,19 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
   statements.push(
     db.prepare(
-      "INSERT OR REPLACE INTO meta (key, value) VALUES ('discover_recent_since', ?1), ('discover_recent_cursor', ?2), ('discover_backfill_cursor', ?3), ('discover_last_run', ?4)",
+      `INSERT OR REPLACE INTO meta (key, value) VALUES
+        ('discover_recent_since', ?1), ('discover_recent_cursor', ?2), ('discover_backfill_cursor', ?3),
+        ('discover_last_run', ?4), ('discover_day', ?5), ('discover_day_count', ?6)`,
     ).bind(
       recent.done ? rfc3339(nowMs) : recentSince,
       recent.done ? null : recent.cursor ?? null,
       backfill.done ? null : backfill.cursor ?? null,
       nowIso,
+      today,
+      String(newServers),
     ),
   );
+  await db.batch(statements);
   return {
     statements,
     pages: recent.pages + backfill.pages,
@@ -403,23 +432,24 @@ export async function runDaily(db, options = {}) {
     // A registry outage must not stop the rollup and prune.
     syncError = err instanceof Error ? err.message : String(err);
   }
+  // Metadata first, so the indexable recompute sees it. Discovery runs after
+  // this batch commits so it sees remotes sync just added.
+  const ready = await toolWatchReady(db);
+  const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
+  await db.batch(statements);
   let discover = null;
   let discoverError = null;
   try {
     discover = await discoverServers(db, nowMs, options);
   } catch (err) {
-    // A discovery error must not stop the rollup, prune, or sync.
+    // A discovery error must not roll back the rollup, prune, or sync.
     discoverError = err instanceof Error ? err.message : String(err);
   }
-  // Metadata first, so the indexable recompute sees it.
-  const ready = await toolWatchReady(db);
-  const statements = [...(sync?.statements ?? []), ...(discover?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
-  await db.batch(statements);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
     syncError,
     discover: discover && { pages: discover.pages, inserted: discover.inserted, remotesOffered: discover.remotesOffered },
     discoverError,
-    statements: statements.length,
+    statements: statements.length + (discover?.statements.length ?? 0),
   };
 }

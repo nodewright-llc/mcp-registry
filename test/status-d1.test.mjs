@@ -636,7 +636,7 @@ test("discovery does not modify an already tracked server", { skip }, async () =
     servers: [discoverItem("com.stripe/kept", { title: "Changed", url: "https://kept.example.com/mcp" })],
     metadata: {},
   });
-  await discoverServers(d, T0, { fetchPage: page }).then((out) => d.batch(out.statements));
+  await discoverServers(d, T0, { fetchPage: page });
   const after = d.raw.prepare("SELECT slug, tier, added_at, title FROM servers WHERE name = 'com.stripe/kept'").get();
   assert.equal(after.slug, before.slug);
   assert.equal(after.tier, before.tier);
@@ -649,10 +649,10 @@ test("discovery does not add a remote URL already tracked under another server",
   addServer(d, { name: "held/x", slug: "held--x", remotes: ["https://shared.example.com/mcp"] });
   const page = async () => ({
     servers: [
-      discoverItem("com.stripe/dup-only", { url: "https://shared.example.com/mcp" }),
+      discoverItem("com.stripe/dup-only", { url: "https://SHARED.example.com/mcp/" }),
       discoverItem("com.stripe/dup-plus", {
         remotes: [
-          { type: "streamable-http", url: "https://shared.example.com/mcp" },
+          { type: "streamable-http", url: "https://Shared.example.com/mcp/" },
           { type: "streamable-http", url: "https://unique-plus.example.com/mcp" },
         ],
       }),
@@ -699,7 +699,6 @@ test("discovery recent pass resumes from its cursor; backfill restarts; page lim
       return { servers: [], metadata: { nextCursor: `p${n}` } };
     },
   });
-  await d.batch(first.statements);
   assert.equal(first.recentPages, DISCOVER_RECENT_MAX_PAGES);
   assert.equal(first.backfillPages, DISCOVER_BACKFILL_MAX_PAGES);
   const recentCursor = d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_recent_cursor'").get().value;
@@ -713,7 +712,6 @@ test("discovery recent pass resumes from its cursor; backfill restarts; page lim
       return { servers: [], metadata: {} };
     },
   });
-  await d.batch(second.statements);
   assert.equal(resume[0].cursor, recentCursor);
   assert.equal(resume[0].updated_since, recentSince);
   assert.equal(resume[1].updated_since, undefined);
@@ -769,6 +767,155 @@ test("a discovery registry error does not stop rollup, prune, or sync", { skip }
   assert.equal(d.raw.prepare("SELECT title FROM servers WHERE name = 'com.stripe/mcp'").get().title, "Stripe");
   assert.equal(d.raw.prepare("SELECT checks FROM daily WHERE day = '2026-12-11'").get().checks, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * 3600_000)).n, 0);
+});
+
+test("discovery throws on a soft registry page and leaves cursors intact", { skip }, async () => {
+  const d = db();
+  d.raw.prepare("INSERT INTO meta (key, value) VALUES ('discover_recent_since', '2026-12-10T00:00:00Z'), ('discover_recent_cursor', 'keep-recent'), ('discover_backfill_cursor', 'keep-backfill'), ('discover_last_run', '2026-12-11T03:17:00.000Z')").run();
+  await assert.rejects(
+    () => discoverServers(d, T0, { fetchPage: async () => ({ ok: false }) }),
+    /servers array/,
+  );
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_recent_since'").get().value, "2026-12-10T00:00:00Z");
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_recent_cursor'").get().value, "keep-recent");
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_backfill_cursor'").get().value, "keep-backfill");
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_last_run'").get().value, "2026-12-11T03:17:00.000Z");
+  await assert.rejects(
+    () => discoverServers(d, T0, { fetchPage: async () => ({ servers: { not: "an array" } }) }),
+    /servers array/,
+  );
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_recent_cursor'").get().value, "keep-recent");
+});
+
+function fillRemotes(d, name, count, prefix) {
+  const insert = d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, 'streamable-http', ?, ?)");
+  for (let i = 0; i < count; i++) insert.run(name, `https://${prefix}.example.com/mcp/${i}`, `${prefix}.example.com`, iso(T0));
+}
+
+test("sync plus discovery stays at 1,000 remotes when sync fills the last slot", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "held/cap", slug: "held--cap", remotes: ["https://held-cap.example.com/mcp"] });
+  fillRemotes(d, "held/cap", 997, "held-cap");
+  addServer(d, { name: "com.stripe/sync-slot", slug: "com-stripe--sync-slot", remotes: ["https://sync-slot.example.com/mcp"] });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, 999);
+  const page = async () => ({
+    servers: [
+      registryItem("com.stripe/sync-slot", {
+        remotes: [
+          { type: "streamable-http", url: "https://sync-slot.example.com/sse" },
+          { type: "streamable-http", url: "https://sync-slot.example.com/mcp" },
+        ],
+      }),
+      discoverItem("com.stripe/after-sync", { url: "https://after-sync.example.com/mcp" }),
+    ],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, 1000);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/after-sync'").get().n, 0);
+});
+
+test("sync plus discovery stays at the tier-2 remote cap when sync fills the last slot", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "held/t2", slug: "held--t2", remotes: ["https://held-t2.example.com/mcp"] });
+  fillRemotes(d, "held/t2", DISCOVERY_REMOTE_CAP - 3, "held-t2");
+  addServer(d, { name: "com.stripe/sync-t2", slug: "com-stripe--sync-t2", remotes: ["https://sync-t2.example.com/mcp"] });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, DISCOVERY_REMOTE_CAP - 1);
+  const page = async () => ({
+    servers: [
+      registryItem("com.stripe/sync-t2", {
+        remotes: [
+          { type: "streamable-http", url: "https://sync-t2.example.com/sse" },
+          { type: "streamable-http", url: "https://sync-t2.example.com/mcp" },
+        ],
+      }),
+      discoverItem("io.github.acme/after-sync-t2", { url: "https://after-sync-t2.example.com/mcp" }),
+    ],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, DISCOVERY_REMOTE_CAP);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'io.github.acme/after-sync-t2'").get().n, 0);
+});
+
+test("discovery does not re-add a remote URL that sync just inserted", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", remotes: ["https://mcp.stripe.com"] });
+  const page = async () => ({
+    servers: [
+      registryItem("com.stripe/mcp", {
+        remotes: [
+          { type: "streamable-http", url: "https://mcp.stripe.com" },
+          { type: "streamable-http", url: "https://fresh-sync.example.com/mcp" },
+        ],
+      }),
+      discoverItem("com.stripe/clone", { url: "https://FRESH-SYNC.example.com/mcp/" }),
+    ],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE url = 'https://fresh-sync.example.com/mcp'").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/clone'").get().n, 0);
+});
+
+test("a discovery batch failure leaves sync, rollup, prune, and the sync cursor committed", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Old", remotes: ["https://mcp.stripe.com"] });
+  const day = Date.parse("2026-12-11T00:00:00Z");
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 120, 1)").run(iso(day + 3600_000));
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - 10 * 24 * 3600_000));
+  const real = d.batch.bind(d);
+  let batches = 0;
+  d.batch = async (statements) => {
+    batches += 1;
+    if (batches === 2) throw new Error("discovery batch failed");
+    return real(statements);
+  };
+  const out = await runDaily(d, {
+    now: () => T0,
+    fetchPage: async () => ({
+      servers: [
+        registryItem("com.stripe/mcp", { title: "Stripe", remotes: [{ type: "streamable-http", url: "https://mcp.stripe.com" }] }),
+        discoverItem("com.stripe/uncommitted", { url: "https://uncommitted.example.com/mcp" }),
+      ],
+      metadata: {},
+    }),
+  });
+  assert.match(out.discoverError, /discovery batch failed/);
+  assert.equal(d.raw.prepare("SELECT title FROM servers WHERE name = 'com.stripe/mcp'").get().title, "Stripe");
+  assert.equal(d.raw.prepare("SELECT checks FROM daily WHERE day = '2026-12-11'").get().checks, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * 3600_000)).n, 0);
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'sync_updated_since'").get().value, "2026-12-12T00:00:00Z");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/uncommitted'").get().n, 0);
+});
+
+test("discovery admits at most 25 new servers across two runs on the same UTC day", { skip }, async () => {
+  const d = db();
+  const first = Array.from({ length: 20 }, (_, i) =>
+    discoverItem(`io.github.acme/day-a-${String(i).padStart(2, "0")}`, { url: `https://day-a-${i}.example.com/mcp` }),
+  );
+  const second = Array.from({ length: 20 }, (_, i) =>
+    discoverItem(`io.github.acme/day-b-${String(i).padStart(2, "0")}`, { url: `https://day-b-${i}.example.com/mcp` }),
+  );
+  await runDaily(d, { now: () => T0, fetchPage: async () => ({ servers: first, metadata: {} }) });
+  await runDaily(d, { now: () => T0 + 3600_000, fetchPage: async () => ({ servers: second, metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY);
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_day'").get().value, "2026-12-12");
+  assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_day_count'").get().value, String(DISCOVERY_MAX_NEW_SERVERS_PER_DAY));
+});
+
+test("discovery admits tier 1 servers before tier 2 when the daily cap binds", { skip }, async () => {
+  const d = db();
+  const servers = [
+    ...Array.from({ length: DISCOVERY_MAX_NEW_SERVERS_PER_DAY }, (_, i) =>
+      discoverItem(`io.github.acme/t2-${String(i).padStart(2, "0")}`, { url: `https://t2-${i}.example.com/mcp` }),
+    ),
+    discoverItem("com.stripe/priority", { url: "https://priority.example.com/mcp" }),
+  ];
+  await runDaily(d, { now: () => T0, fetchPage: async () => ({ servers, metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY);
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'com.stripe/priority'").get().tier, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name LIKE 'io.github.acme/t2-%'").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY - 1);
 });
 
 test("syncRegistry still skips unknown servers", { skip }, async () => {

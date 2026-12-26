@@ -122,11 +122,12 @@ cron also refreshes metadata of tracked servers from the registry
 servers, then auto-discovers new ones: it skips `deleted`, `deprecated`,
 package-only, test/template names, and anything `tierFor` rejects; it inserts
 tier 1 servers up to 1,000 tracked remotes and tier 2 servers only while
-tracked remotes stay at or under 600, at most 25 new servers a day. Recent
-updates walk at most 3 pages (`discover_recent_since`, `discover_recent_cursor`);
-a backfill walk covers at most 5 pages (`discover_backfill_cursor`) and
-restarts when the list ends. `discover_last_run` records the last attempt.
-Worst-case registry fetches for the daily run stay at or under 39.
+tracked remotes stay at or under 600, at most 25 new servers per UTC day
+(`discover_day`, `discover_day_count`). Recent updates walk at most 3 pages
+(`discover_recent_since`, `discover_recent_cursor`); a backfill walk covers
+at most 5 pages (`discover_backfill_cursor`) and restarts when the list ends.
+`discover_last_run` is saved on a successful discovery run. Worst-case
+registry fetches for the daily run stay at or under 39.
 
 ## Deploy
 
