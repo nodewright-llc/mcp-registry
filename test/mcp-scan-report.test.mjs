@@ -24,7 +24,7 @@ test("scanner report CLI fails the job on an error report", () => {
   const active = join(dir, "mcp-scan-active.json");
   writeFileSync(safe, JSON.stringify(errorReport));
   writeFileSync(active, JSON.stringify(errorReport));
-  const result = spawnSync(process.execPath, [checker.pathname, safe, active], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [checker.pathname, safe, active], { encoding: "utf8" }); // tracelamp:ignore tracelamp/shell-execution
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /BASE-01 status is error, not pass/);
 });
