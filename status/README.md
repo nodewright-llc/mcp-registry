@@ -20,7 +20,7 @@ the setup steps, for a redeploy or your own copy.
 | Path | What |
 | --- | --- |
 | `worker.mjs` | Worker entry: `fetch` (pages) and `scheduled` (crons) |
-| `src/cron.mjs` | Cron dispatch: `0-16,18-59 * * * *` probes, `7,22,37,52 * * * *` discovery slices, `17 3 * * *` daily job |
+| `src/cron.mjs` | Cron dispatch: `0-6,8-16,18-21,23-36,38-51,53-59 * * * *` probes, `7,22,37,52 * * * *` discovery slices, `17 3 * * *` daily job |
 | `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
 | `src/daily.mjs` | Daily rollup (SQL window functions), pruning (including 3 snapshots per remote), indexable recompute, registry metadata sync; discovery slices |
@@ -98,7 +98,7 @@ npx wrangler d1 migrations apply nodewright-mcp-status --local
 npx wrangler d1 execute nodewright-mcp-status --local --file=seed.sql
 npx wrangler dev --test-scheduled
 # another terminal:
-curl "http://localhost:8787/__scheduled?cron=0-16,18-59+*+*+*+*"     # one probe run (real probes!)
+curl "http://localhost:8787/__scheduled?cron=0-6,8-16,18-21,23-36,38-51,53-59+*+*+*+*"  # one probe run (real probes!)
 curl "http://localhost:8787/__scheduled?cron=7,22,37,52+*+*+*+*"      # one discovery slice
 curl "http://localhost:8787/__scheduled?cron=17+3+*+*+*"               # the daily job
 open http://localhost:8787/status
@@ -190,7 +190,7 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    curl -s -X POST https://mcp.nodewright.com/mcp -H 'content-type: application/json' \
      -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -c 200   # /mcp unchanged
-   npx wrangler tail nodewright-mcp-status               # watch a cron run (every minute except :17)
+   npx wrangler tail nodewright-mcp-status               # watch a cron run (skips :07, :17, :22, :37, :52)
    ```
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.

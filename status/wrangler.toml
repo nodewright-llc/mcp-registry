@@ -36,12 +36,12 @@ enabled = true
 invocation_logs = false
 
 [triggers]
-# 0-16,18-59: probe due remotes every minute except minute 17 (<= 80 checks
+# Probe due remotes on every minute except 7, 17, 22, 37 and 52 (<= 80 checks
 # per run). 7,22,37,52: discovery slice every 15 minutes (3 recent + 12
 # backfill pages). 17 3: daily rollup, prune, indexable recompute, registry
-# metadata sync (<= 15 registry fetches). Minute 17 is left out of the probe
-# cron so it never collides with the daily job.
-crons = ["0-16,18-59 * * * *", "7,22,37,52 * * * *", "17 3 * * *"]
+# metadata sync (<= 15 registry fetches). Probe, discovery and daily never
+# fire in the same minute.
+crons = ["0-6,8-16,18-21,23-36,38-51,53-59 * * * *", "7,22,37,52 * * * *", "17 3 * * *"]
 
 [[d1_databases]]
 binding = "STATUS_DB"

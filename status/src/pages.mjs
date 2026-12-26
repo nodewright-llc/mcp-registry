@@ -389,7 +389,7 @@ ${keyBlock}
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Vendors' own servers about every 30 minutes, other tracked servers every 24 hours, at most 2 remotes per host per run, 80 checks per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
+<p>Vendors' own servers about every 30 minutes, other tracked servers every 24 hours, and any remaining tier 3 servers every 12 hours, at most 2 remotes per host per run, 80 checks per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>

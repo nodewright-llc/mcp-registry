@@ -33,7 +33,8 @@ endpoints of a curated set of MCP Registry servers answer.
 - User-Agent: `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`.
 - Cadence: Tier 1 (vendors' own namespaces) every 30 min, Tier 2 every 24 h,
   Tier 3 every 12 h, ±10% jitter; at most 80 checks per run and 2 remotes per
-  host per run. Probe runs fire every minute except minute 17. A tool-list
+  host per run. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
+  share a minute with discovery or the daily job. A tool-list
   read adds a few HTTP calls to that same host. The account is on Workers
   Paid, which is why a run can do 80 checks. Caps are 40,000 tracked remotes.
 
@@ -99,7 +100,7 @@ pages say the owner asked not to be monitored.
 ## Known limits
 
 - One vantage point per run (whichever Cloudflare location runs the cron).
-- Workers Paid cadence: 80 probes per minute except minute 17, enough for
+- Workers Paid cadence: 80 probes on every minute except 7, 17, 22, 37 and 52, enough for
   the reachable public remote set at the tier intervals above.
 - `/status/api/summary.json` returns one page of servers (default 500, max
   1,000) plus aggregate counts.

@@ -111,7 +111,13 @@ export function breakerTripped(kinds, canaryKinds = [], healthy = null) {
   return { tripped: false, reason: null };
 }
 
-export const DUE_SQL = `SELECT r.*, s.tier AS tier
+// Candidate rows omit tools_json so a 5,000-row due fetch cannot pull tool-list
+// blobs into Worker memory. The selected batch loads tools_json afterwards.
+export const DUE_SQL = `SELECT r.id, r.server_name, r.url, r.transport, r.host, r.state,
+       r.consecutive_failures, r.consecutive_successes, r.consecutive_unexpected,
+       r.first_failure_at, r.first_checked_at, r.last_checked_at, r.last_ok_at,
+       r.last_state_change_at, r.last_http_status, r.last_latency_ms, r.last_auth_hint,
+       r.recent_latencies, r.next_check_at, r.backoff_until, s.tier AS tier
 FROM remotes r JOIN servers s ON s.name = r.server_name
 WHERE r.next_check_at <= ?1
   AND (r.backoff_until IS NULL OR r.backoff_until <= ?1)
@@ -331,6 +337,17 @@ export async function runProbeCycle(db, options = {}) {
   const optouts = optoutRows.map((r) => r.host);
   const budget = Math.max(0, MAX_PROBES_PER_RUN - canaries.length);
   const { batch, optedOut } = selectBatch(candidates, { optouts, budget });
+  if (watchReady && batch.length) {
+    const { results: toolRows = [] } = await db
+      .prepare(
+        `SELECT id, list_hash, tools_json, tools_checked_at FROM remotes
+         WHERE id IN (SELECT value FROM json_each(?1))`,
+      )
+      .bind(JSON.stringify(batch.map((r) => r.id)))
+      .all();
+    const byId = new Map(toolRows.map((row) => [row.id, row]));
+    for (const remote of batch) Object.assign(remote, byId.get(remote.id) ?? {});
+  }
 
   const probeOptions = {
     userAgent: STATUS_USER_AGENT,

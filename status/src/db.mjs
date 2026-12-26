@@ -11,11 +11,13 @@ const MAX_REMOTES_PER_PAGE = 20;
 // the overview, vendor pages and the sitemap. Pass descriptions: false to skip
 // the description column when only counts and short lists are needed.
 export async function listTracked(db, { descriptions = true } = {}) {
-  const description = descriptions ? "s.description" : "NULL AS description";
+  const description = descriptions
+    ? "s.description, length(trim(coalesce(s.description, ''))) AS description_len"
+    : "NULL AS description, length(trim(coalesce(s.description, ''))) AS description_len";
   const { results = [] } = await db
     .prepare(
       `SELECT s.name, s.slug, s.title, ${description}, s.publisher, s.official, s.vendor_keys, s.tier,
-              s.opted_out, s.registry_updated_at, s.meta_updated_at, s.version,
+              s.opted_out, s.indexable, s.registry_updated_at, s.meta_updated_at, s.version,
               r.id AS remote_id, r.url, r.transport, r.host, r.state, r.last_checked_at, r.backoff_until,
               r.last_auth_hint, r.last_state_change_at, r.first_checked_at, r.last_latency_ms
        FROM servers s LEFT JOIN remotes r ON r.server_name = s.name
@@ -26,35 +28,22 @@ export async function listTracked(db, { descriptions = true } = {}) {
   return results;
 }
 
+// Same host / subdomain rule as isOptedOut(), without per-host bind parameters.
+export const OPTOUT_HOST_SQL = (hostExpr) => `EXISTS (
+  SELECT 1 FROM optouts o
+  WHERE lower(${hostExpr}) = lower(trim(o.host, '.'))
+     OR lower(${hostExpr}) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
+)`;
+
 function staleCutoffIso(nowMs, tier) {
   const interval = TIER_INTERVAL_MS[tier] ?? TIER_INTERVAL_MS[3];
   return new Date(nowMs - STALE_FACTOR * interval).toISOString();
 }
 
-function optoutHostSql(optouts, hostExpr, startIndex) {
-  const binds = [];
-  const parts = [];
-  let i = startIndex;
-  for (const raw of optouts) {
-    const o = String(raw || "")
-      .toLowerCase()
-      .replace(/^\.+|\.+$/g, "")
-      .replace(/%/g, "")
-      .replace(/_/g, "");
-    if (!o) continue;
-    parts.push(`(lower(${hostExpr}) = ?${i} OR lower(${hostExpr}) LIKE ?${i + 1})`);
-    binds.push(o, `%.${o}`);
-    i += 2;
-  }
-  return { sql: parts.length ? parts.join(" OR ") : "0", binds, nextIndex: i };
-}
-
 // Visible servers with a computed display state. Does not load descriptions.
-// Bindings: ?1 now, ?2/?3/?4 stale cutoffs for tiers 1/2/3, then opt-out hosts.
-function visibleServersSql(optouts) {
-  const hostOpt = optoutHostSql(optouts, "r.host", 5);
-  const hostOptY = optoutHostSql(optouts, "ry.host", 5);
-  const sql = `WITH vis AS (
+// Bindings: ?1 now, ?2/?3/?4 stale cutoffs for tiers 1/2/3.
+function visibleServersSql() {
+  return `WITH vis AS (
     SELECT s.name, s.slug, s.title, s.official, s.tier,
            r.id AS remote_id, r.last_checked_at, r.last_state_change_at, r.last_auth_hint,
            CASE
@@ -66,11 +55,14 @@ function visibleServersSql(optouts) {
              ELSE COALESCE(r.state, 'unknown')
            END AS effective
     FROM servers s
-    LEFT JOIN remotes r ON r.server_name = s.name AND NOT (${hostOpt.sql})
+    LEFT JOIN remotes r ON r.server_name = s.name AND NOT (${OPTOUT_HOST_SQL("r.host")})
     WHERE s.removed_at IS NULL AND s.opted_out = 0
       AND (
         NOT EXISTS (SELECT 1 FROM remotes rx WHERE rx.server_name = s.name)
-        OR EXISTS (SELECT 1 FROM remotes ry WHERE ry.server_name = s.name AND NOT (${hostOptY.sql}))
+        OR EXISTS (
+          SELECT 1 FROM remotes ry
+          WHERE ry.server_name = s.name AND NOT (${OPTOUT_HOST_SQL("ry.host")})
+        )
       )
   ), agg AS (
     SELECT name, slug, title, official, tier,
@@ -87,26 +79,23 @@ function visibleServersSql(optouts) {
     FROM vis
     GROUP BY name, slug, title, official, tier
   )`;
-  return { sql, binds: hostOpt.binds };
 }
 
-function summaryBind(nowMs, extraBinds) {
+function summaryBind(nowMs) {
   return [
     new Date(nowMs).toISOString(),
     staleCutoffIso(nowMs, 1),
     staleCutoffIso(nowMs, 2),
     staleCutoffIso(nowMs, 3),
-    ...extraBinds,
   ];
 }
 
 // Aggregate counts for every visible server, without loading descriptions.
 export async function summaryCounts(db, nowMs) {
-  const optouts = await getOptouts(db);
-  const { sql, binds } = visibleServersSql(optouts);
+  const sql = visibleServersSql();
   const { results = [] } = await db
     .prepare(`${sql} SELECT state, up_auth, COUNT(*) AS n FROM agg GROUP BY state, up_auth`)
-    .bind(...summaryBind(nowMs, binds))
+    .bind(...summaryBind(nowMs))
     .all();
   const counts = {};
   const overview = { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
@@ -126,17 +115,14 @@ export async function summaryCounts(db, nowMs) {
 
 // One page of visible servers for summary.json, ordered like listTracked.
 export async function listSummaryPage(db, nowMs, { page = 1, pageSize = 500 } = {}) {
-  const optouts = await getOptouts(db);
-  const { sql, binds } = visibleServersSql(optouts);
+  const sql = visibleServersSql();
   const offset = (page - 1) * pageSize;
-  const limitIndex = 5 + binds.length;
-  const offsetIndex = limitIndex + 1;
   const { results = [] } = await db
     .prepare(
       `${sql} SELECT slug, name, title, official, state, last_checked_at, last_state_change_at
-       FROM agg ORDER BY tier, name LIMIT ?${limitIndex} OFFSET ?${offsetIndex}`,
+       FROM agg ORDER BY tier, name LIMIT ?5 OFFSET ?6`,
     )
-    .bind(...summaryBind(nowMs, binds), pageSize, offset)
+    .bind(...summaryBind(nowMs), pageSize, offset)
     .all();
   return results;
 }
@@ -152,11 +138,13 @@ export function groupServers(rows) {
         slug: row.slug,
         title: row.title,
         description: row.description,
+        description_len: row.description_len,
         publisher: row.publisher,
         official: row.official,
         vendor_keys: row.vendor_keys,
         tier: row.tier,
         opted_out: row.opted_out,
+        indexable: row.indexable,
         registry_updated_at: row.registry_updated_at,
         meta_updated_at: row.meta_updated_at,
         version: row.version,
@@ -391,7 +379,11 @@ export function isIndexable(server, remotes, nowMs, { hostOptedOut = false } = {
   if (!server || server.removed_at) return false;
   if (server.tier !== 1 && server.tier !== 2) return false;
   if (server.opted_out || hostOptedOut) return false;
-  if (String(server.description ?? "").trim().length < INDEX_MIN_DESCRIPTION_CHARS) return false;
+  const descriptionLen =
+    server.description != null
+      ? String(server.description).trim().length
+      : Number(server.description_len ?? 0);
+  if (descriptionLen < INDEX_MIN_DESCRIPTION_CHARS) return false;
   const cutoff = nowMs - INDEX_MIN_HISTORY_MS;
   return remotes.some((r) => r.first_checked_at && Date.parse(r.first_checked_at) <= cutoff);
 }

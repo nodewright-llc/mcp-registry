@@ -7,7 +7,7 @@ import { watchRemotes } from "./tool-watch.mjs";
 
 export const DAILY_CRON = "17 3 * * *";
 export const DISCOVERY_CRON = "7,22,37,52 * * * *";
-export const PROBE_CRON = "0-16,18-59 * * * *";
+export const PROBE_CRON = "0-6,8-16,18-21,23-36,38-51,53-59 * * * *";
 
 export function logError(err) {
   console.error("mcp-status: error:", err instanceof Error ? err.stack || err.message : String(err));

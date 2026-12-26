@@ -128,8 +128,8 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // Schema probe + 2 selects + 1 batch of 3 statements.
-  assert.ok(d.stats.queries <= 6, `${d.stats.queries} D1 queries`);
+  // Schema probe + 2 selects + tool-state load for the batch + 1 batch of 3 statements.
+  assert.ok(d.stats.queries <= 7, `${d.stats.queries} D1 queries`);
   assert.equal(d.stats.batches, 1);
   assert.ok(d.stats.maxParams <= 9);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
@@ -1095,6 +1095,17 @@ test("GET /status renders the overview with counts, vendors and install box", { 
   assert.match(body, /content="index,follow"/);
   assert.doesNotMatch(body, /<script>alert/);
   assert.doesNotMatch(body, /Opted|Gone/, "opted-out and removed servers are not listed");
+  const blocks = [...body.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const list = blocks.find((b) => b["@type"] === "ItemList");
+  assert.ok(list, "overview JSON-LD ItemList is present");
+  assert.deepEqual(
+    list.itemListElement.map((item) => item.url),
+    [
+      "https://mcp.nodewright.com/status/com-stripe--agent",
+      "https://mcp.nodewright.com/status/com-stripe--mcp",
+      "https://mcp.nodewright.com/status/io-github-x--evil",
+    ],
+  );
 });
 
 test("GET /status/<slug> renders an indexable server page with uptime", { skip }, async () => {
@@ -1913,4 +1924,44 @@ test("daily snapshot prune keeps the newest 3 per remote", { skip }, async () =>
   assert.equal(TOOL_SNAPSHOTS_PER_REMOTE, 3);
   assert.deepEqual(a, ["a4", "a3", "a2"]);
   assert.deepEqual(b, ["b0", "b1"]);
+});
+
+test("overview and summary stay up with 60 opt-out hosts and hide those hosts", { skip }, async () => {
+  const d = db();
+  addServer(d, {
+    name: "keep/visible",
+    slug: "keep--visible",
+    title: "Keep",
+    description: GOOD,
+    remotes: ["https://keep.example.com/mcp"],
+  });
+  addServer(d, {
+    name: "hide/exact",
+    slug: "hide--exact",
+    title: "Hide Exact",
+    description: GOOD,
+    remotes: ["https://opt-00.example.com/mcp"],
+  });
+  addServer(d, {
+    name: "hide/sub",
+    slug: "hide--sub",
+    title: "Hide Sub",
+    description: GOOD,
+    remotes: ["https://api.opt-01.example.com/mcp"],
+  });
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_checked_at = ?, first_checked_at = ?").run(iso(T0 - 5 * MIN), iso(T0 - 48 * HOUR));
+  const insert = d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES (?, ?)");
+  d.raw.exec("BEGIN");
+  for (let i = 0; i < 60; i++) insert.run(`opt-${String(i).padStart(2, "0")}.example.com`, iso(T0));
+  d.raw.exec("COMMIT");
+  const overview = await get(d, "/status");
+  const summary = await get(d, "/status/api/summary.json");
+  assert.equal(overview.status, 200);
+  assert.equal(summary.status, 200);
+  const data = JSON.parse(summary.body);
+  assert.equal(data.total, 1);
+  assert.deepEqual(data.servers.map((s) => s.slug), ["keep--visible"]);
+  assert.match(overview.body, /keep--visible|Keep/);
+  assert.doesNotMatch(overview.body, /Hide Exact|Hide Sub|hide--exact|hide--sub/);
+  assert.doesNotMatch(summary.body, /hide--exact|hide--sub/);
 });
