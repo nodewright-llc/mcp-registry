@@ -21,6 +21,8 @@ test("security scan runs on pull requests only, with contents read and no secret
 test("security scan pins TraceLamp, the MCP scanner, Wrangler, and actions", () => {
   assert.match(yml, /TRACELAMP_VERSION:\s*"0\.2\.0"/);
   assert.match(yml, /TRACELAMP_SHA256: 7e55b27a06551063f54e4ceeeb53ee98c2c58e7cc7af27af161979cbabd3a840/);
+  assert.match(yml, /RUNNER_TEMP\}\/tracelamp/);
+  assert.match(yml, /extracting it here would overwrite this repo's README/);
   assert.match(yml, /MCP_SCANNER_SHA:\s*"308f353bfdf0827b5590fac4379dd3df34e46d18"/);
   assert.match(yml, /WRANGLER_VERSION:\s*"4\.177\.0"/);
   assert.match(yml, /wrangler@\$\{WRANGLER_VERSION\}/);

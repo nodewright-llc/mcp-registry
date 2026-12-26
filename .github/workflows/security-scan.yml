@@ -36,23 +36,30 @@ jobs:
       - name: Download and verify TraceLamp
         run: |
           set -euo pipefail
+          # Keep the release archive out of the scan root. The tarball contains
+          # README.md, and extracting it here would overwrite this repo's README.
+          dest="${RUNNER_TEMP}/tracelamp"
+          mkdir -p "$dest"
           base="https://github.com/cdobratz/TraceLamp/releases/download/v${TRACELAMP_VERSION}"
-          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o SHA256SUMS "${base}/SHA256SUMS"
-          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o "${TRACELAMP_ARCHIVE}" "${base}/${TRACELAMP_ARCHIVE}"
-          grep -E "  ${TRACELAMP_ARCHIVE}$" SHA256SUMS | grep -F "${TRACELAMP_SHA256}"
-          echo "${TRACELAMP_SHA256}  ${TRACELAMP_ARCHIVE}" | sha256sum --check --strict
-          tar -xzf "${TRACELAMP_ARCHIVE}"
-          ./tracelamp --version
+          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o "${dest}/SHA256SUMS" "${base}/SHA256SUMS"
+          curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o "${dest}/${TRACELAMP_ARCHIVE}" "${base}/${TRACELAMP_ARCHIVE}"
+          grep -E "  ${TRACELAMP_ARCHIVE}$" "${dest}/SHA256SUMS" | grep -F "${TRACELAMP_SHA256}"
+          echo "${TRACELAMP_SHA256}  ${TRACELAMP_ARCHIVE}" | (cd "$dest" && sha256sum --check --strict)
+          tar -xzf "${dest}/${TRACELAMP_ARCHIVE}" -C "$dest"
+          "${dest}/tracelamp" --version
 
       - name: Scan repository
         run: |
           set -euo pipefail
-          ./tracelamp scan . --format json > tracelamp.json
-          ./tracelamp scan . --format sarif > tracelamp.sarif
-          python3 - <<'PY'
+          bin="${RUNNER_TEMP}/tracelamp/tracelamp"
+          out="${RUNNER_TEMP}/tracelamp-out"
+          mkdir -p "$out"
+          "$bin" scan . --format json > "${out}/tracelamp.json"
+          "$bin" scan . --format sarif > "${out}/tracelamp.sarif"
+          python3 - <<PY
           import json
           from collections import Counter
-          data = json.load(open("tracelamp.json", encoding="utf-8"))
+          data = json.load(open("${RUNNER_TEMP}/tracelamp-out/tracelamp.json", encoding="utf-8"))
           findings = data.get("findings") or []
           counts = Counter(f.get("severity") for f in findings)
           print("TraceLamp findings:", dict(counts), "files:", data.get("files_scanned"))
@@ -68,8 +75,8 @@ jobs:
         with:
           name: tracelamp-sarif
           path: |
-            tracelamp.sarif
-            tracelamp.json
+            ${{ runner.temp }}/tracelamp-out/tracelamp.sarif
+            ${{ runner.temp }}/tracelamp-out/tracelamp.json
           retention-days: 7
           if-no-files-found: error
 
