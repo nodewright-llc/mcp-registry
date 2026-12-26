@@ -141,9 +141,9 @@ test("when stdin is a TTY, the server prints one stderr line and writes nothing 
   skip: process.platform === "win32",
 }, async () => {
   const helper = `
-import os, pty, selectors, signal, subprocess, sys, time
+import os, pty, selectors, signal, subprocess, sys, time  # tracelamp:ignore tracelamp/shell-execution
 master, slave = pty.openpty()
-proc = subprocess.Popen(["node", sys.argv[1]], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+proc = subprocess.Popen(["node", sys.argv[1]], stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)  # tracelamp:ignore tracelamp/shell-execution
 os.close(slave)
 sel = selectors.DefaultSelector()
 sel.register(proc.stderr, selectors.EVENT_READ)
