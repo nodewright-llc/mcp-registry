@@ -1,7 +1,8 @@
 // Install links for the remote endpoint, and the small HTML page GET / serves
-// to browsers. Everything here is built from the endpoint URL only: no registry
-// fetch, no state. JSON clients of GET / get the same links in an `install`
-// object (remote/http.mjs infoResponse).
+// to browsers. The HTML page opens with what the site does and a link to the
+// live status page, then the install options. Everything here is built from
+// the endpoint URL only: no registry fetch, no state. JSON clients of GET /
+// get the same links in an `install` object (remote/http.mjs infoResponse).
 //
 // Link formats:
 // - Cursor: cursor://anysphere.cursor-deeplink/mcp/install?name=<name>&config=<base64 of the
@@ -84,7 +85,7 @@ function landingHtml({ endpoint, version }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NodeWright Registry</title>
-<meta name="description" content="NodeWright Registry adds verified vendor ranking, SSRF-guarded live health checks, and continuous status telemetry on the open official MCP Registry. No install, no API key.">
+<meta name="description" content="Finds MCP servers from the official registry and shows whether they are up. Look at live status without installing.">
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
 body{max-width:46rem;margin:2rem auto;padding:0 1rem}
@@ -92,13 +93,20 @@ code,pre{font-family:ui-monospace,monospace;font-size:.9em}
 pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}
 .buttons a{display:inline-block;padding:.5rem .9rem;border-radius:6px;border:1px solid #8888;text-decoration:none;font-weight:600}
+.lede{font-size:1.15rem;margin:.75rem 0}
+.try{margin:1rem 0 .5rem}
+.primary{display:inline-block;padding:.65rem 1.1rem;border-radius:6px;background:#0b57d0;color:#fff;text-decoration:none;font-weight:600}
 .install{border:1px solid #8884;border-radius:6px;padding:.75rem 1rem;margin:1rem 0}
 .install p{margin:.4rem 0}
 .install code{word-break:break-all}
+@media (prefers-color-scheme:dark){.primary{background:#8ab4f8;color:#121212}}
 </style>
 </head>
 <body>
 <h1>NodeWright Registry</h1>
+<p class="lede">Finds MCP servers from the official registry and shows whether they are up.</p>
+<p class="try"><a class="primary" href="/status">See which servers are up</a></p>
+<p>You can look at the live status page without installing anything. Install options are below if you want to search from an editor.</p>
 ${communityStrip()}
 <p>NodeWright Registry is a read-only downstream client of the open official MCP Registry at registry.modelcontextprotocol.io, which publishes its index for clients like this one. Official MCP Registry metadata is published under the <a href="https://modelcontextprotocol.io/registry/terms-of-service">CC0 1.0 public-domain dedication</a> and the registry is <a href="https://modelcontextprotocol.io/registry/registry-aggregators">built for registry aggregators</a>. On that open index, NodeWright Registry adds its own live health checks, auth hints, verified-vendor flags, and status feeds, plus verified vendor ranking (known publisher namespaces are labeled official and listed first) and SSRF-guarded endpoint checks. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
 <p>mcp.nodewright.com focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so this site does not use them. There is no paid placement. Publisher namespaces are the ones the official MCP Registry verifies. Tool-change feeds are signed with Ed25519.</p>

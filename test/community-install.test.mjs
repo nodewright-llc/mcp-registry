@@ -54,11 +54,12 @@ test("community install links use the short name and the hosted endpoint", () =>
   assert.equal(GLAMA_LISTING_URL, "https://glama.ai/mcp/servers/nodewright-llc/mcp-registry");
 });
 
-test("the landing page leads with the short-name install strip, disclaimer, and Glama link", async () => {
+test("the landing page keeps the short-name install strip, disclaimer, and Glama link", async () => {
   const html = landingHtml({ endpoint: HOSTED_MCP_URL, version: "0.0.0" });
   const installAt = html.indexOf('aria-label="Install NodeWright"');
   const h1At = html.indexOf("<h1>");
-  assert.ok(h1At !== -1 && installAt > h1At);
+  const tryAt = html.indexOf('href="/status">See which servers are up');
+  assert.ok(h1At !== -1 && tryAt > h1At && installAt > tryAt);
   assert.ok(installAt < html.indexOf("<h2>"));
   assert.ok(html.includes(`href="${CURSOR.replaceAll("&", "&amp;")}"`));
   assert.ok(html.includes(`href="${VSCODE}"`));

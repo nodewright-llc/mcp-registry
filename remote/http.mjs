@@ -317,9 +317,9 @@ async function handlePost(request, deadlineMs, options) {
   return jsonResponse(200, response, headers);
 }
 
-// Browsers (Accept prefers text/html) get a small HTML page with install
-// buttons; everything else gets JSON, as before, now with the same links in
-// `install`.
+// Browsers (Accept prefers text/html) get a small HTML page that says what
+// the site does, links to live status, and lists install buttons; everything
+// else gets JSON, as before, now with the same links in `install`.
 function wantsHtml(request) {
   const types = acceptedTypes(request);
   return types.has("text/html") && !types.has("application/json");

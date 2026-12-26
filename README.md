@@ -218,12 +218,12 @@ These tools only read the registry. Each result says that names, titles, descrip
 
 The same tools can run as a remote MCP server, so web apps that connect by URL can use them. It is stateless and read-only, needs no API key, and has no sessions: each `POST /mcp` carries one JSON-RPC message. CORS allows any origin, because the endpoint has no credentials or cookies to protect.
 
-The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Workers (free plan). `GET https://mcp.nodewright.com/` returns a short JSON description with the install links in `install`; a browser (an `Accept` header that asks for `text/html` and not JSON) gets a small HTML page with the same install buttons and configs. `GET /health` returns static JSON (`{"status":"ok","name":"mcp-registry","version":"..."}`, `Cache-Control: public, max-age=60`) for uptime checks and directory probes. It never calls the registry or runs a tool, so it only says the Worker is serving, not that the upstream registry is up. The code is in this repo:
+The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Workers (free plan). `GET https://mcp.nodewright.com/` returns a short JSON description with the install links in `install`; a browser (an `Accept` header that asks for `text/html` and not JSON) gets a small HTML page that says what the site does, links to the live status page, and lists the same install buttons and configs. `GET /health` returns static JSON (`{"status":"ok","name":"mcp-registry","version":"..."}`, `Cache-Control: public, max-age=60`) for uptime checks and directory probes. It never calls the registry or runs a tool, so it only says the Worker is serving, not that the upstream registry is up. The code is in this repo:
 
 - `lib/core.mjs`: the tools, search, and official list, shared with the stdio server.
 - `lib/skills.mjs`: read-only Skills extension (`skills/list`, `skills/get`, `resources/list`, `resources/read`, and the `skill://mcp-registry/SKILL.md` resource).
 - `remote/http.mjs`: the Streamable HTTP handler (web-standard `Request` in, `Response` out).
-- `remote/landing.mjs`: the install links and the HTML page for `GET /`.
+- `remote/landing.mjs`: the install links and the HTML page for `GET /`, which opens with a one-line explanation and a link to live status.
 - `remote/worker.mjs` and `wrangler.toml`: the Cloudflare Workers entry, for the free plan.
 - `remote/registry-cache.mjs`: the Worker's 5-minute caches of registry responses and finished search results.
 - `remote/analytics.mjs`: the Worker's optional aggregate operational telemetry (see [Privacy](#privacy)). Search query text is not stored.
