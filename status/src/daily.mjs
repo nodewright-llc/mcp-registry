@@ -226,10 +226,12 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
         for (const r of m.remotes) {
           if (remotesLeft <= 0) break;
           const key = remoteDedupKey(r.url);
-          const owner = urlOwner.get(key);
-          if (owner && owner !== name) continue;
+          // Skip a normalized URL already stored (same or other server) or
+          // accepted earlier in this pass. Already-stored rows do not consume
+          // remaining room under the 1,000-remote cap.
+          if (urlOwner.has(key)) continue;
           newRemotes.push({ server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: new Date(nowMs).toISOString() });
-          if (!owner) urlOwner.set(key, name);
+          urlOwner.set(key, name);
           remotesLeft--;
         }
       }

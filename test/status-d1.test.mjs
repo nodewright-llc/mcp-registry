@@ -956,6 +956,54 @@ test("next-day sync does not add a shared URL discovery already skipped", { skip
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE url = 'https://shared-day.example.com/mcp'").get().n, 1);
 });
 
+test("next-day sync does not add a slash variant of a discovered remote", { skip }, async () => {
+  const d = db();
+  const day1 = async () => ({
+    servers: [discoverItem("com.stripe/both-day", { url: "https://both.example.com/mcp" })],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: day1 });
+  assert.deepEqual(remotesOf(d, "com.stripe/both-day").map((r) => r.url), ["https://both.example.com/mcp"]);
+  const day2 = async () => ({
+    servers: [discoverItem("com.stripe/both-day", { url: "https://both.example.com/mcp/" })],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0 + 24 * 3600_000, fetchPage: day2 });
+  assert.deepEqual(remotesOf(d, "com.stripe/both-day").map((r) => r.url), ["https://both.example.com/mcp"]);
+});
+
+test("next-day sync does not add a case and slash variant of the same server remote", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.stripe/own", slug: "com-stripe--own", remotes: ["https://own.example.com/mcp"] });
+  const page = async () => ({
+    servers: [discoverItem("com.stripe/own", { url: "https://OWN.example.com/mcp/" })],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0 + 24 * 3600_000, fetchPage: page });
+  assert.deepEqual(remotesOf(d, "com.stripe/own").map((r) => r.url), ["https://own.example.com/mcp"]);
+});
+
+test("sync stores one remote when a tracked server lists slash and non-slash variants", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "com.stripe/pass", slug: "com-stripe--pass", remotes: ["https://pass-kept.example.com/mcp"] });
+  const page = async () => ({
+    servers: [
+      registryItem("com.stripe/pass", {
+        remotes: [
+          { type: "streamable-http", url: "https://pass.example.com/mcp" },
+          { type: "streamable-http", url: "https://pass.example.com/mcp/" },
+        ],
+      }),
+    ],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.deepEqual(
+    remotesOf(d, "com.stripe/pass").map((r) => r.url).sort(),
+    ["https://pass-kept.example.com/mcp", "https://pass.example.com/mcp"],
+  );
+});
+
 test("syncRegistry still skips unknown servers", { skip }, async () => {
   const d = db();
   const out = await syncRegistry(d, T0, {
