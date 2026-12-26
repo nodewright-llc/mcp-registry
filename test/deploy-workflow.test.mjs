@@ -3,7 +3,7 @@
 // and rollback checks.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -228,11 +228,11 @@ test("pause check and curl --fail stay on deploy-mcp", () => {
 test("rollback UUID check rejects a multiline value", () => {
   const uuid = "11111111-1111-1111-1111-111111111111";
   const check = 'VERSION_ID="$1"; if [ -n "${VERSION_ID}" ] && ! [[ "${VERSION_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then exit 1; fi';
-  const ok = spawnSync("bash", ["-c", check, "uuid-check", uuid], { encoding: "utf8" });
+  const ok = spawnSync("bash", ["-c", check, "uuid-check", uuid], { encoding: "utf8" }); // tracelamp:ignore tracelamp/shell-execution
   assert.equal(ok.status, 0, ok.stderr);
-  const multiline = spawnSync("bash", ["-c", check, "uuid-check", `${uuid}\nnope`], { encoding: "utf8" });
+  const multiline = spawnSync("bash", ["-c", check, "uuid-check", `${uuid}\nnope`], { encoding: "utf8" }); // tracelamp:ignore tracelamp/shell-execution
   assert.equal(multiline.status, 1);
-  const grepWouldPass = spawnSync("bash", ["-c", 'printf "%s" "$1" | grep -Eq "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"', "grep-check", `${uuid}\nnope`], { encoding: "utf8" });
+  const grepWouldPass = spawnSync("bash", ["-c", 'printf "%s" "$1" | grep -Eq "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"', "grep-check", `${uuid}\nnope`], { encoding: "utf8" }); // tracelamp:ignore tracelamp/shell-execution
   assert.equal(grepWouldPass.status, 0);
 });
 

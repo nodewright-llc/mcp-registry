@@ -2,7 +2,7 @@
 // digest verification, and clients that never negotiate the extension.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
