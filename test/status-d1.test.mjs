@@ -918,6 +918,44 @@ test("discovery admits tier 1 servers before tier 2 when the daily cap binds", {
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name LIKE 'io.github.acme/t2-%'").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY - 1);
 });
 
+test("discovery stores one remote when a server lists slash and non-slash variants", { skip }, async () => {
+  const d = db();
+  const page = async () => ({
+    servers: [
+      discoverItem("com.stripe/both-slash", {
+        remotes: [
+          { type: "streamable-http", url: "https://both.example.com/mcp" },
+          { type: "streamable-http", url: "https://both.example.com/mcp/" },
+        ],
+      }),
+    ],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.equal(remotesOf(d, "com.stripe/both-slash").length, 1);
+});
+
+test("next-day sync does not add a shared URL discovery already skipped", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "held/x", slug: "held--x", remotes: ["https://shared-day.example.com/mcp"] });
+  const page = async () => ({
+    servers: [
+      discoverItem("com.stripe/shared-day", {
+        remotes: [
+          { type: "streamable-http", url: "https://shared-day.example.com/mcp" },
+          { type: "streamable-http", url: "https://unique-day.example.com/mcp" },
+        ],
+      }),
+    ],
+    metadata: {},
+  });
+  await runDaily(d, { now: () => T0, fetchPage: page });
+  assert.deepEqual(remotesOf(d, "com.stripe/shared-day").map((r) => r.url), ["https://unique-day.example.com/mcp"]);
+  await runDaily(d, { now: () => T0 + 24 * 3600_000, fetchPage: page });
+  assert.deepEqual(remotesOf(d, "com.stripe/shared-day").map((r) => r.url), ["https://unique-day.example.com/mcp"]);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE url = 'https://shared-day.example.com/mcp'").get().n, 1);
+});
+
 test("syncRegistry still skips unknown servers", { skip }, async () => {
   const d = db();
   const out = await syncRegistry(d, T0, {

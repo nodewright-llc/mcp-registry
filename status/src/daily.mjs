@@ -185,13 +185,15 @@ const SYNC_FIELDS = ["title", "description", "publisher", "official", "vendor_ke
 // Resumes from a stored cursor the next day if the pages run out.
 export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
-  const [metaRows, serverRows, remoteCount] = await Promise.all([
+  const [metaRows, serverRows, remoteRows, remoteCount] = await Promise.all([
     db.prepare("SELECT key, value FROM meta WHERE key IN ('sync_updated_since', 'sync_cursor')").all(),
     db.prepare("SELECT name, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, removed_at, meta_updated_at FROM servers").all(),
+    db.prepare("SELECT server_name, url FROM remotes").all(),
     db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
   ]);
   const meta = Object.fromEntries((metaRows.results ?? []).map((r) => [r.key, r.value]));
   const tracked = new Map((serverRows.results ?? []).map((r) => [r.name, r]));
+  const urlOwner = new Map((remoteRows.results ?? []).map((r) => [remoteDedupKey(r.url), r.server_name]));
   const updatedSince = meta.sync_updated_since || rfc3339(nowMs - 2 * DAY_MS);
   let cursor = meta.sync_cursor || undefined;
   let remotesLeft = MAX_TRACKED_REMOTES - (remoteCount?.n ?? 0);
@@ -223,7 +225,11 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
       if (!m.deleted) {
         for (const r of m.remotes) {
           if (remotesLeft <= 0) break;
+          const key = remoteDedupKey(r.url);
+          const owner = urlOwner.get(key);
+          if (owner && owner !== name) continue;
           newRemotes.push({ server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: new Date(nowMs).toISOString() });
+          if (!owner) urlOwner.set(key, name);
           remotesLeft--;
         }
       }
@@ -365,9 +371,9 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
       if (remoteTotal + remotes.length >= MAX_TRACKED_REMOTES) break;
       if (c.tier === 2 && remoteTotal + remotes.length >= DISCOVERY_REMOTE_CAP) break;
       remotes.push(r);
+      trackedUrls.add(key);
     }
     if (remotes.length === 0) continue;
-    for (const r of remotes) trackedUrls.add(remoteDedupKey(r.url));
     remoteTotal += remotes.length;
     admitted.push({ ...c, remotes });
     newServers++;
