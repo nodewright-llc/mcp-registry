@@ -24,6 +24,9 @@ test("security scan pins TraceLamp, the MCP scanner, Wrangler, and actions", () 
   assert.match(yml, /RUNNER_TEMP\}\/tracelamp/);
   assert.match(yml, /extracting it here would overwrite this repo's README/);
   assert.match(yml, /MCP_SCANNER_SHA:\s*"308f353bfdf0827b5590fac4379dd3df34e46d18"/);
+  assert.match(yml, /pip install --require-hashes -r \.github\/mcp-security-scanner-requirements\.txt/);
+  assert.match(yml, /--no-deps "git\+https:\/\/github.com\/sidhpurwala-huzaifa\/mcp-security-scanner\.git@\$\{MCP_SCANNER_SHA\}"/);
+  assert.doesNotMatch(yml, /pip install --upgrade pip/);
   assert.match(yml, /WRANGLER_VERSION:\s*"4\.177\.0"/);
   assert.match(yml, /wrangler@\$\{WRANGLER_VERSION\}/);
   const uses = [...yml.matchAll(/^\s*uses:\s*(\S+)/gm)].map((match) => match[1]);
@@ -40,4 +43,8 @@ test("MCP scanner targets only the local Worker preview", () => {
   assert.match(yml, /Refusing production scanner target/);
   assert.doesNotMatch(yml, /mcp\.nodewright\.com/);
   assert.doesNotMatch(yml, /--remote/);
+  assert.match(yml, /scan ran 0 checks/);
+  assert.match(yml, /never fingerprinted the Worker/);
+  assert.match(yml, /if: always\(\)/);
 });
+

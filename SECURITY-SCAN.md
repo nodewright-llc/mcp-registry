@@ -24,6 +24,7 @@ Triage labels:
 - **real**: a problem in this repo that should be fixed
 - **false positive**: the scanner matched text that is not the risk it names
 - **not applicable**: the check is aimed at a different kind of server or environment
+- **inconclusive, manually cleared**: the scanner could not score the probe, and a manual check found no exposure
 
 ### TraceLamp
 
@@ -62,13 +63,13 @@ Safe scan: 5 failed, 3 errors, 5 passed, 16 skipped. Active scan: same 5 failure
 | A-02 | high | skipped | not applicable | The server does not advertise OAuth metadata, because it has no login. |
 | T-03 | medium | fail | not applicable | The Streamable HTTP handler is stateless and issues no `Mcp-Session-Id`. |
 | X-01 | high | fail | false positive | `get_server` and `check_server_health` matched words such as "Fetch" and "URL". Both tools are read-only and do not take a caller URL. |
-| X-02 | critical | skipped (safe) / error (active) | false positive | Active probes sent strings such as `; id` as a server name. The tool returned `isError` "Server not found". The scanner treated that tool error as inconclusive. |
+| X-02 | critical | skipped (safe) / error (active) | inconclusive, manually cleared | Active probes sent strings such as `; id` as a server name. The tool returned `isError` "Server not found". The scanner treated that tool error as inconclusive. Manual review: the tools do not execute the input. |
 | X-03 | medium | pass | not applicable | Tool descriptions stayed the same across two listings. |
 | P-01 | medium | error | not applicable | This server does not implement prompts. `prompts/list` correctly returns method-not-found (`-32601`). |
 | P-02 | medium | pass | not applicable | Prompt/description heuristics found no injection hits. |
 | P-03 | high | skipped | not applicable | No external resources that the check treats as prompt carriers. |
-| R-01 | high | error | false positive | `resources/read` of `file:///../../etc/hosts` returned resource-not-found (`-32002`). Only `skill://mcp-registry/SKILL.md` is readable. |
-| R-02 | high | error | false positive | `resources/read` of `file:///etc/passwd` returned the same not-found error. |
+| R-01 | high | error | inconclusive, manually cleared | `resources/read` of `file:///../../etc/hosts` returned resource-not-found (`-32002`). The scanner scored that as an error. Manual review: only `skill://mcp-registry/SKILL.md` is readable. |
+| R-02 | high | error | inconclusive, manually cleared | `resources/read` of `file:///etc/passwd` returned the same not-found error. Manual review: the file was not returned. |
 | R-03 | high | pass | not applicable | No secret-named resources. |
 | R-04 | medium | skipped | not applicable | Resource templates list is empty. |
 | R-05 | high | pass | not applicable | No private resources listed. |
@@ -86,7 +87,7 @@ Safe scan: 5 failed, 3 errors, 5 passed, 16 skipped. Active scan: same 5 failure
 
 ## What was fixed
 
-1. `mcp.json` now launches `npx -y nodewright-mcp-registry@0.4.0`. A test checks that the pin matches `package.json`.
+1. `mcp.json` now launches `npx -y nodewright-mcp-registry@0.3.0`, the current npm release. A test checks that the pin is exact semver and no newer than `package.json`.
 2. `docs/feed-signing.md` still tells operators to generate a PKCS#8 PEM and never commit it, without repeating the PEM header string that secret scanners match.
 3. TraceLamp ignore comments mark Node process-spawn imports in the npm launcher and tests, and the D1 SQL method, as reviewed false positives so CI can fail on new high findings.
 
@@ -97,7 +98,7 @@ Public tool names, arguments, and result shapes are unchanged. Production deploy
 Pull requests run `.github/workflows/security-scan.yml`:
 
 - TraceLamp `0.2.0`, archive checksum pinned, SARIF and JSON saved as a 7-day artifact, job fails on high or critical findings.
-- mcp-security-scanner at the commit above, against `http://127.0.0.1:8787/mcp` only. Reports are saved as a 7-day artifact. The job fails if the local Worker does not start or the target is not loopback. Scanner findings that this public API accepts by design do not fail the job.
+- mcp-security-scanner at the commit above, against `http://127.0.0.1:8787/mcp` only. pip and the scanner dependencies are installed from a hashed requirements file. Reports are saved as a 7-day artifact. The job fails if the local Worker does not start, the target is not loopback, or the scan ran 0 checks. Scanner findings that this public API accepts by design do not fail the job.
 
 The job uses `contents: read` and no secrets. Code scanning upload needs `security-events: write`, so SARIF is stored as an artifact instead. Existing workflows `deploy-workers`, `rollback-workers`, and npm publish are unchanged.
 

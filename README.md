@@ -119,7 +119,7 @@ gemini extensions install https://github.com/nodewright-llc/mcp-registry
 Run the same five tools on your own machine over stdio. Nothing is collected in this mode. Node.js 18 or newer. Check with `node -v`.
 
 ```bash
-npx -y nodewright-mcp-registry
+npx -y nodewright-mcp-registry@0.3.0
 ```
 
 MCP client config:
@@ -129,7 +129,7 @@ MCP client config:
   "mcpServers": {
     "mcp-registry": {
       "command": "npx",
-      "args": ["-y", "nodewright-mcp-registry"]
+      "args": ["-y", "nodewright-mcp-registry@0.3.0"]
     }
   }
 }
@@ -253,7 +253,7 @@ On Cloudflare the Worker also has two free-plan protections. The Node runner and
 
 ## Cursor plugin
 
-This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). mcp.json starts the server with npx -y nodewright-mcp-registry@0.4.0 over stdio, so no working directory is needed. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.
+This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/`). mcp.json starts the server with npx -y nodewright-mcp-registry@0.3.0 over stdio, so no working directory is needed. Copy the repo into `~/.cursor/plugins/local/mcp-registry` (on Windows, `%USERPROFILE%\.cursor\plugins\local\mcp-registry`), then reload Cursor. Copy the files. A symlink to a checkout outside that folder is skipped.
 
 The Grok Marketplace manifest is `.cursor-plugin/plugin.json` (`nodewright-mcp-registry`). It connects to the hosted endpoint `https://mcp.nodewright.com/mcp` and includes the skill in `skills/mcp-registry/`. It needs no API key and no environment variables. Submit the repository from the Marketplace publish page.
 
