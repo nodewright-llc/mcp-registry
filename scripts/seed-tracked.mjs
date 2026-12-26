@@ -23,36 +23,25 @@ import { fileURLToPath } from "node:url";
 
 import {
   OFFICIAL_NAMESPACES,
-  isTestOrTemplateName,
   namespaceSearchesFor,
   officialVendorsOf,
   publisherOf,
   registryFetch,
   setPackageVersion,
 } from "../lib/core.mjs";
+import { TIER2_MAX_AGE_DAYS, tierFor } from "../status/src/classify.mjs";
 import { metadataOf } from "../status/src/daily.mjs";
 import { hostOf } from "../status/src/scheduler.mjs";
 import { assignSlugs } from "../status/src/slug.mjs";
 
+export { tierFor };
+
 const TRACKED_PATH = new URL("../status/tracked.json", import.meta.url);
 const SEED_PATH = new URL("../status/seed.sql", import.meta.url);
 const MAX_REMOTES = 1000;
-const TIER2_MAX_AGE_DAYS = 180;
 const DELAY_MS = 300;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// The tier a registry item qualifies for by rule, or null.
-export function tierFor(item, nowMs) {
-  const m = metadataOf(item);
-  if (!m.name || m.deleted || m.remotes.length === 0) return null;
-  if (officialVendorsOf(m.name).length > 0) return 1;
-  if (isTestOrTemplateName(m.name)) return null;
-  const updated = Date.parse(m.registry_updated_at ?? "");
-  const fresh = Number.isFinite(updated) && nowMs - updated <= TIER2_MAX_AGE_DAYS * 24 * 3600_000;
-  if (fresh && m.repository_url && (m.title || m.description)) return 2;
-  return null;
-}
 
 export function trackedEntry(item, tier, reason) {
   const m = metadataOf(item);
