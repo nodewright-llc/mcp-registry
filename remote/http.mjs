@@ -19,7 +19,7 @@ import {
   handleRequest,
   rpcError,
 } from "../lib/core.mjs";
-import { installLinks, landingHtml } from "./landing.mjs";
+import { SERVER_NAME, installLinks, landingHtml } from "./landing.mjs";
 import { SITE_SECURITY_HEADERS, sitePage } from "./site-pages.mjs";
 
 const MCP_PATH = "/mcp";
@@ -354,6 +354,7 @@ function infoResponse(request, method) {
         methods: ["skills/list", "skills/get", "resources/list", "resources/read"],
       },
       install: {
+        name: SERVER_NAME,
         cursor: links.cursor,
         cursorWeb: links.cursorWeb,
         vscode: links.vscode,

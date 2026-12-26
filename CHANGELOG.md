@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- First-install docs use one client name, `nodewright-mcp-registry`: the README, `llms-install.md`, the HTML install strips, and `GET /` JSON (`install.name` plus the existing install links). The npm package now ships `llms-install.md`, so the README link works on npm. The stdio server answers `--help` / `-h` and `--version`, and prints one stderr line when stdin is a terminal. Search ranking is unchanged; the `search_servers` tool description is shorter and the ranking details live in the README.
 - The HTML homepage at `GET /` opens with a one-line explanation (it finds MCP servers and shows whether they are up) and a primary link to the live status page, so a visitor can look without installing. Install buttons and configs stay on the page, below that. JSON clients of `GET /` are unchanged.
 - Pull requests run a security scan: TraceLamp 0.2.0 on the repo, and mcp-security-scanner against a local Worker preview only. The Cursor plugin `mcp.json` pins `npx` to `nodewright-mcp-registry@0.4.0`. 0.4.0 is the current release. See `SECURITY-SCAN.md`.
 - Agent instructions: `CLAUDE.md` imports `AGENTS.md`. Folder-specific rules live in `.claude/rules/` with `paths:` frontmatter. Safety, merge, deploy, rollback, npm-publish, and privacy rules stay in `AGENTS.md`. Self-check remains `npm test`.

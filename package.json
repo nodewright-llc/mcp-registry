@@ -15,7 +15,8 @@
     "skills/mcp-registry/SKILL.md",
     "bin/",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "llms-install.md"
   ],
   "engines": {
     "node": ">=18"

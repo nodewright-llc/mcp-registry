@@ -78,6 +78,7 @@ test("GET / for JSON clients keeps the info fields and adds install links", asyn
       methods: ["skills/list", "skills/get", "resources/list", "resources/read"],
     });
     const links = installLinks(ENDPOINT);
+    assert.equal(body.install.name, SERVER_NAME);
     assert.equal(body.install.cursor, links.cursor);
     assert.equal(body.install.vscode, links.vscode);
     assert.equal(body.install.claudeCode, links.claudeCode);

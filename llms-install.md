@@ -13,19 +13,19 @@ Read-only MCP Skills extension: `io.modelcontextprotocol/skills`. Skill URI: `sk
 ## Config
 
 ```json
-{"mcpServers":{"nodewright":{"url":"https://mcp.nodewright.com/mcp"}}}
+{"mcpServers":{"nodewright-mcp-registry":{"url":"https://mcp.nodewright.com/mcp"}}}
 ```
 
 ## Claude Code
 
 ```bash
-claude mcp add --transport http nodewright https://mcp.nodewright.com/mcp
+claude mcp add --transport http nodewright-mcp-registry https://mcp.nodewright.com/mcp
 ```
 
 ## One-click
 
-- Cursor: `cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==`
-- VS Code: `vscode:mcp/install?%7B%22name%22%3A%22nodewright%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D`
+- Cursor: `cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==`
+- VS Code: `vscode:mcp/install?%7B%22name%22%3A%22nodewright-mcp-registry%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D`
 
 ## Verify
 

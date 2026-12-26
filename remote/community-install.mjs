@@ -1,9 +1,9 @@
-// Short-name install links for community directories (Cline, awesome lists).
-// Fixed to the public hosted endpoint. The longer `nodewright-mcp-registry`
-// links in landing.mjs and status/src/install.mjs stay as they are.
+// Install links for community directories (Cline, awesome lists).
+// Fixed to the public hosted endpoint. The client install name is the npm
+// package name, the same name used in landing.mjs and status/src/install.mjs.
 
 export const HOSTED_MCP_URL = "https://mcp.nodewright.com/mcp";
-export const COMMUNITY_NAME = "nodewright";
+export const COMMUNITY_NAME = "nodewright-mcp-registry";
 export const INDEPENDENT_DISCLAIMER =
   "Independent project by NodeWright LLC. Not affiliated with the Model Context Protocol project, Anthropic, OpenAI, or GitHub.";
 // The listing URL already published in README.md. Do not invent another.
