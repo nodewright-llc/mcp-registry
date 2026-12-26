@@ -87,7 +87,7 @@ Safe scan: 5 failed, 3 errors, 5 passed, 16 skipped. Active scan: same 5 failure
 
 ## What was fixed
 
-1. `mcp.json` now launches `npx -y nodewright-mcp-registry@0.3.0`, the current npm release. A test checks that the pin is exact semver, no newer than `package.json`, and listed in `test/fixtures/published-versions.json`. Add `0.4.0` to that list after Ryan publishes it. README, product, analytics, and the live privacy page use the same pin.
+1. `mcp.json` now launches `npx -y nodewright-mcp-registry@0.4.0`, the current npm release. A test checks that the pin is exact semver, no newer than `package.json`, and listed in `test/fixtures/published-versions.json`. README, product, analytics, and the live privacy page use the same pin.
 2. `docs/feed-signing.md` still tells operators to generate a PKCS#8 PEM and never commit it, without repeating the PEM header string that secret scanners match.
 3. TraceLamp ignore comments mark Node process-spawn imports and test `spawnSync` calls in the npm launcher and tests, and the D1 SQL method, as reviewed false positives so CI can fail on new high findings.
 
