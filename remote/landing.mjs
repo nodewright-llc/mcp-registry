@@ -11,8 +11,8 @@
 //   (GitHub READMEs).
 // - VS Code: vscode:mcp/install?<URL-encoded JSON {name, type: "http", url}>. Web pages link
 //   to it through https://vscode.dev/redirect?url=<URL-encoded vscode: link>.
-// The short-name strip (name "nodewright") is separate and always points at the
-// public hosted endpoint. It does not replace the install object above.
+// The install strip at the top of the HTML page uses the same client name
+// and always points at the public hosted endpoint.
 
 import { GLAMA_LISTING_URL, INDEPENDENT_DISCLAIMER, communityInstall } from "./community-install.mjs";
 

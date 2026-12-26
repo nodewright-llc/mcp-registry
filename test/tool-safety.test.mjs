@@ -488,6 +488,7 @@ test("npm pack lists only the server files", () => {
     "lib/health.mjs",
     "lib/skill-markdown.mjs",
     "lib/skills.mjs",
+    "llms-install.md",
     "package.json",
     "server.mjs",
     "skills/mcp-registry/SKILL.md",

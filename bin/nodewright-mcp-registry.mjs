@@ -5,7 +5,7 @@ import { spawn } from "node:child_process"; // tracelamp:ignore tracelamp/shell-
 import { fileURLToPath } from "node:url";
 
 const server = fileURLToPath(new URL("../server.mjs", import.meta.url));
-const child = spawn(process.execPath, [server], { stdio: "inherit" });
+const child = spawn(process.execPath, [server, ...process.argv.slice(2)], { stdio: "inherit" });
 child.on("error", (err) => {
   process.stderr.write(`mcp-registry: failed to start: ${err.message}\n`);
   process.exit(1);

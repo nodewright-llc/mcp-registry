@@ -12,7 +12,7 @@ This document describes how the pieces in this repository fit together, and the 
 | Local HTTP runner | `remote/node.mjs` | Same handler as the Worker, for local testing. No rate limit, no cache, no analytics. |
 | Status Worker | `status/`, `status/wrangler.toml` | Separate Worker for `/status*`, sitemaps, and `robots.txt`. D1 plus two crons. |
 
-The npm package ships the stdio server, `lib/`, and `skills/mcp-registry/SKILL.md`. It does not ship `remote/` or `status/`.
+The npm package ships the stdio server, `lib/`, `skills/mcp-registry/SKILL.md`, and `llms-install.md`. It does not ship `remote/` or `status/`.
 
 ## MCP server and registry
 

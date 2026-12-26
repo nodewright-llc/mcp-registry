@@ -36,7 +36,7 @@ function compareSemver(left, right) {
 }
 
 test("mcp.json pins npx to an exact published version no newer than package.json", () => {
-  const server = mcp.mcpServers?.["mcp-registry"];
+  const server = mcp.mcpServers?.["nodewright-mcp-registry"];
   assert.equal(server?.command, "npx");
   assert.equal(server.args?.[0], "-y");
   const pin = EXACT_PIN.exec(server.args?.[1] || "");

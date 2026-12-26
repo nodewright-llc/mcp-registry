@@ -71,7 +71,46 @@ function isMainModule() {
   }
 }
 
+const README_URL = "https://github.com/nodewright-llc/mcp-registry#readme";
+
+function printHelp(stream = process.stdout) {
+  stream.write(
+    [
+      "NodeWright MCP Registry",
+      "Read-only MCP server for searching the official MCP Registry.",
+      "Transport: stdio (newline-delimited JSON-RPC on stdin and stdout).",
+      `Docs: ${README_URL}`,
+      "",
+      "Usage:",
+      "  nodewright-mcp-registry",
+      "  nodewright-mcp-registry --help",
+      "  nodewright-mcp-registry --version",
+      "",
+    ].join("\n"),
+  );
+}
+
+function handleCliFlags(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    printHelp();
+    process.exit(0);
+  }
+  if (argv.includes("--version")) {
+    process.stdout.write(`${readPackageVersion()}\n`);
+    process.exit(0);
+  }
+  const unknown = argv.find((arg) => arg.startsWith("-"));
+  if (unknown) {
+    process.stderr.write(`nodewright-mcp-registry: unknown flag: ${unknown}\n`);
+    printHelp(process.stderr);
+    process.exit(1);
+  }
+}
+
 function startStdio() {
+  if (process.stdin.isTTY) {
+    process.stderr.write("nodewright-mcp-registry is a stdio MCP server waiting for a client.\n");
+  }
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
   rl.on("line", (line) => {
@@ -92,6 +131,7 @@ function startStdio() {
 }
 
 if (isMainModule()) {
+  handleCliFlags(process.argv.slice(2));
   startStdio();
 }
 

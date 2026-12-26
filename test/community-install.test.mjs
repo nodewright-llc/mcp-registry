@@ -1,7 +1,6 @@
-// Community-directory install links (short name "nodewright"), the independent
-// non-affiliation sentence, llms-install.md, and the Glama listing link already
-// published in the README. The existing nodewright-mcp-registry install object
-// is unchanged.
+// Community-directory install links (name "nodewright-mcp-registry"), the
+// independent non-affiliation sentence, llms-install.md, and the Glama listing
+// link already published in the README.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -19,11 +18,11 @@ import {
 import { renderAbout, renderNotFound, renderOverview } from "../status/src/pages.mjs";
 
 const CURSOR =
-  "cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==";
+  "cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==";
 const VSCODE =
-  "vscode:mcp/install?%7B%22name%22%3A%22nodewright%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D";
-const CLAUDE = "claude mcp add --transport http nodewright https://mcp.nodewright.com/mcp";
-const JSON_CONFIG = '{"mcpServers":{"nodewright":{"url":"https://mcp.nodewright.com/mcp"}}}';
+  "vscode:mcp/install?%7B%22name%22%3A%22nodewright-mcp-registry%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D";
+const CLAUDE = "claude mcp add --transport http nodewright-mcp-registry https://mcp.nodewright.com/mcp";
+const JSON_CONFIG = '{"mcpServers":{"nodewright-mcp-registry":{"url":"https://mcp.nodewright.com/mcp"}}}';
 // Text nodes escape quotes, so the rendered page source is not the raw JSON.
 const JSON_CONFIG_HTML = JSON_CONFIG.replaceAll('"', "&quot;");
 const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
@@ -32,7 +31,7 @@ function readRepo(name) {
   return readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
 }
 
-test("community install links use the short name and the hosted endpoint", () => {
+test("community install links use the package install name and the hosted endpoint", () => {
   const links = communityInstall();
   assert.equal(HOSTED_MCP_URL, "https://mcp.nodewright.com/mcp");
   assert.equal(links.cursor, CURSOR);
@@ -43,7 +42,7 @@ test("community install links use the short name and the hosted endpoint", () =>
     url: HOSTED_MCP_URL,
   });
   assert.deepEqual(JSON.parse(decodeURIComponent(links.vscode.slice("vscode:mcp/install?".length))), {
-    name: "nodewright",
+    name: "nodewright-mcp-registry",
     type: "http",
     url: HOSTED_MCP_URL,
   });
@@ -54,7 +53,7 @@ test("community install links use the short name and the hosted endpoint", () =>
   assert.equal(GLAMA_LISTING_URL, "https://glama.ai/mcp/servers/nodewright-llc/mcp-registry");
 });
 
-test("the landing page keeps the short-name install strip, disclaimer, and Glama link", async () => {
+test("the landing page keeps the install strip, disclaimer, and Glama link", async () => {
   const html = landingHtml({ endpoint: HOSTED_MCP_URL, version: "0.0.0" });
   const installAt = html.indexOf('aria-label="Install NodeWright"');
   const h1At = html.indexOf("<h1>");
@@ -119,7 +118,7 @@ test("llms-install.md documents the endpoint, zero auth, config, and a verificat
   assert.ok(doc.includes("resources/read"));
 });
 
-test("every status page has a compact install strip for the short name", () => {
+test("every status page has a compact install strip for the package install name", () => {
   const pages = [
     renderOverview({ servers: [], nowMs: Date.parse("2026-12-12T12:00:00Z") }).html,
     renderAbout().html,

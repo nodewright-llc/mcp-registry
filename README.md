@@ -12,14 +12,14 @@ Author: NodeWright LLC. License: MIT.
 
 One-click install of the hosted Streamable HTTP endpoint `https://mcp.nodewright.com/mcp`. No API key and no sign-in.
 
-- **Cursor:** `cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==`
-- **VS Code:** `vscode:mcp/install?%7B%22name%22%3A%22nodewright%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D`
-- **Claude Code:** `claude mcp add --transport http nodewright https://mcp.nodewright.com/mcp`
-- **Config:** `{"mcpServers":{"nodewright":{"url":"https://mcp.nodewright.com/mcp"}}}`
+- **Cursor:** `cursor://anysphere.cursor-deeplink/mcp/install?name=nodewright-mcp-registry&config=eyJ1cmwiOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbS9tY3AifQ==`
+- **VS Code:** `vscode:mcp/install?%7B%22name%22%3A%22nodewright-mcp-registry%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.nodewright.com%2Fmcp%22%7D`
+- **Claude Code:** `claude mcp add --transport http nodewright-mcp-registry https://mcp.nodewright.com/mcp`
+- **Config:** `{"mcpServers":{"nodewright-mcp-registry":{"url":"https://mcp.nodewright.com/mcp"}}}`
 
 Independent project by NodeWright LLC. Not affiliated with the Model Context Protocol project, Anthropic, OpenAI, or GitHub.
 
-The same links are on [mcp.nodewright.com](https://mcp.nodewright.com). Other clients, and the `nodewright-mcp-registry` install name, are in [Quick start](#quick-start). Agent-readable steps: [llms-install.md](llms-install.md).
+The same links are on [mcp.nodewright.com](https://mcp.nodewright.com). Other clients are in [Quick start](#quick-start). Agent-readable steps: [llms-install.md](llms-install.md).
 
 ## Live MCP server status
 
@@ -91,7 +91,7 @@ Each button opens the client, which shows the server and asks you to confirm bef
 ```json
 {
   "mcpServers": {
-    "mcp-registry": {
+    "nodewright-mcp-registry": {
       "url": "https://mcp.nodewright.com/mcp"
     }
   }
@@ -101,7 +101,7 @@ Each button opens the client, which shows the server and asks you to confirm bef
 **Claude Code:**
 
 ```bash
-claude mcp add --transport http mcp-registry https://mcp.nodewright.com/mcp
+claude mcp add --transport http nodewright-mcp-registry https://mcp.nodewright.com/mcp
 ```
 
 **Gemini CLI:**
@@ -122,12 +122,14 @@ Run the same five tools on your own machine over stdio. Nothing is collected in 
 npx -y nodewright-mcp-registry@0.4.0
 ```
 
+That command is meant to be started by an MCP client. Published 0.4.0 waits silently if you run it in a terminal. `--help`, `--version`, and a one-line stderr note when stdin is a terminal arrive in the next release.
+
 MCP client config:
 
 ```json
 {
   "mcpServers": {
-    "mcp-registry": {
+    "nodewright-mcp-registry": {
       "command": "npx",
       "args": ["-y", "nodewright-mcp-registry@0.4.0"]
     }
@@ -135,7 +137,7 @@ MCP client config:
 }
 ```
 
-The npm package name is `nodewright-mcp-registry`. It ships the MCP server (`server.mjs` and a small launcher) and the bundled skill used by the Skills extension. It does not include `plugin.json` or `mcp.json`.
+The npm package name is `nodewright-mcp-registry`. Use that same name as the install key in client configs. It ships the MCP server (`server.mjs` and a small launcher) and the bundled skill used by the Skills extension. It does not include `plugin.json` or `mcp.json`.
 
 ## Skills extension
 
@@ -201,6 +203,10 @@ Fingerprint: `b3e65aa4395efce4bb81f3c5237c1d2907db6d55e75b523482aafcc077730fb0`
 - `limit` (1 to 100, default 10) and `cursor` (the `nextCursor` of the previous result). Use the same filters with `cursor`.
 
 When a filter drops servers from a registry page, `list_servers` fetches up to 3 pages to fill `limit`. A result can then hold fewer than `limit` servers while `nextCursor` is still set: keep paging until `nextCursor` is `null`.
+
+### How search_servers ranks results
+
+Official results come first. Among the rest, servers whose endpoint answered a recent hand-run check without a sign-in come first, then ones that need a sign-in, then unchecked ones, then ones that did not answer. Within each of those groups, servers whose name after the slash is the query come first, then names that hold the query as whole words (`pdf-to-excel` for `excel`, not `excellent`), each group by name. The tool always requests `version=latest` and returns trimmed records plus a `nextCursor` for pagination.
 
 ### Official servers
 
