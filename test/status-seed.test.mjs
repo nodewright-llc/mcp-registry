@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { buildSeedSql, capTracked, sqlString, tierFor, trackedEntry } from "../scripts/seed-tracked.mjs";
+import { registryStatus, tierFor as classifyTierFor } from "../status/src/classify.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 import { isValidSlug } from "../status/src/slug.mjs";
 
@@ -19,6 +20,12 @@ function item(name, { remotes = [{ type: "streamable-http", url: "https://x.exam
     _meta: { "io.modelcontextprotocol.registry/official": { status, updatedAt } },
   };
 }
+
+test("tierFor still behaves after the move into status/src/classify.mjs", () => {
+  assert.equal(tierFor, classifyTierFor);
+  assert.equal(registryStatus(item("com.stripe/mcp", { status: "deprecated" })), "deprecated");
+  assert.equal(registryStatus(item("com.stripe/mcp", { status: "deleted" })), "deleted");
+});
 
 test("tier 1 = exact official namespace with remotes", () => {
   assert.equal(tierFor(item("com.stripe/mcp"), NOW), 1);

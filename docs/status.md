@@ -7,7 +7,13 @@ endpoints of a curated set of MCP Registry servers answer.
 ## What is checked
 
 - Only the public `remotes[]` URLs that publishers list in the official MCP
-  Registry, for servers in `status/tracked.json`. Never arbitrary URLs.
+  Registry, for servers in `status/tracked.json` and servers the daily job
+  later discovers. Never arbitrary URLs. The daily cron skips `deleted`,
+  `deprecated`, package-only, test/template names, and servers `tierFor`
+  rejects; it adds tier 1 servers up to 1,000 tracked remotes and tier 2
+  servers only while tracked remotes stay at or under 600, at most 25 new
+  servers a day. Discovery state lives in `meta` keys `discover_recent_since`,
+  `discover_recent_cursor`, `discover_backfill_cursor`, and `discover_last_run`.
 - Unauthenticated requests only, through the same SSRF guard as
   `check_server_health` (`lib/health.mjs`): https on 443/8443 only, no
   credentials, no private or metadata hosts, redirects not followed, 4 s

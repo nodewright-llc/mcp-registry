@@ -23,7 +23,8 @@ the setup steps, for a redeploy or your own copy.
 | `src/cron.mjs` | Cron dispatch: `*/5 * * * *` probes, `17 3 * * *` daily job |
 | `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
-| `src/daily.mjs` | Daily rollup (SQL window functions), pruning, indexable recompute, registry metadata sync |
+| `src/daily.mjs` | Daily rollup (SQL window functions), pruning, indexable recompute, registry metadata sync, auto-discovery |
+| `src/classify.mjs` | Shared `tierFor` rules and registry status (`deleted` / `deprecated`) |
 | `src/routes.mjs` | HTTP routes, canonical 301s, JSON API, sitemap, robots, badge, `caches.default` |
 | `src/pages.mjs`, `src/html.mjs` | Plain string templates; every value escaped; JSON-LD |
 | `src/install.mjs` | `installLinks(name, url)` for Cursor, VS Code, Claude Desktop (`mcp-remote`), Claude Code |
@@ -118,7 +119,14 @@ which is Ryan-only because it changes the live database). Re-applying is safe:
 metadata and tier are updated, slugs and check history are kept. The daily
 cron also refreshes metadata of tracked servers from the registry
 (`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
-servers. It never adds new servers by itself.
+servers, then auto-discovers new ones: it skips `deleted`, `deprecated`,
+package-only, test/template names, and anything `tierFor` rejects; it inserts
+tier 1 servers up to 1,000 tracked remotes and tier 2 servers only while
+tracked remotes stay at or under 600, at most 25 new servers a day. Recent
+updates walk at most 3 pages (`discover_recent_since`, `discover_recent_cursor`);
+a backfill walk covers at most 5 pages (`discover_backfill_cursor`) and
+restarts when the list ends. `discover_last_run` records the last attempt.
+Worst-case registry fetches for the daily run stay at or under 39.
 
 ## Deploy
 

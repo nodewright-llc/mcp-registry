@@ -57,6 +57,13 @@ export const RUNS_RETENTION_DAYS = 8;
 // most 3 times, so <= 15 external subrequests.
 export const SYNC_MAX_PAGES = 5;
 
+// Daily auto-discovery: recent + backfill pages, same 3-retry budget.
+// Worst case for the whole daily run is (5 + 3 + 5) * 3 = 39 registry fetches.
+export const DISCOVER_RECENT_MAX_PAGES = 3;
+export const DISCOVER_BACKFILL_MAX_PAGES = 5;
+export const DISCOVERY_REMOTE_CAP = 600; // headroom under MAX_TRACKED_REMOTES = 1000
+export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 25;
+
 // SEO quality bar (spec §6.4).
 export const INDEX_MIN_DESCRIPTION_CHARS = 40;
 export const INDEX_MIN_HISTORY_MS = 24 * HOUR;

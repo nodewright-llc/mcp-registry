@@ -1,14 +1,21 @@
 // The daily cron (17 3 * * *): roll yesterday's checks into `daily`, prune old
-// rows, recompute the indexable flag, and sync registry metadata for tracked
-// servers. All aggregation runs in SQL (window functions), so Worker CPU stays
-// low. External subrequests: only the registry sync, at most SYNC_MAX_PAGES
-// pages (each registryFetch retries at most 3 times, so <= 15 fetches).
+// rows, recompute the indexable flag, sync registry metadata for tracked
+// servers, and auto-discover new servers. All aggregation runs in SQL (window
+// functions), so Worker CPU stays low. External subrequests: registry sync
+// plus discovery, at most SYNC_MAX_PAGES + DISCOVER_RECENT_MAX_PAGES +
+// DISCOVER_BACKFILL_MAX_PAGES pages (each registryFetch retries at most 3
+// times, so <= 39 fetches).
 
 import { blockedReason } from "../../lib/health.mjs";
-import { capText, officialVendorsOf, publisherOf, registryFetch, serverOf, toListRelease } from "./core-bridge.mjs";
+import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, serverOf, toListRelease } from "./core-bridge.mjs";
+import { registryStatus, tierFor } from "./classify.mjs";
 import {
   CHECKS_RETENTION_DAYS,
   DAILY_RETENTION_DAYS,
+  DISCOVER_BACKFILL_MAX_PAGES,
+  DISCOVER_RECENT_MAX_PAGES,
+  DISCOVERY_MAX_NEW_SERVERS_PER_DAY,
+  DISCOVERY_REMOTE_CAP,
   INDEX_MIN_HISTORY_MS,
   RUNS_RETENTION_DAYS,
   SYNC_MAX_PAGES,
@@ -16,6 +23,7 @@ import {
 import { INDEXABLE_SQL } from "./db.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
+import { assignSlugs } from "./slug.mjs";
 
 const DAY_MS = 24 * 3600_000;
 
@@ -108,6 +116,14 @@ WHERE servers.name = json_extract(u.value, '$.name')`;
 export const INSERT_REMOTES_SQL = `INSERT OR IGNORE INTO remotes (server_name, url, transport, host, next_check_at)
 SELECT json_extract(value, '$.server_name'), json_extract(value, '$.url'), json_extract(value, '$.transport'),
        json_extract(value, '$.host'), json_extract(value, '$.next_check_at')
+FROM json_each(?1)`;
+
+export const INSERT_SERVERS_SQL = `INSERT OR IGNORE INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, added_at, meta_updated_at)
+SELECT json_extract(value, '$.name'), json_extract(value, '$.slug'), json_extract(value, '$.title'),
+       json_extract(value, '$.description'), json_extract(value, '$.publisher'), json_extract(value, '$.official'),
+       json_extract(value, '$.vendor_keys'), json_extract(value, '$.version'), json_extract(value, '$.repository_url'),
+       json_extract(value, '$.registry_updated_at'), json_extract(value, '$.tier'), json_extract(value, '$.added_at'),
+       json_extract(value, '$.meta_updated_at')
 FROM json_each(?1)`;
 
 export function vendorKeysText(name) {
@@ -231,6 +247,152 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   return { statements, pages, seen, updated: updates.length, remotesOffered: newRemotes.length, done };
 }
 
+const DISCOVER_META_KEYS = ["discover_recent_since", "discover_recent_cursor", "discover_backfill_cursor", "discover_last_run"];
+
+function nextCursorOf(body) {
+  const next = body?.metadata?.nextCursor;
+  return typeof next === "string" && next ? next : undefined;
+}
+
+async function walkRegistryPages(fetcher, query, maxPages, startCursor) {
+  const items = [];
+  let cursor = startCursor || undefined;
+  let pages = 0;
+  let done = false;
+  while (pages < maxPages) {
+    const body = await fetcher({ ...query, cursor });
+    pages++;
+    for (const item of Array.isArray(body?.servers) ? body.servers : []) items.push(item);
+    cursor = nextCursorOf(body);
+    if (!cursor) {
+      done = true;
+      break;
+    }
+  }
+  return { items, pages, cursor, done };
+}
+
+function discoverySkip(item, nowMs) {
+  const status = registryStatus(item);
+  if (status === "deleted" || status === "deprecated") return true;
+  const name = serverOf(item).name;
+  if (!name || isTestOrTemplateName(name)) return true;
+  const m = metadataOf(item);
+  if (m.remotes.length === 0) return true;
+  const tier = tierFor(item, nowMs);
+  return tier !== 1 && tier !== 2;
+}
+
+// Two capped registry walks that insert newly seen servers. Unknown servers
+// stay skipped by syncRegistry; this is the only path that adds them.
+export async function discoverServers(db, nowMs, { fetchPage } = {}) {
+  const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
+  const [metaRows, serverRows, aliasRows, remoteRows, remoteCount] = await Promise.all([
+    db.prepare(`SELECT key, value FROM meta WHERE key IN (${DISCOVER_META_KEYS.map((_, i) => `?${i + 1}`).join(", ")})`).bind(...DISCOVER_META_KEYS).all(),
+    db.prepare("SELECT name, slug FROM servers").all(),
+    db.prepare("SELECT old_slug FROM slug_aliases").all(),
+    db.prepare("SELECT url FROM remotes").all(),
+    db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
+  ]);
+  const meta = Object.fromEntries((metaRows.results ?? []).map((r) => [r.key, r.value]));
+  const trackedNames = new Set((serverRows.results ?? []).map((r) => r.name));
+  const takenSlugs = new Set([
+    ...(serverRows.results ?? []).map((r) => r.slug),
+    ...(aliasRows.results ?? []).map((r) => r.old_slug),
+  ]);
+  const trackedUrls = new Set((remoteRows.results ?? []).map((r) => r.url));
+  let remoteTotal = remoteCount?.n ?? 0;
+
+  const recentSince = meta.discover_recent_since || rfc3339(nowMs - 2 * DAY_MS);
+  const recent = await walkRegistryPages(
+    fetcher,
+    { version: "latest", limit: 100, updated_since: recentSince },
+    DISCOVER_RECENT_MAX_PAGES,
+    meta.discover_recent_cursor,
+  );
+  const backfill = await walkRegistryPages(
+    fetcher,
+    { version: "latest", limit: 100 },
+    DISCOVER_BACKFILL_MAX_PAGES,
+    meta.discover_backfill_cursor,
+  );
+
+  const candidates = [];
+  const seenNames = new Set();
+  for (const item of [...recent.items, ...backfill.items]) {
+    const name = serverOf(item).name;
+    if (!name || seenNames.has(name) || trackedNames.has(name) || discoverySkip(item, nowMs)) continue;
+    seenNames.add(name);
+    const remotes = metadataOf(item).remotes.filter((r) => !trackedUrls.has(r.url));
+    if (remotes.length === 0) continue;
+    candidates.push({ item, name, tier: tierFor(item, nowMs), remotes, meta: metadataOf(item) });
+  }
+  candidates.sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name));
+
+  const admitted = [];
+  let newServers = 0;
+  for (const c of candidates) {
+    if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY) break;
+    if (remoteTotal >= MAX_TRACKED_REMOTES) break;
+    if (c.tier === 2 && remoteTotal >= DISCOVERY_REMOTE_CAP) continue;
+    const remotes = [];
+    for (const r of c.remotes) {
+      if (trackedUrls.has(r.url)) continue;
+      if (remoteTotal + remotes.length >= MAX_TRACKED_REMOTES) break;
+      if (c.tier === 2 && remoteTotal + remotes.length >= DISCOVERY_REMOTE_CAP) break;
+      remotes.push(r);
+    }
+    if (remotes.length === 0) continue;
+    for (const r of remotes) trackedUrls.add(r.url);
+    remoteTotal += remotes.length;
+    admitted.push({ ...c, remotes });
+    newServers++;
+  }
+
+  const slugs = assignSlugs(admitted.map((c) => c.name), takenSlugs);
+  const nowIso = new Date(nowMs).toISOString();
+  const servers = admitted.map((c) => ({
+    name: c.name,
+    slug: slugs.get(c.name),
+    title: c.meta.title ?? null,
+    description: c.meta.description ?? null,
+    publisher: c.meta.publisher ?? null,
+    official: c.meta.official,
+    vendor_keys: c.meta.vendor_keys,
+    version: c.meta.version ?? null,
+    repository_url: c.meta.repository_url ?? null,
+    registry_updated_at: c.meta.registry_updated_at ?? null,
+    tier: c.tier,
+    added_at: nowIso,
+    meta_updated_at: nowIso,
+  }));
+  const newRemotes = admitted.flatMap((c) =>
+    c.remotes.map((r) => ({ server_name: c.name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso })),
+  );
+
+  const statements = [];
+  if (servers.length) statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify(servers)));
+  if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
+  statements.push(
+    db.prepare(
+      "INSERT OR REPLACE INTO meta (key, value) VALUES ('discover_recent_since', ?1), ('discover_recent_cursor', ?2), ('discover_backfill_cursor', ?3), ('discover_last_run', ?4)",
+    ).bind(
+      recent.done ? rfc3339(nowMs) : recentSince,
+      recent.done ? null : recent.cursor ?? null,
+      backfill.done ? null : backfill.cursor ?? null,
+      nowIso,
+    ),
+  );
+  return {
+    statements,
+    pages: recent.pages + backfill.pages,
+    recentPages: recent.pages,
+    backfillPages: backfill.pages,
+    inserted: servers.length,
+    remotesOffered: newRemotes.length,
+  };
+}
+
 export async function runDaily(db, options = {}) {
   const nowMs = (options.now ?? (() => Date.now()))();
   let sync = null;
@@ -241,9 +403,23 @@ export async function runDaily(db, options = {}) {
     // A registry outage must not stop the rollup and prune.
     syncError = err instanceof Error ? err.message : String(err);
   }
+  let discover = null;
+  let discoverError = null;
+  try {
+    discover = await discoverServers(db, nowMs, options);
+  } catch (err) {
+    // A discovery error must not stop the rollup, prune, or sync.
+    discoverError = err instanceof Error ? err.message : String(err);
+  }
   // Metadata first, so the indexable recompute sees it.
   const ready = await toolWatchReady(db);
-  const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
+  const statements = [...(sync?.statements ?? []), ...(discover?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
   await db.batch(statements);
-  return { sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done }, syncError, statements: statements.length };
+  return {
+    sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
+    syncError,
+    discover: discover && { pages: discover.pages, inserted: discover.inserted, remotesOffered: discover.remotesOffered },
+    discoverError,
+    statements: statements.length,
+  };
 }
