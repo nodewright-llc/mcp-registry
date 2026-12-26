@@ -73,8 +73,8 @@ function isMainModule() {
 
 const README_URL = "https://github.com/nodewright-llc/mcp-registry#readme";
 
-function printHelp() {
-  process.stdout.write(
+function printHelp(stream = process.stdout) {
+  stream.write(
     [
       "NodeWright MCP Registry",
       "Read-only MCP server for searching the official MCP Registry.",
@@ -98,6 +98,12 @@ function handleCliFlags(argv) {
   if (argv.includes("--version")) {
     process.stdout.write(`${readPackageVersion()}\n`);
     process.exit(0);
+  }
+  const unknown = argv.find((arg) => arg.startsWith("-"));
+  if (unknown) {
+    process.stderr.write(`nodewright-mcp-registry: unknown flag: ${unknown}\n`);
+    printHelp(process.stderr);
+    process.exit(1);
   }
 }
 

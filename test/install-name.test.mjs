@@ -67,6 +67,13 @@ test("README, llms-install.md, and hosted landing JSON use one install name", as
   assert.doesNotMatch(landing.install.claudeCode, / http nodewright /);
 });
 
+test("README does not claim published 0.4.0 already has --help or --version", () => {
+  const readme = readRepo("README.md");
+  assert.doesNotMatch(readme, /nodewright-mcp-registry@0\.4\.0 --help` prints/);
+  assert.match(readme, /Published 0\.4\.0 waits silently/);
+  assert.match(readme, /arrive in the next release/);
+});
+
 test("the README llms-install.md link opens a file that npm ships or GitHub hosts", () => {
   const readme = readRepo("README.md");
   const packed = packedFiles();

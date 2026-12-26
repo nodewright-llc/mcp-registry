@@ -122,7 +122,7 @@ Run the same five tools on your own machine over stdio. Nothing is collected in 
 npx -y nodewright-mcp-registry@0.4.0
 ```
 
-That command is meant to be started by an MCP client. If you run it in a terminal, it waits for a client on stdin and prints a one-line note on stderr. `npx -y nodewright-mcp-registry@0.4.0 --help` prints short usage, and `--version` prints the version.
+That command is meant to be started by an MCP client. Published 0.4.0 waits silently if you run it in a terminal. `--help`, `--version`, and a one-line stderr note when stdin is a terminal arrive in the next release.
 
 MCP client config:
 
