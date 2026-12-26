@@ -2,7 +2,7 @@
 
 The hosted endpoint at https://mcp.nodewright.com/mcp records one aggregate data point per `tools/call` in [Cloudflare Workers Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/) (free on the Workers free plan). This shows which tools are called, which calls return nothing, and how fast they answer. Search query text is not stored.
 
-Only the hosted Worker records anything. The npm package (`npx nodewright-mcp-registry`), the stdio server, and the local Node runner (`node remote/node.mjs`) collect nothing.
+Only the hosted Worker records anything. The npm package (`npx nodewright-mcp-registry@0.3.0`), the stdio server, and the local Node runner (`node remote/node.mjs`) collect nothing.
 
 ## What is recorded
 

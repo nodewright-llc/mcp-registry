@@ -1,6 +1,7 @@
 // The Cursor plugin mcp.json launches this package with npx. The pin must be
-// an exact published-style semver, and it must not be newer than package.json
-// because npm latest can lag the repo version until Ryan publishes.
+// an exact published-style semver, no newer than package.json, and present in
+// the checked-in published-versions list. package.json can be ahead of npm
+// until Ryan publishes.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -8,7 +9,16 @@ import test from "node:test";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const mcp = JSON.parse(readFileSync(new URL("../mcp.json", import.meta.url), "utf8"));
+const published = JSON.parse(readFileSync(new URL("./fixtures/published-versions.json", import.meta.url), "utf8"));
 const EXACT_PIN = /^nodewright-mcp-registry@(\d+)\.(\d+)\.(\d+)$/;
+const UNPINNED_NPX = /npx(?: -y)? nodewright-mcp-registry(?!@\d+\.\d+\.\d+)/;
+const EXAMPLE_FILES = [
+  "../README.md",
+  "../docs/PRODUCT.md",
+  "../docs/analytics.md",
+  "../remote/site-pages.mjs",
+  "../mcp.json",
+];
 
 function parts(version) {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
@@ -25,7 +35,7 @@ function compareSemver(left, right) {
   return 0;
 }
 
-test("mcp.json pins npx to an exact version no newer than package.json", () => {
+test("mcp.json pins npx to an exact published version no newer than package.json", () => {
   const server = mcp.mcpServers?.["mcp-registry"];
   assert.equal(server?.command, "npx");
   assert.equal(server.args?.[0], "-y");
@@ -36,4 +46,16 @@ test("mcp.json pins npx to an exact version no newer than package.json", () => {
     compareSemver(pinned, pkg.version) <= 0,
     `mcp.json pin ${pinned} is newer than package.json ${pkg.version}`,
   );
+  assert.ok(Array.isArray(published.versions) && published.versions.length > 0, "published versions list is empty");
+  assert.ok(
+    published.versions.includes(pinned),
+    `mcp.json pin ${pinned} is not in test/fixtures/published-versions.json`,
+  );
+});
+
+test("stdio install examples pin the published npm version", () => {
+  for (const file of EXAMPLE_FILES) {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.doesNotMatch(text, UNPINNED_NPX, `${file} has an unpinned npx nodewright-mcp-registry example`);
+  }
 });

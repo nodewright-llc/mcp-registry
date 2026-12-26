@@ -112,7 +112,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --require-hashes -r .github/mcp-security-scanner-requirements.txt
-          python -m pip install --no-deps "git+https://github.com/sidhpurwala-huzaifa/mcp-security-scanner.git@${MCP_SCANNER_SHA}"
+          python -m pip install --no-deps --no-build-isolation "git+https://github.com/sidhpurwala-huzaifa/mcp-security-scanner.git@${MCP_SCANNER_SHA}"
 
       - name: Scan the local Worker only
         run: |
@@ -153,29 +153,7 @@ jobs:
           fi
           mcp-scan scan --url "${MCP_SCAN_URL}" --transport http --probe-level safe --fail-on never --format json --output mcp-scan-safe.json --timeout 20
           mcp-scan scan --url "${MCP_SCAN_URL}" --transport http --probe-level active --i-have-authorization --fail-on never --format json --output mcp-scan-active.json --timeout 20
-          python3 - <<'PY'
-          import json
-          for name in ("safe", "active"):
-              path = f"mcp-scan-{name}.json"
-              try:
-                  report = json.load(open(path, encoding="utf-8"))
-              except FileNotFoundError:
-                  raise SystemExit(f"{name} scan never wrote a report; the Worker was not reached.")
-              target = str(report.get("target") or "")
-              if "127.0.0.1" not in target and "localhost" not in target:
-                  raise SystemExit(f"{name} report target is not local: {target}")
-              findings = report.get("findings") or []
-              if not findings:
-                  raise SystemExit(f"{name} scan ran 0 checks.")
-              ids = {finding.get("id") for finding in findings}
-              if "BASE-01" not in ids:
-                  raise SystemExit(f"{name} scan never fingerprinted the Worker.")
-              print(f"{name} summary:", report.get("summary"), "checks:", len(findings))
-              for finding in findings:
-                  status = finding.get("status")
-                  if status in ("fail", "error"):
-                      print(f"  {finding.get('id')} {status} {finding.get('severity')} {finding.get('title')}")
-          PY
+          node .github/check-mcp-scan-reports.mjs mcp-scan-safe.json mcp-scan-active.json
 
       - name: Save scanner reports
         if: always()

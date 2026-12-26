@@ -25,7 +25,12 @@ test("security scan pins TraceLamp, the MCP scanner, Wrangler, and actions", () 
   assert.match(yml, /extracting it here would overwrite this repo's README/);
   assert.match(yml, /MCP_SCANNER_SHA:\s*"308f353bfdf0827b5590fac4379dd3df34e46d18"/);
   assert.match(yml, /pip install --require-hashes -r \.github\/mcp-security-scanner-requirements\.txt/);
-  assert.match(yml, /--no-deps "git\+https:\/\/github.com\/sidhpurwala-huzaifa\/mcp-security-scanner\.git@\$\{MCP_SCANNER_SHA\}"/);
+  assert.match(yml, /--no-deps --no-build-isolation "git\+https:\/\/github.com\/sidhpurwala-huzaifa\/mcp-security-scanner\.git@\$\{MCP_SCANNER_SHA\}"/);
+  const requirements = readFileSync(new URL("../.github/mcp-security-scanner-requirements.txt", import.meta.url), "utf8");
+  assert.match(requirements, /setuptools==84\.2\.1/);
+  assert.match(requirements, /wheel==0\.48\.0/);
+  assert.match(requirements, /packaging==26\.4/);
+  assert.match(requirements, /--hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2/);
   assert.doesNotMatch(yml, /pip install --upgrade pip/);
   assert.match(yml, /WRANGLER_VERSION:\s*"4\.177\.0"/);
   assert.match(yml, /wrangler@\$\{WRANGLER_VERSION\}/);
@@ -43,8 +48,11 @@ test("MCP scanner targets only the local Worker preview", () => {
   assert.match(yml, /Refusing production scanner target/);
   assert.doesNotMatch(yml, /mcp\.nodewright\.com/);
   assert.doesNotMatch(yml, /--remote/);
-  assert.match(yml, /scan ran 0 checks/);
-  assert.match(yml, /never fingerprinted the Worker/);
+  assert.match(yml, /node \.github\/check-mcp-scan-reports\.mjs mcp-scan-safe\.json mcp-scan-active\.json/);
+  const checker = readFileSync(new URL("../.github/check-mcp-scan-reports.mjs", import.meta.url), "utf8");
+  assert.match(checker, /scan ran 0 checks/);
+  assert.match(checker, /never fingerprinted the Worker/);
+  assert.match(checker, /BASE-01 status is \$\{base\.status\}, not pass/);
   assert.match(yml, /if: always\(\)/);
 });
 

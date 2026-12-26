@@ -87,7 +87,7 @@ Safe scan: 5 failed, 3 errors, 5 passed, 16 skipped. Active scan: same 5 failure
 
 ## What was fixed
 
-1. `mcp.json` now launches `npx -y nodewright-mcp-registry@0.3.0`, the current npm release. A test checks that the pin is exact semver and no newer than `package.json`.
+1. `mcp.json` now launches `npx -y nodewright-mcp-registry@0.3.0`, the current npm release. A test checks that the pin is exact semver, no newer than `package.json`, and listed in `test/fixtures/published-versions.json`. Add `0.4.0` to that list after Ryan publishes it. README, product, analytics, and the live privacy page use the same pin.
 2. `docs/feed-signing.md` still tells operators to generate a PKCS#8 PEM and never commit it, without repeating the PEM header string that secret scanners match.
 3. TraceLamp ignore comments mark Node process-spawn imports in the npm launcher and tests, and the D1 SQL method, as reviewed false positives so CI can fail on new high findings.
 
@@ -98,7 +98,7 @@ Public tool names, arguments, and result shapes are unchanged. Production deploy
 Pull requests run `.github/workflows/security-scan.yml`:
 
 - TraceLamp `0.2.0`, archive checksum pinned, SARIF and JSON saved as a 7-day artifact, job fails on high or critical findings.
-- mcp-security-scanner at the commit above, against `http://127.0.0.1:8787/mcp` only. pip and the scanner dependencies are installed from a hashed requirements file. Reports are saved as a 7-day artifact. The job fails if the local Worker does not start, the target is not loopback, or the scan ran 0 checks. Scanner findings that this public API accepts by design do not fail the job.
+- mcp-security-scanner at the commit above, against `http://127.0.0.1:8787/mcp` only. pip, setuptools, wheel, packaging, and the scanner dependencies are installed from a hashed requirements file. The git install uses `--no-build-isolation` so the build backend stays on those hashes. Reports are saved as a 7-day artifact. The job fails if the local Worker does not start, the target is not loopback, the scan ran 0 checks, or BASE-01 is not `pass`. Scanner findings that this public API accepts by design do not fail the job.
 
 The job uses `contents: read` and no secrets. Code scanning upload needs `security-events: write`, so SARIF is stored as an artifact instead. Existing workflows `deploy-workers`, `rollback-workers`, and npm publish are unchanged.
 

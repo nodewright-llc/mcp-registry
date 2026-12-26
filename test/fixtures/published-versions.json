@@ -1,0 +1,4 @@
+{
+  "_comment": "Add 0.4.0 after Ryan publishes it. mcp.json may only pin a version in this list.",
+  "versions": ["0.3.0"]
+}
