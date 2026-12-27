@@ -206,8 +206,8 @@ SELECT json_extract(value, '$.name'), json_extract(value, '$.slug'), json_extrac
        json_extract(value, '$.meta_updated_at')
 FROM json_each(?1)`;
 
-export function vendorKeysText(name) {
-  const keys = officialVendorsOf(name);
+export function vendorKeysText(name, repositoryUrl) {
+  const keys = officialVendorsOf(name, repositoryUrl);
   return keys.length ? `,${keys.join(",")},` : "";
 }
 
@@ -215,12 +215,13 @@ export function vendorKeysText(name) {
 export function metadataOf(item) {
   const release = toListRelease(item);
   const publisher = publisherOf(release.name);
-  const vendorKeys = vendorKeysText(release.name);
+  const vendorKeys = vendorKeysText(release.name, serverOf(item).repository?.url);
   return {
     name: release.name,
     title: release.title,
     description: release.description,
     publisher: capText(publisher ? publisher.label : null),
+    ...(release.repoOwnerMatch === false && { repoOwnerMatch: false }),
     official: vendorKeys ? 1 : 0,
     vendor_keys: vendorKeys,
     version: release.version,
