@@ -30,6 +30,7 @@ import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-s
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
 import { buildMapModel, publicMapJson } from "./map-data.mjs";
+import { faviconResponse } from "./map-favicon.mjs";
 import { MAP_JS, renderMap } from "./map-page.mjs";
 import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -320,6 +321,9 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     const body = publicKey ? `${publicKey}\n` : "unsigned\n";
     return respond(body, { type: "text/plain; charset=utf-8", maxAge: 300, cors: true });
   }
+
+  const favicon = /^\/status\/map\/favicon\/([^/]+)$/.exec(path);
+  if (favicon) return faviconResponse(favicon[1]);
 
   const db = env?.STATUS_DB;
   if (!db) return respond(renderError(), { status: 503, extra: { "retry-after": "300" } });

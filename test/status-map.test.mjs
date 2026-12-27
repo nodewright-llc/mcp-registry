@@ -200,6 +200,35 @@ test("map HTML escapes hostile titles, has search, add-server, and social tags",
   assert.match(overview, /Ecosystem Map/);
 });
 
+test("map uses validated remote or namespace icons and provides accessible details", () => {
+  const model = buildMapModel({
+    nowMs: NOW,
+    servers: [
+      { name: "com.example/demo", slug: "demo", title: "Demo Star", remotes: [{ host: "api.example.com" }, { host: "ignored.example" }] },
+      { name: "app.linear/demo", slug: "linear" },
+      { name: "com.stripe/demo", slug: "stripe" },
+      { name: "io.github.example/demo", slug: "github" },
+      { name: "app.example/bad", slug: "bad", remotes: [{ host: 'bad.example" onerror="alert(1)' }] },
+      { name: "app.example/path", slug: "path", remotes: [{ host: "bad.example/path" }] },
+    ],
+  });
+  const { html } = renderMap({ model, nowMs: NOW });
+  assert.deepEqual([...html.matchAll(/<img src="\/status\/map\/favicon\/([^"]+)" loading="lazy" decoding="async" alt=""/g)].map(m => m[1]).sort(),
+    ["api.example.com", "github.com", "linear.app", "stripe.com"]);
+  assert.doesNotMatch(html, /bad\.example|ignored\.example|\son\w+\s*=/i);
+  assert.match(html, /<span hidden>DS<\/span>/);
+  assert.match(html, /document\.addEventListener\("error", [^\n]+, true\)/);
+  assert.match(html, /data-title="Demo Star" data-id="com.example\/demo" data-host="api.example.com"/);
+  assert.match(html, /data-category="[^"]+" data-uptime="n\/a" data-latency="n\/a"/);
+  assert.match(html, /<button class="category">/);
+  assert.match(html, /Back to all categories/);
+  assert.match(html, /id="map-tip" hidden role="tooltip"/);
+  assert.match(html, /<dialog id="drawer"/);
+  assert.match(html, /id="copy"[^>]*>Copy/);
+  assert.match(html, /View status page/);
+  assert.doesNotMatch(JSON.stringify(publicMapJson(model, "")), /remoteHost|api\.example\.com|bad\.example/);
+});
+
 test("sitemap-status.xml lists /status/map", () => {
   const xml = sitemapStatus([]);
   assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/map<\/loc>/);
@@ -216,6 +245,9 @@ test("GET /status/map and /status/api/map.json return every visible server witho
   const hash = createHash("sha256").update(script).digest("base64");
   const directives = page.res.headers.get("content-security-policy").split("; ");
   assert.equal(directives.find((item) => item.startsWith("script-src ")), `script-src 'sha256-${hash}'`);
+  assert.ok(directives.includes("img-src 'self' data:"));
+  assert.equal(page.body.match(/<script>/g).length, 1);
+  assert.ok(page.body.includes("/status/map/favicon/mcp.figma.com"));
   assert.match(page.body, /Live MCP Ecosystem Map/);
   assert.match(page.body, /Find an MCP server/);
   assert.match(page.body, /\+ Add a server/);
@@ -272,4 +304,44 @@ test("map.json is not capped at 500 servers", { skip }, async () => {
   const html = (await get(d, "/status/map")).body;
   assert.match(html, /Live MCP Ecosystem Map: 501 Monitored MCP Servers/);
   assert.match(html, /href="\/status\/com-example--s500"/);
+});
+
+test("map favicon proxy always answers 200 with an image and never fetches a caller URL", async () => {
+  const { faviconResponse, isFaviconHost } = await import("../status/src/map-favicon.mjs");
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    globalThis.fetch = async (url) => {
+      calls.push(String(url));
+      if (String(url).includes("icons.duckduckgo.com/ip3/linear.app.ico")) {
+        return new Response(new Uint8Array([0, 0, 1, 0, 1, 0]), { status: 200, headers: { "content-type": "image/x-icon" } });
+      }
+      if (String(url).includes("icons.duckduckgo.com")) return new Response("missing", { status: 404 });
+      if (String(url).includes("google.com/s2/favicons?domain=askgina.ai")) {
+        return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]), { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("missing", { status: 404, headers: { "content-type": "text/html" } });
+    };
+    const hit = await faviconResponse("linear.app");
+    assert.equal(hit.status, 200);
+    assert.equal(hit.headers.get("content-type"), "image/x-icon");
+    const fallbackIcon = await faviconResponse("askgina.ai");
+    assert.equal(fallbackIcon.status, 200);
+    assert.equal(fallbackIcon.headers.get("content-type"), "image/png");
+    const missing = await faviconResponse("no-icon.example");
+    assert.equal(missing.status, 200);
+    assert.equal(missing.headers.get("content-type"), "image/png");
+    assert.equal((await missing.arrayBuffer()).byteLength, 64);
+    const before = calls.length;
+    const bad = await faviconResponse("127.0.0.1");
+    assert.equal(bad.status, 200);
+    const bad2 = await faviconResponse("evil.example/../../x");
+    assert.equal(bad2.status, 200);
+    assert.equal(calls.length, before, "invalid hosts must not trigger a fetch");
+    assert.ok(calls.every((u) => u.startsWith("https://icons.duckduckgo.com/ip3/") || u.startsWith("https://www.google.com/s2/favicons?domain=")));
+    assert.equal(isFaviconHost("linear.app"), true);
+    assert.equal(isFaviconHost("localhost"), false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

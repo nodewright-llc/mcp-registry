@@ -31,6 +31,7 @@ export function addCount(counts, state) {
 export function compactMapServer(server, health = {}) {
   return {
     slug: server.slug,
+    remoteHost: server.remotes?.[0]?.host,
     title: server.title ?? null,
     name: server.name,
     state: mapState(server.state),
