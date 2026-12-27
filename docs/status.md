@@ -10,7 +10,7 @@ endpoints of a curated set of MCP Registry servers answer.
   Registry, for servers in `status/tracked.json` and servers a discovery
   slice later discovers. Never arbitrary URLs. Discovery runs every 15
   minutes and skips `deleted`, `deprecated`, package-only, test/template
-  names, and servers `tierFor` rejects; it adds tier 1 and tier 2 servers up
+  names, and servers `tierFor` rejects; it adds tier 1, tier 2, and tier 3 servers up
   to 40,000 tracked remotes, at most 1,000 new servers per UTC day
   (`discover_day`, `discover_day_count`). Each slice walks at most 3 recent
   pages and 12 backfill pages. Newly discovered remotes get `next_check_at`

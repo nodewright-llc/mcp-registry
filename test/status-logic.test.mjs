@@ -77,6 +77,7 @@ test("classify: auth challenges and 2xx are ok; timeouts, unreachable and 5xx fa
   assert.equal(classify(r("timeout")), "fail");
   assert.equal(classify(r("unreachable")), "fail");
   assert.equal(classify(r("ssl_error")), "fail");
+  assert.equal(classify(r("ssl_expired")), "fail");
   assert.equal(classify(r("dns_error")), "fail");
   assert.equal(classify(r("oauth_broken", 401)), "ok");
   assert.equal(classify(r("mcp_error", 200)), "unexpected");

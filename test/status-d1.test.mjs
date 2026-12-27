@@ -643,7 +643,8 @@ test("discovery skips deleted, deprecated, package-only, test-name, and tierFor-
     metadata: {},
   });
   await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name <> 'io.github.acme/undocumented'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'io.github.acme/undocumented'").get().tier, 3);
 });
 
 test("discovery does not modify an already tracked server", { skip }, async () => {

@@ -249,31 +249,57 @@ function addedRequired(previous, next) {
   return (Array.isArray(next) ? next : []).filter((name) => !before.has(name));
 }
 
+function schemaKey(event, side) {
+  const rec = event.fieldHashes?.inputSchema;
+  if (!rec) return null;
+  return side === "previous" ? rec.previous ?? null : rec.hash ?? null;
+}
+
+// Rename only when one removed tool and one added tool share the same input
+// schema hash. Any other remove+add pair stays removed + added.
+function renamePairs(events) {
+  const removed = events.filter((event) => event.changeType === "removed");
+  const added = events.filter((event) => event.changeType === "added");
+  const usedAdded = new Set();
+  const renamedRemoved = new Set();
+  const renamedAdded = new Set();
+  for (const gone of removed) {
+    const key = schemaKey(gone, "previous");
+    if (!key) continue;
+    const matches = added.filter((item) => !usedAdded.has(item.toolName) && schemaKey(item, "next") === key);
+    if (matches.length !== 1) continue;
+    const only = matches[0];
+    const rivals = removed.filter((item) => item.toolName !== gone.toolName && schemaKey(item, "previous") === key);
+    if (rivals.length > 0) continue;
+    usedAdded.add(only.toolName);
+    renamedRemoved.add(gone.toolName);
+    renamedAdded.add(only.toolName);
+  }
+  return { renamedRemoved, renamedAdded };
+}
+
 // breaking: tool removed, tool renamed, or a new required input on an existing
 // tool. non-breaking: tool added, optional parameter, description-only change.
 export function classifyDiffEvents(events) {
   const list = Array.isArray(events) ? events : [];
-  const removed = list.filter((event) => event.changeType === "removed");
-  const added = list.filter((event) => event.changeType === "added");
-  // Name is part of the tool hash, so a rename is a remove plus an add in the
-  // same list diff. A lone add stays non-breaking.
-  const renamed = removed.length > 0 && added.length > 0;
+  const { renamedRemoved, renamedAdded } = renamePairs(list);
   return list.map((event) => {
     let impact = "non-breaking";
     let impactReason = event.changeType;
     if (event.changeType === "removed") {
       impact = "breaking";
-      impactReason = renamed ? "renamed" : "removed";
-    } else if (event.changeType === "added" && renamed) {
+      impactReason = renamedRemoved.has(event.toolName) ? "renamed" : "removed";
+    } else if (event.changeType === "added" && renamedAdded.has(event.toolName)) {
       impact = "breaking";
       impactReason = "renamed";
-    } else if (
-      event.changeType === "changed" &&
-      Array.isArray(event.previousRequired) &&
-      addedRequired(event.previousRequired, event.required).length > 0
-    ) {
-      impact = "breaking";
-      impactReason = "required_param";
+    } else if (event.changeType === "changed" && event.fields?.includes("inputSchema")) {
+      const grew = Array.isArray(event.previousRequired)
+        ? addedRequired(event.previousRequired, event.required).length > 0
+        : (event.required ?? []).length > 0;
+      if (grew) {
+        impact = "breaking";
+        impactReason = "required_param";
+      }
     }
     return { ...event, impact, impactReason };
   });
@@ -309,10 +335,14 @@ function storedToolList(toolsJson) {
   return { tools: null, skipped: false };
 }
 
+function storedRequiredMissing(toolsJson) {
+  const previous = storedToolList(toolsJson);
+  if (!previous.tools) return false;
+  return previous.tools.some((tool) => !Array.isArray(tool?.required));
+}
+
 export function planToolWrite(remote, snapshot, checkedAt) {
   if (!snapshot?.listHash || !Array.isArray(snapshot.tools)) return null;
-  // Same hash: nothing to record, and the stored list is left as it is.
-  if (remote.list_hash === snapshot.listHash) return null;
   const tools = snapshot.tools
     .filter((tool) => tool && typeof tool.name === "string" && typeof tool.hash === "string")
     .map((tool) => ({
@@ -321,6 +351,23 @@ export function planToolWrite(remote, snapshot, checkedAt) {
       fields: sanitizeFields(tool.fields),
       required: Array.isArray(tool.required) ? requiredParamNames({ required: tool.required }) : [],
     }));
+  // Same hash: backfill required names on a legacy snapshot, otherwise leave
+  // the stored list as it is.
+  if (remote.list_hash === snapshot.listHash) {
+    if (!storedRequiredMissing(remote.tools_json)) return null;
+    return {
+      state: {
+        id: remote.id,
+        spec_version: snapshot.specVersion,
+        tool_count: snapshot.toolCount,
+        list_hash: snapshot.listHash,
+        tools_json: JSON.stringify(tools),
+        tools_checked_at: checkedAt,
+      },
+      snapshot: null,
+      changes: [],
+    };
+  }
   const state = {
     id: remote.id,
     spec_version: snapshot.specVersion,
@@ -543,7 +590,8 @@ export function transportHint(err, signal) {
   const timedOut = signal?.aborted || err?.name === "TimeoutError" || err?.timedOut;
   if (timedOut) return "timeout";
   const text = `${err?.message ?? ""} ${err?.cause?.message ?? ""} ${err?.cause?.code ?? ""} ${err?.code ?? ""}`.toLowerCase();
-  if (/cert|ssl|tls|expired|unable to verify/.test(text)) return "ssl_error";
+  if (/expired/.test(text) && /cert|ssl|tls/.test(text)) return "ssl_expired";
+  if (/cert|ssl|tls|unable to verify/.test(text)) return "ssl_error";
   if (/enotfound|eai_again|dns|getaddrinfo|nxdomain|name not resolved|err_name_not_resolved/.test(text)) return "dns_error";
   return "unreachable";
 }
@@ -812,6 +860,7 @@ async function watchOne(url, transport, options) {
       userAgent: options.userAgent,
       timeoutMs: options.timeoutMs,
       signal: options.signal,
+      optouts: options.optouts,
     });
     if (oauth.broken) outcome.authHint = "oauth_broken";
   }

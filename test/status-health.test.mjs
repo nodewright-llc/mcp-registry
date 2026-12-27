@@ -6,18 +6,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  HOURLY_PROBE_BUDGET,
   MAX_FETCHES_PER_RUN,
   MAX_OAUTH_FETCHES_PER_REMOTE,
   MAX_PER_HOST_PER_RUN,
   MAX_PROBES_PER_RUN,
   PROBE_CONCURRENCY,
+  TIER1_REMOTE_CAP,
+  TIER2_REMOTE_CAP,
   TIER_INTERVAL_MS,
 } from "../status/src/config.mjs";
+import { tierFor } from "../status/src/classify.mjs";
 import { failureReason, uptimePercent } from "../status/src/failure.mjs";
 import { checkOAuthDiscovery, validateAuthServer, validateProtectedResource } from "../status/src/oauth.mjs";
 import { selectBatch } from "../status/src/scheduler.mjs";
 import { classify } from "../status/src/state.mjs";
-import { diffToolLists, hashToolList, transportHint } from "../status/src/tool-watch.mjs";
+import { diffToolLists, hashToolList, planToolWrite, transportHint } from "../status/src/tool-watch.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 import { getRemoteStats, summaryHealth } from "../status/src/db.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
@@ -33,7 +37,15 @@ async function withFetch(handler, fn) {
   const original = globalThis.fetch;
   globalThis.fetch = async (url, init = {}) => {
     calls.push({ url: String(url), init, method: init.method });
-    return handler(String(url), init);
+    if (init.signal?.aborted) throw new DOMException("timeout", "TimeoutError");
+    const pending = Promise.resolve(handler(String(url), init));
+    if (!init.signal) return pending;
+    return Promise.race([
+      pending,
+      new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => reject(new DOMException("timeout", "TimeoutError")), { once: true });
+      }),
+    ]);
   };
   try {
     return { result: await fn(), calls };
@@ -130,17 +142,19 @@ test("OAuth discovery: valid metadata is accepted; invalid JSON or URLs are brok
 });
 
 test("every plain failure reason maps from stored probe columns", () => {
-  assert.equal(failureReason({ last_auth_hint: "ssl_error" }, "down"), "SSL expired");
+  assert.equal(failureReason({ last_auth_hint: "ssl_expired" }, "down"), "SSL expired");
+  assert.equal(failureReason({ last_auth_hint: "ssl_error" }, "down"), "TLS / SSL error");
   assert.equal(failureReason({ last_auth_hint: "http_error", last_http_status: 503 }, "down"), "HTTP 5xx");
   assert.equal(failureReason({ last_auth_hint: "oauth_broken", last_http_status: 401 }, "up"), "Broken OAuth config");
   assert.equal(failureReason({ last_auth_hint: "mcp_error", last_http_status: 200 }, "degraded"), "MCP handshake error");
   assert.equal(failureReason({ last_auth_hint: "timeout" }, "down"), "Timeout");
   assert.equal(failureReason({ last_auth_hint: "dns_error" }, "down"), "DNS / dead domain");
-  assert.equal(failureReason({ last_auth_hint: "unreachable" }, "down"), "DNS / dead domain");
+  assert.equal(failureReason({ last_auth_hint: "unreachable" }, "down"), "Connection failed");
   assert.equal(failureReason({ last_auth_hint: "oauth", last_http_status: 401 }, "up"), null);
   assert.equal(failureReason({ last_auth_hint: "open", last_http_status: 200 }, "up"), null);
   assert.equal(classify({ authHint: "ssl_error" }), "fail");
-  assert.equal(transportHint(new Error("certificate has expired"), null), "ssl_error");
+  assert.equal(transportHint(new Error("certificate has expired"), null), "ssl_expired");
+  assert.equal(transportHint(new Error("tls handshake failed"), null), "ssl_error");
   assert.equal(transportHint(Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }), null), "dns_error");
   assert.equal(uptimePercent(9, 10), 90);
   assert.equal(uptimePercent(0, 0), null);
@@ -230,4 +244,155 @@ test("7d/30d uptime and latency roll up from checks and daily without a new tabl
   assert.equal(body.servers[0].latency_ms, 120);
   assert.equal(body.servers[0].failure_reason, null);
   assert.equal(body.servers[0].slug, "com-example--mcp");
+});
+
+function registryItem(name, extra = {}) {
+  return {
+    server: {
+      name,
+      title: extra.title === undefined ? "T" : extra.title,
+      description: extra.description === undefined ? "D" : extra.description,
+      version: "1.0.0",
+      repository: extra.repo === null ? undefined : { url: extra.repo ?? "https://github.com/o/r", source: "github" },
+      remotes: extra.remotes ?? [{ type: "streamable-http", url: "https://tier.example.com/mcp" }],
+    },
+    _meta: { "io.modelcontextprotocol.registry/official": { status: extra.status ?? "active", updatedAt: extra.updatedAt ?? "2026-11-01T00:00:00Z" } },
+  };
+}
+
+test("tier assignment routes verified, active, and long-tail remotes and fits the hourly budget", () => {
+  const now = Date.parse("2026-12-12T00:00:00Z");
+  assert.equal(tierFor(registryItem("com.stripe/mcp"), now), 1);
+  assert.equal(tierFor(registryItem("io.github.a/tool"), now), 2);
+  assert.equal(tierFor(registryItem("io.github.a/old", { updatedAt: "2026-01-01T00:00:00Z" }), now), 3);
+  assert.equal(tierFor(registryItem("io.github.a/bare", { repo: null }), now), 3);
+  const tier1Hour = TIER1_REMOTE_CAP * (60 / 10);
+  const tier2Hour = TIER2_REMOTE_CAP;
+  assert.equal(HOURLY_PROBE_BUDGET, 4400);
+  assert.ok(tier1Hour + tier2Hour < HOURLY_PROBE_BUDGET, `${tier1Hour + tier2Hour} hourly probes`);
+  assert.ok(HOURLY_PROBE_BUDGET - (tier1Hour + tier2Hour) >= 400, "headroom remains for tier 3 and retries");
+});
+
+test("legacy baselines backfill required names and treat a newly required input as breaking", () => {
+  const legacy = [{ name: "alpha", hash: "a".repeat(64), fields: { name: "b".repeat(64), description: "c".repeat(64), inputSchema: "d".repeat(64), outputSchema: "e".repeat(64), annotations: "f".repeat(64) } }];
+  const next = hashToolList([{ name: "alpha", description: "a", inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } }]);
+  const events = diffToolLists(legacy, next.tools);
+  assert.equal(events.find((e) => e.toolName === "alpha").impact, "breaking");
+  assert.equal(events.find((e) => e.toolName === "alpha").impactReason, "required_param");
+  const backfill = planToolWrite(
+    { id: 1, server_name: "com.example/mcp", list_hash: next.listHash, tools_json: JSON.stringify(legacy) },
+    { specVersion: "2026-07-28", ...next },
+    "2026-12-17T00:00:00.000Z",
+  );
+  assert.ok(backfill);
+  assert.deepEqual(JSON.parse(backfill.state.tools_json)[0].required, ["q"]);
+  assert.equal(backfill.changes.length, 0);
+});
+
+test("removing one tool and adding unrelated tools is not labeled renamed", () => {
+  const base = hashToolList([
+    { name: "alpha", description: "a", inputSchema: { type: "object", properties: { q: { type: "string" } } } },
+  ]);
+  const next = hashToolList([
+    { name: "gamma", description: "g", inputSchema: { type: "object", properties: { z: { type: "number" } } } },
+    { name: "delta", description: "d", inputSchema: { type: "object", properties: { n: { type: "boolean" } } } },
+  ]);
+  const events = diffToolLists(base.tools, next.tools);
+  assert.equal(events.find((e) => e.toolName === "alpha").impactReason, "removed");
+  assert.equal(events.find((e) => e.toolName === "alpha").impact, "breaking");
+  assert.equal(events.find((e) => e.toolName === "gamma").impactReason, "added");
+  assert.equal(events.find((e) => e.toolName === "gamma").impact, "non-breaking");
+  assert.equal(events.find((e) => e.toolName === "delta").impactReason, "added");
+  assert.equal(events.find((e) => e.toolName === "delta").impact, "non-breaking");
+});
+
+test("OAuth discovery treats hanging bodies, 429, 502, non-JSON, and missing advertised AS metadata as broken", async () => {
+  const hanging = await withFetch(
+    () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "application/json" } }),
+    () => checkOAuthDiscovery("https://mcp.example.com/mcp", { timeoutMs: 40 }),
+  );
+  assert.equal(hanging.result.broken, true);
+
+  for (const status of [429, 502]) {
+    const failed = await withFetch(() => new Response("no", { status }), () => checkOAuthDiscovery("https://mcp.example.com/mcp"));
+    assert.equal(failed.result.broken, true, String(status));
+  }
+
+  const nonJson = await withFetch(() => new Response("<html>nope</html>", { status: 200 }), () => checkOAuthDiscovery("https://mcp.example.com/mcp"));
+  assert.equal(nonJson.result.broken, true);
+
+  const missingAs = await withFetch((url) => {
+    if (url.includes("oauth-protected-resource")) {
+      return new Response(JSON.stringify({ resource: "https://mcp.example.com/mcp", authorization_servers: ["https://auth.example.com"] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("missing", { status: 404 });
+  }, () => checkOAuthDiscovery("https://mcp.example.com/mcp"));
+  assert.equal(missingAs.result.broken, true);
+  assert.equal(missingAs.result.valid, false);
+});
+
+test("opted-out remotes never leak health extras into summary.json or the server page", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at)
+       VALUES ('com.example/mix', 'com-example--mix', 'Mix', 'An example MCP server with a long enough description for indexing.', 'example.com', 0, '', '1.0.0', 'https://github.com/example/mcp', ?, 1, 0, ?)`,
+    )
+    .run(new Date(T0).toISOString(), new Date(T0 - 48 * HOUR).toISOString());
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at, state, last_auth_hint, last_http_status, last_latency_ms, last_checked_at, first_checked_at) VALUES (?, ?, 'streamable-http', ?, ?, 'down', 'timeout', NULL, 999, ?, ?)")
+    .run("com.example/mix", "https://api.my_host.example/mcp", "api.my_host.example", new Date(T0).toISOString(), new Date(T0 - 5 * MIN).toISOString(), new Date(T0 - 48 * HOUR).toISOString());
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at, state, last_auth_hint, last_http_status, last_latency_ms, last_checked_at, first_checked_at) VALUES (?, ?, 'streamable-http', ?, ?, 'up', 'open', 200, 80, ?, ?)")
+    .run("com.example/mix", "https://ok.example.com/mcp", "ok.example.com", new Date(T0).toISOString(), new Date(T0 - 5 * MIN).toISOString(), new Date(T0 - 48 * HOUR).toISOString());
+  d.raw.prepare("INSERT INTO optouts (host, added_at, note) VALUES ('my_host.example', ?, 'test')").run(new Date(T0).toISOString());
+  const opted = d.raw.prepare("SELECT id FROM remotes WHERE host = 'api.my_host.example'").get().id;
+  const kept = d.raw.prepare("SELECT id FROM remotes WHERE host = 'ok.example.com'").get().id;
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (?, ?, 'timeout', NULL, 999, 0)").run(opted, new Date(T0 - 5 * MIN).toISOString());
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (?, ?, 'open', 200, 80, 1)").run(kept, new Date(T0 - 5 * MIN).toISOString());
+  d.raw
+    .prepare(
+      `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, list_hash, fields_json)
+       VALUES (?, 'com.example/mix', ?, '2026-07-28', 'removed', 'alpha', ?, ?)`,
+    )
+    .run(opted, new Date(T0 - 5 * MIN).toISOString(), "a".repeat(64), JSON.stringify({ impact: "breaking" }));
+
+  const summaryRes = await handleStatusRequest(new Request("https://mcp.nodewright.com/status/api/summary.json"), { STATUS_DB: d }, null, { now: () => T0 });
+  const summary = JSON.parse(await summaryRes.text());
+  const row = summary.servers.find((s) => s.slug === "com-example--mix");
+  assert.equal(row.latency_ms, 80);
+  assert.equal(row.failure_reason, null);
+  assert.equal(row.uptime_7d, 100);
+  assert.equal(row.breaking_change, false);
+
+  const page = await (await handleStatusRequest(new Request("https://mcp.nodewright.com/status/com-example--mix"), { STATUS_DB: d }, null, { now: () => T0 })).text();
+  assert.doesNotMatch(page, /api\.my_host\.example/);
+  assert.doesNotMatch(page, /999 ms/);
+  assert.match(page, /80 ms/);
+});
+
+test("30-day uptime includes yesterday's checks before the 03:17 UTC rollup", { skip }, async () => {
+  const nowMs = Date.parse("2026-12-26T02:00:00Z");
+  const d = createFakeD1(sqlite);
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at)
+       VALUES ('com.example/roll', 'com-example--roll', 'Roll', 'An example MCP server with a long enough description for indexing.', 'example.com', 0, '', '1.0.0', 'https://github.com/example/mcp', ?, 1, 0, ?)`,
+    )
+    .run(new Date(nowMs).toISOString(), new Date(nowMs - 48 * HOUR).toISOString());
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at, state, last_auth_hint, last_http_status, last_latency_ms, last_checked_at, first_checked_at) VALUES (?, ?, 'streamable-http', ?, ?, 'degraded', 'timeout', NULL, 40, ?, ?)")
+    .run("com.example/roll", "https://roll.example.com/mcp", "roll.example.com", new Date(nowMs).toISOString(), new Date(nowMs - 5 * MIN).toISOString(), new Date(nowMs - 10 * 24 * HOUR).toISOString());
+  const id = d.raw.prepare("SELECT id FROM remotes").get().id;
+  d.raw.prepare("INSERT INTO daily (remote_id, day, checks, ok, p50_latency_ms) VALUES (?, '2026-12-24', 10, 10, 40)").run(id);
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (?, '2026-12-25T12:00:00.000Z', 'timeout', NULL, 40, 0)").run(id);
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (?, '2026-12-25T18:00:00.000Z', 'timeout', NULL, 40, 0)").run(id);
+  const stats = await getRemoteStats(d, [id], nowMs);
+  assert.equal(stats.get(id).checks30, 12);
+  assert.equal(stats.get(id).ok30, 10);
+  const health = await summaryHealth(d, ["com.example/roll"], nowMs);
+  assert.equal(health.get("com.example/roll").uptime_30d, 83.3);
 });

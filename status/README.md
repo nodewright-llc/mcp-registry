@@ -127,7 +127,7 @@ cron also refreshes metadata of tracked servers from the registry
 (`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
 servers. Discovery runs every 15 minutes (`7,22,37,52`): it skips `deleted`,
 `deprecated`, package-only, test/template names, and anything `tierFor`
-rejects; it inserts tier 1 and tier 2 servers up to 40,000 tracked remotes, at
+rejects; it inserts tier 1, tier 2, and tier 3 servers up to 40,000 tracked remotes, at
 most 1,000 new servers per UTC day (`discover_day`, `discover_day_count`).
 Recent updates walk at most 3 pages per slice (`discover_recent_since`,
 `discover_recent_cursor`); a backfill walk covers at most 12 pages

@@ -5,6 +5,16 @@
 import { blockedReason } from "../../lib/health.mjs";
 import { MAX_OAUTH_FETCHES_PER_REMOTE, PROBE_TIMEOUT_MS, STATUS_USER_AGENT } from "./config.mjs";
 
+function hostOptedOut(host, optouts) {
+  const h = String(host || "").toLowerCase();
+  for (const raw of optouts ?? []) {
+    const o = String(raw || "").toLowerCase().replace(/^\.+|\.+$/g, "");
+    if (!o) continue;
+    if (h === o || h.endsWith(`.${o}`)) return true;
+  }
+  return false;
+}
+
 const MAX_BODY_BYTES = 64 * 1024;
 
 export function httpsEndpoint(value) {
@@ -63,6 +73,30 @@ function timeoutSignal(ms) {
   return { signal: controller.signal, clear: () => clearTimeout(timer) };
 }
 
+function anySignal(signals) {
+  const live = signals.filter(Boolean);
+  if (live.length === 0) return undefined;
+  if (live.length === 1) return live[0];
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(live);
+  const controller = new AbortController();
+  for (const signal of live) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+  } catch {
+    return "";
+  }
+}
+
 async function readJson(res) {
   const reader = res.body?.getReader?.();
   if (!reader) return { json: null, invalid: true };
@@ -100,17 +134,17 @@ async function readJson(res) {
   }
 }
 
-async function getMetadata(url, { userAgent, timeoutMs }) {
+async function getMetadata(url, { userAgent, timeoutMs, signal, optouts }) {
   if (!url || blockedReason(url) !== null) return { status: 0, json: null, invalid: true, fetched: false };
+  if (hostOptedOut(hostOf(url), optouts)) return { status: 0, json: null, invalid: false, fetched: false, skipped: true };
   const { signal: timeout, clear } = timeoutSignal(timeoutMs);
   try {
     const res = await fetch(url, {
       method: "GET",
       headers: { Accept: "application/json", "User-Agent": userAgent },
       redirect: "manual",
-      signal: timeout,
+      signal: anySignal([timeout, signal]),
     });
-    clear();
     if (res.status === 404 || res.status === 405 || res.status === 401 || res.status === 403) {
       try {
         await res.body?.cancel?.();
@@ -127,17 +161,27 @@ async function getMetadata(url, { userAgent, timeoutMs }) {
       }
       return { status: res.status, json: null, invalid: true, fetched: true };
     }
-    const read = await readJson(res);
+    const read = await Promise.race([
+      readJson(res),
+      new Promise((resolve) => {
+        const fail = () => resolve({ json: null, invalid: true });
+        const combined = anySignal([timeout, signal]);
+        if (combined?.aborted) fail();
+        else combined?.addEventListener("abort", fail, { once: true });
+      }),
+    ]);
     return { status: res.status, json: read.json, invalid: read.invalid, fetched: true };
   } catch {
+    return { status: 0, json: null, invalid: true, fetched: true };
+  } finally {
     clear();
-    return { status: 0, json: null, invalid: false, fetched: true, missing: true };
   }
 }
 
-// Returns { checked, valid, broken }. broken is true only when a metadata
-// document was retrieved and failed JSON or HTTPS URL checks. A missing
-// document is not treated as broken: many 401 servers still answer.
+// Returns { checked, valid, broken }. broken is true when a retrieved document
+// fails JSON or HTTPS URL checks, or when advertised authorization-server
+// metadata is missing. A missing protected-resource document with no advertised
+// servers is not treated as broken: many 401 servers still answer.
 export async function checkOAuthDiscovery(remoteUrl, options = {}) {
   const userAgent = options.userAgent ?? STATUS_USER_AGENT;
   const timeoutMs = options.timeoutMs ?? PROBE_TIMEOUT_MS;
@@ -145,7 +189,7 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
   const take = async (url) => {
     if (budget.left <= 0) return { status: 0, json: null, invalid: false, fetched: false, missing: true };
     budget.left--;
-    return getMetadata(url, { userAgent, timeoutMs, signal: options.signal });
+    return getMetadata(url, { userAgent, timeoutMs, signal: options.signal, optouts: options.optouts });
   };
 
   const advertised = resourceMetadataUrl(options.wwwAuthenticate);
@@ -164,10 +208,11 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
     ? `${new URL(servers[0]).origin}/.well-known/oauth-authorization-server`
     : known.authServer;
   const auth = await take(asUrl);
+  if (auth.skipped) return { checked: true, valid: false, broken: false };
   if (auth.fetched && !auth.missing) {
     if (auth.invalid || !validateAuthServer(auth.json)) return { checked: true, valid: false, broken: true };
     return { checked: true, valid: true, broken: false };
   }
-  if (servers.length > 0) return { checked: true, valid: true, broken: false };
+  if (servers.length > 0) return { checked: true, valid: false, broken: true };
   return { checked: true, valid: false, broken: false };
 }

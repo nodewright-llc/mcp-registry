@@ -49,10 +49,13 @@ function authText(hint) {
     case "timeout":
       return "Timed out";
     case "unreachable":
+      return "Connection failed";
     case "dns_error":
       return "DNS / dead domain";
-    case "ssl_error":
+    case "ssl_expired":
       return "SSL expired";
+    case "ssl_error":
+      return "TLS / SSL error";
     case "oauth_broken":
       return "Broken OAuth config";
     case "mcp_error":
@@ -257,8 +260,9 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
       vendors.set(key, v);
     }
   }
+  const uptimeText = (value) => (value == null ? "n/a" : `${value}%`);
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td><td>${esc(s.failureReason ?? "n/a")}</td><td>${s.breakingChange ? "Breaking" : ""}</td><td>${esc(relativeTime(s.lastChange, nowMs))}</td></tr>`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td><td>${esc(s.failureReason ?? "n/a")}</td><td>${esc(uptimeText(s.uptime7d))}</td><td>${esc(uptimeText(s.uptime30d))}</td><td>${s.breakingChange ? "Breaking" : ""}</td><td>${esc(relativeTime(s.lastChange, nowMs))}</td></tr>`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td></tr>`)
@@ -277,11 +281,11 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 </div>
 ${installBox(null)}
 <h2>Needs attention</h2>
-${attention.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
+${attention.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
 ${vendorRows ? `<table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></tr></thead><tbody>${vendorRows}</tbody></table>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
-${recent.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Change</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table>` : "<p>No state changes yet.</p>"}
+${recent.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}`;
 
   const html = layout(

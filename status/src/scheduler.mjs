@@ -442,6 +442,7 @@ export async function runProbeCycle(db, options = {}) {
     concurrency: PROBE_CONCURRENCY,
     captureRetryAfter: true,
     now,
+    optouts,
   };
   // probeRemotes de-duplicates by transport + URL, so a canary that is also a
   // tracked remote is left out to keep results aligned with the batch.

@@ -368,7 +368,17 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       summaryCounts(db, nowMs),
     ]);
     const breaking = await recentBreakingServers(db, nowMs);
-    for (const server of servers) server.breakingChange = breaking.has(server.name);
+    const health = await summaryHealth(
+      db,
+      servers.filter((s) => !s.opted_out).map((s) => s.name),
+      nowMs,
+    );
+    for (const server of servers) {
+      server.breakingChange = breaking.has(server.name);
+      const extra = health.get(server.name);
+      server.uptime7d = extra?.uptime_7d ?? null;
+      server.uptime30d = extra?.uptime_30d ?? null;
+    }
     return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total }).html, CACHE_TTL.page);
   }
   if (path === "/status/api/summary.json") {

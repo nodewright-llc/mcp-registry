@@ -35,6 +35,11 @@ const HOUR = 60 * MINUTE;
 // Tier 2: active known servers, hourly. Tier 3: long-tail, daily.
 export const TIER_INTERVAL_MS = { 1: 10 * MINUTE, 2: 60 * MINUTE, 3: 24 * HOUR };
 export const TIER_LABEL = { 1: "10 minutes", 2: "60 minutes", 3: "24 hours" };
+// Probe cron skips 5 minutes each hour, so 55 * 80 = 4,400 checks/hour.
+export const PROBE_MINUTES_PER_HOUR = 55;
+export const HOURLY_PROBE_BUDGET = PROBE_MINUTES_PER_HOUR * MAX_PROBES_PER_RUN;
+export const TIER1_REMOTE_CAP = 200;
+export const TIER2_REMOTE_CAP = 2400;
 export const JITTER = 0.1; // next_check_at = interval * (1 +/- 10%)
 
 // Honest status (spec §5).

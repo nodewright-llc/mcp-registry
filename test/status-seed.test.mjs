@@ -48,9 +48,9 @@ test("template, http, private and duplicate remote URLs are never tracked", () =
 
 test("tier 2 = active, documented, repository, updated within 180 days, not a test name", () => {
   assert.equal(tierFor(item("io.github.a/tool"), NOW), 2);
-  assert.equal(tierFor(item("io.github.a/tool", { repo: null }), NOW), null, "no repository");
-  assert.equal(tierFor(item("io.github.a/tool", { title: null, description: null }), NOW), null, "no title or description");
-  assert.equal(tierFor(item("io.github.a/tool", { updatedAt: "2026-01-01T00:00:00Z" }), NOW), null, "stale");
+  assert.equal(tierFor(item("io.github.a/tool", { repo: null }), NOW), 3, "no repository is long-tail");
+  assert.equal(tierFor(item("io.github.a/tool", { title: null, description: null }), NOW), 3, "no title or description is long-tail");
+  assert.equal(tierFor(item("io.github.a/tool", { updatedAt: "2026-01-01T00:00:00Z" }), NOW), 3, "stale is long-tail");
   for (const word of ["test", "sample", "demo", "example", "template"]) {
     assert.equal(tierFor(item(`io.github.a/my-${word}-server`), NOW), null, word);
   }

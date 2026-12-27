@@ -143,11 +143,13 @@ export async function summaryHealth(db, names, nowMs) {
   const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   const today = new Date(nowMs).toISOString().slice(0, 10);
   const since30 = new Date(nowMs - 30 * 24 * 3600_000).toISOString().slice(0, 10);
-  const [{ results: remotes = [] }, checks7, daily30, todayChecks] = await Promise.all([
+  const visibleRemote = `r.server_name IN (SELECT value FROM json_each(?1)) AND NOT (${OPTOUT_HOST_SQL("r.host")})`;
+  const [{ results: remotes = [] }, checks7, daily30, missingDaily] = await Promise.all([
     db
       .prepare(
-        `SELECT id, server_name, state, last_auth_hint, last_http_status, last_latency_ms
-         FROM remotes WHERE server_name IN (SELECT value FROM json_each(?1))`,
+        `SELECT r.id, r.server_name, r.state, r.last_auth_hint, r.last_http_status, r.last_latency_ms
+         FROM remotes r WHERE ${visibleRemote}
+         ORDER BY r.server_name, r.id`,
       )
       .bind(nameJson)
       .all(),
@@ -155,7 +157,7 @@ export async function summaryHealth(db, names, nowMs) {
       .prepare(
         `SELECT r.server_name, COUNT(*) AS checks7, SUM(c.ok) AS ok7
          FROM remotes r JOIN checks c ON c.remote_id = r.id
-         WHERE r.server_name IN (SELECT value FROM json_each(?1)) AND c.checked_at >= ?2
+         WHERE ${visibleRemote} AND c.checked_at >= ?2
          GROUP BY r.server_name`,
       )
       .bind(nameJson, since7)
@@ -164,7 +166,7 @@ export async function summaryHealth(db, names, nowMs) {
       .prepare(
         `SELECT r.server_name, SUM(d.checks) AS checks30, SUM(d.ok) AS ok30
          FROM remotes r JOIN daily d ON d.remote_id = r.id
-         WHERE r.server_name IN (SELECT value FROM json_each(?1)) AND d.day >= ?2 AND d.day < ?3
+         WHERE ${visibleRemote} AND d.day >= ?2 AND d.day <= ?3
          GROUP BY r.server_name`,
       )
       .bind(nameJson, since30, today)
@@ -173,10 +175,11 @@ export async function summaryHealth(db, names, nowMs) {
       .prepare(
         `SELECT r.server_name, COUNT(*) AS checks, SUM(c.ok) AS ok
          FROM remotes r JOIN checks c ON c.remote_id = r.id
-         WHERE r.server_name IN (SELECT value FROM json_each(?1)) AND c.checked_at >= ?2
+         WHERE ${visibleRemote} AND c.checked_at >= ?2
+           AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.remote_id = c.remote_id AND d.day = substr(c.checked_at, 1, 10))
          GROUP BY r.server_name`,
       )
-      .bind(nameJson, `${today}T00:00:00.000Z`)
+      .bind(nameJson, `${since30}T00:00:00.000Z`)
       .all(),
   ]);
   const byServer = new Map();
@@ -186,18 +189,21 @@ export async function summaryHealth(db, names, nowMs) {
   }
   const roll7 = new Map((checks7.results ?? []).map((row) => [row.server_name, row]));
   const roll30 = new Map((daily30.results ?? []).map((row) => [row.server_name, row]));
-  const rollToday = new Map((todayChecks.results ?? []).map((row) => [row.server_name, row]));
+  const rollMissing = new Map((missingDaily.results ?? []).map((row) => [row.server_name, row]));
   const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   let changes = [];
   try {
     ({ results: changes = [] } = await db
       .prepare(
-        `SELECT server_name, change_type, fields_json FROM tool_changes
-         WHERE seen_at >= ?1 AND server_name IN (SELECT value FROM json_each(?2))`,
+        `SELECT c.server_name, c.change_type, c.fields_json
+         FROM tool_changes c JOIN remotes r ON r.id = c.remote_id
+         WHERE c.seen_at >= ?1 AND c.server_name IN (SELECT value FROM json_each(?2))
+           AND NOT (${OPTOUT_HOST_SQL("r.host")})`,
       )
       .bind(since, nameJson)
       .all());
-  } catch {
+  } catch (err) {
+    console.error("mcp-status: breaking-change query failed:", err instanceof Error ? err.message : String(err));
     changes = [];
   }
   const breaking = new Set();
@@ -208,13 +214,13 @@ export async function summaryHealth(db, names, nowMs) {
     const rows = byServer.get(name) ?? [];
     const a = roll7.get(name) ?? {};
     const d = roll30.get(name) ?? {};
-    const t = rollToday.get(name) ?? {};
+    const t = rollMissing.get(name) ?? {};
     let latency = null;
     let reason = null;
     for (const remote of rows) {
-      if (typeof remote.last_latency_ms === "number") latency = remote.last_latency_ms;
+      if (latency === null && typeof remote.last_latency_ms === "number") latency = remote.last_latency_ms;
       const mapped = failureReason(remote, remote.state);
-      if (mapped) reason = mapped;
+      if (!reason && mapped) reason = mapped;
     }
     out.set(name, {
       uptime_7d: uptimePercent(a.ok7, a.checks7),
@@ -233,7 +239,13 @@ export async function recentBreakingServers(db, nowMs) {
   const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   try {
     const { results = [] } = await db
-      .prepare(`SELECT server_name, change_type, fields_json FROM tool_changes WHERE seen_at >= ?1`)
+      .prepare(
+        `SELECT c.server_name, c.change_type, c.fields_json
+         FROM tool_changes c JOIN remotes r ON r.id = c.remote_id
+         JOIN servers s ON s.name = c.server_name
+         WHERE c.seen_at >= ?1 AND s.opted_out = 0 AND s.removed_at IS NULL
+           AND NOT (${OPTOUT_HOST_SQL("r.host")})`,
+      )
       .bind(since)
       .all();
     const names = new Set();
@@ -241,7 +253,8 @@ export async function recentBreakingServers(db, nowMs) {
       if (changeImpact(row) === "breaking") names.add(row.server_name);
     }
     return names;
-  } catch {
+  } catch (err) {
+    console.error("mcp-status: breaking-change query failed:", err instanceof Error ? err.message : String(err));
     return new Set();
   }
 }
@@ -345,18 +358,19 @@ export async function getRemoteStats(db, remoteIds, nowMs, { limit = MAX_REMOTES
     db
       .prepare(
         `SELECT remote_id, SUM(checks) AS checks30, SUM(ok) AS ok30 FROM daily
-         WHERE day >= ?1 AND day < ?2 AND remote_id IN (SELECT value FROM json_each(?3))
+         WHERE day >= ?1 AND day <= ?2 AND remote_id IN (SELECT value FROM json_each(?3))
          GROUP BY remote_id`,
       )
       .bind(since30, today, idJson)
       .all(),
     db
       .prepare(
-        `SELECT remote_id, COUNT(*) AS checks, SUM(ok) AS ok FROM checks
+        `SELECT remote_id, COUNT(*) AS checks, SUM(ok) AS ok FROM checks c
          WHERE checked_at >= ?1 AND remote_id IN (SELECT value FROM json_each(?2))
+           AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.remote_id = c.remote_id AND d.day = substr(c.checked_at, 1, 10))
          GROUP BY remote_id`,
       )
-      .bind(`${today}T00:00:00.000Z`, idJson)
+      .bind(`${since30}T00:00:00.000Z`, idJson)
       .all(),
   ]);
   for (const row of agg) {
