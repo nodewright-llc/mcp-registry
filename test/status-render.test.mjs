@@ -373,6 +373,7 @@ test("sitemap lists only indexable servers, with lastmod from the last meaningfu
   assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/good<\/loc><lastmod>2026-12-11<\/lastmod>/);
   assert.doesNotMatch(xml, /thin|optedout/);
   assert.match(xml, /status\/vendor\/stripe/);
+  assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/map<\/loc>/);
   assert.doesNotMatch(xml, /changefreq/);
   assert.match(sitemapIndex("2026-12-12T00:00:00Z"), /<loc>https:\/\/mcp\.nodewright\.com\/sitemap-status\.xml<\/loc>/);
 });

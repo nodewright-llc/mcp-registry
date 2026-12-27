@@ -6,6 +6,7 @@ import { failureReason, uptimePercent } from "./failure.mjs";
 import { parseStoredTools } from "./feeds.mjs";
 import { attr, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
+import { statusViewTabs } from "./map-page.mjs";
 import { STATE_LABEL } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 
@@ -311,7 +312,8 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
     .join("");
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
-  const body = `<h1>Live MCP server status</h1>
+  const body = `${statusViewTabs("table")}
+<h1>Live MCP server status</h1>
 <p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
 <p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p>
 <div class="tiles">

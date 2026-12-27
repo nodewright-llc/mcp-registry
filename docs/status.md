@@ -126,6 +126,9 @@ pages say the owner asked not to be monitored.
   a new required input on an existing tool).
 - `/status/api/summary.json` returns one page of servers (default 500, max
   1,000) plus aggregate counts.
+- `/status/map` is the live ecosystem map. `/status/api/map.json` returns every
+  visible monitored server in one compact payload, classified into ecosystem
+  categories from registry name, title and description.
 - Remote URLs that a tracked server drops from the registry stay tracked
   until removed from D1 by hand (the daily sync only adds and refreshes).
 - The status site focuses on verifiable provenance and neutrality. Install
