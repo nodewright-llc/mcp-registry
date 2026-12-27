@@ -6,6 +6,19 @@ Backed by the read-only NodeWright MCP Provenance API at `https://mcp.nodewright
 
 ## Quick Start
 
+Run it straight from npm, or use the local path if you cloned this repo:
+
+```bash
+npx @nodewright/mcp-lock init
+npx @nodewright/mcp-lock check
+```
+
+Only after you have reviewed a reported change, refresh the lockfile on purpose:
+
+```bash
+npx @nodewright/mcp-lock update
+```
+
 Initialize a lockfile from your local MCP config (`.cursor/mcp.json`, `.mcp.json`, or `claude_desktop_config.json`), or by naming servers directly:
 
 ```bash

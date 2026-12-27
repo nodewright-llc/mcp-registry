@@ -1,5 +1,8 @@
 {
-  "name": "mcp-lock",
+  "name": "@nodewright/mcp-lock",
+  "publishConfig": {
+    "access": "public"
+  },
   "version": "0.1.0",
   "description": "Zero-dependency CLI and GitHub Action that pins remote MCP server provenance and catches silent tool, auth, or owner drift in CI.",
   "license": "MIT",
