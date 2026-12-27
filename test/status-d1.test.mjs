@@ -128,10 +128,9 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // Schema probe + due/opt-out/tool-state selects + one Batch 1 of guarded
-  // updates, checks, and the run row.
-  assert.ok(d.stats.queries <= 160, `${d.stats.queries} D1 queries`);
-  assert.equal(d.stats.batches, 1);
+  // Schema probe + due/opt-out selects + claim batch + reload + Batch 1.
+  assert.ok(d.stats.queries <= 240, `${d.stats.queries} D1 queries`);
+  assert.equal(d.stats.batches, 2);
   assert.ok(d.stats.maxParams <= 20);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
   const run = d.raw.prepare("SELECT * FROM runs").get();
@@ -2014,9 +2013,9 @@ test("an older overlapping probe run cannot overwrite a newer up state", { skip 
   const d = db();
   addServer(d, { name: "race/x", slug: "race--x", remotes: ["https://race.example.com/mcp"] });
   const olderStart = Date.parse("2026-12-12T00:00:00Z");
-  const olderFinish = Date.parse("2026-12-12T00:02:00Z");
-  const newerStart = Date.parse("2026-12-12T00:01:00Z");
-  const newerFinish = Date.parse("2026-12-12T00:01:10Z");
+  const olderFinish = Date.parse("2026-12-12T00:07:00Z");
+  const newerStart = Date.parse("2026-12-12T00:06:00Z");
+  const newerFinish = Date.parse("2026-12-12T00:06:10Z");
   let releaseOlder;
   const olderGate = new Promise((resolve) => {
     releaseOlder = resolve;
@@ -2208,8 +2207,93 @@ test("a failed checks or runs write rolls back the remote status update", { skip
   );
   const after = remotesOf(d, "atom/fail")[0];
   assert.equal(after.state, before.state);
-  assert.equal(after.next_check_at, before.next_check_at);
   assert.equal(after.last_checked_at, before.last_checked_at);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 0);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 0);
+});
+
+test("an overlapping run does not probe a remote another run already claimed", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "lease/x", slug: "lease--x", remotes: ["https://lease.example.com/mcp"] });
+  d.raw.prepare("UPDATE remotes SET list_hash = ?, tools_json = ? WHERE id = 1").run("aa".repeat(32), "[{\"name\":\"alpha\"}]");
+  const firstStart = Date.parse("2026-12-12T00:00:00Z");
+  const secondStart = Date.parse("2026-12-12T00:01:00Z");
+  let releaseFirst;
+  const gate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let secondProbes = 0;
+  const first = runProbeCycle(d, {
+    now: () => firstStart,
+    rng,
+    probe: async (targets) => {
+      await gate;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 7,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: toolSnap("beta", "bb".repeat(32)),
+        })),
+      };
+    },
+  });
+  const second = await runProbeCycle(d, {
+    now: () => secondStart,
+    rng,
+    probe: async (targets) => {
+      secondProbes += targets.length;
+      return { results: [] };
+    },
+  });
+  assert.equal(second.selected, 0);
+  assert.equal(secondProbes, 0);
+  releaseFirst();
+  await first;
+  const row = remotesOf(d, "lease/x")[0];
+  assert.equal(row.list_hash, "bb".repeat(32));
+  assert.equal(row.state, "up");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+});
+
+test("two runs at the same timestamp claim a due remote only once", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "same/x", slug: "same--x", remotes: ["https://same-claim.example.com/mcp"] });
+  const started = Date.parse("2026-12-12T00:00:00Z");
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let probes = 0;
+  const probe = async (targets) => {
+    probes += targets.length;
+    await gate;
+    return {
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 6,
+        authHint: "open",
+        redirectHost: null,
+      })),
+    };
+  };
+  const first = runProbeCycle(d, { now: () => started, rng, probe });
+  const second = runProbeCycle(d, { now: () => started, rng, probe });
+  // Let both runs reach the probe gate, then finish.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  const summaries = await Promise.all([first, second]);
+  assert.equal(probes, 1);
+  assert.equal(summaries.filter((s) => s.selected === 1).length, 1);
+  assert.equal(summaries.filter((s) => s.selected === 0).length, 1);
+  const row = remotesOf(d, "same/x")[0];
+  assert.equal(row.consecutive_successes, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
 });

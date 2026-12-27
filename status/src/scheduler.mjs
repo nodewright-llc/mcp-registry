@@ -148,12 +148,43 @@ const UPDATE_COLUMNS = [
   "backoff_until",
 ];
 
+export const LEASE_MS = 5 * 60 * 1000;
+
+export const CLAIM_REMOTE_SQL = `UPDATE remotes SET next_check_at = ?
+WHERE id = ? AND (next_check_at IS NULL OR next_check_at <= ?)`;
+
 const STALE_GUARD_SQL = "id = ? AND (last_checked_at IS NULL OR last_checked_at < ?)";
 
 // One remote, guarded by this run's start timestamp. Tool-list JSON stays out
 // of the legacy statement so a pre-0002 schema still updates status.
 export const UPDATE_REMOTES_SQL = `UPDATE remotes SET
-${UPDATE_COLUMNS.map((c) => `  ${c} = ?`).join(",\n")}
+  state = ?,
+  consecutive_failures = CASE ?
+    WHEN 'ok' THEN 0
+    WHEN 'fail' THEN consecutive_failures + 1
+    WHEN 'unexpected' THEN 0
+    WHEN 'blocked' THEN 0
+    ELSE consecutive_failures
+  END,
+  consecutive_successes = CASE ?
+    WHEN 'ok' THEN consecutive_successes + 1
+    WHEN 'fail' THEN 0
+    WHEN 'unexpected' THEN 0
+    WHEN 'blocked' THEN 0
+    ELSE consecutive_successes
+  END,
+  consecutive_unexpected = ?,
+  first_failure_at = ?,
+  first_checked_at = ?,
+  last_checked_at = ?,
+  last_ok_at = ?,
+  last_state_change_at = ?,
+  last_http_status = ?,
+  last_latency_ms = ?,
+  last_auth_hint = ?,
+  recent_latencies = ?,
+  next_check_at = ?,
+  backoff_until = ?
 WHERE ${STALE_GUARD_SQL}`;
 
 // Kept as the status-only update. Tool hash and JSON move in Batch 2.
@@ -261,7 +292,49 @@ function groupToolWrites(toolStates, snapshots, toolChanges) {
 }
 
 function statusBindValues(update) {
-  return UPDATE_COLUMNS.map((column) => update[column] ?? null);
+  const kind = update.counter_kind ?? "keep";
+  return [
+    update.state ?? null,
+    kind,
+    kind,
+    update.consecutive_unexpected ?? 0,
+    update.first_failure_at ?? null,
+    update.first_checked_at ?? null,
+    update.last_checked_at ?? null,
+    update.last_ok_at ?? null,
+    update.last_state_change_at ?? null,
+    update.last_http_status ?? null,
+    update.last_latency_ms ?? null,
+    update.last_auth_hint ?? null,
+    update.recent_latencies ?? "[]",
+    update.next_check_at ?? null,
+    update.backoff_until ?? null,
+  ];
+}
+
+async function claimRemotes(db, remotes, leaseUntil, runStartedAt) {
+  if (!remotes.length) return [];
+  const results = await db.batch(
+    remotes.map((remote) => db.prepare(CLAIM_REMOTE_SQL).bind(leaseUntil, remote.id, runStartedAt)),
+  );
+  return remotes.filter((_, i) => (results[i]?.meta?.changes ?? 0) === 1);
+}
+
+async function reloadClaimed(db, remotes, watchReady) {
+  if (!remotes.length) return remotes;
+  const ids = JSON.stringify(remotes.map((remote) => remote.id));
+  const toolCols = watchReady ? ", list_hash, tools_json, tools_checked_at" : "";
+  const { results = [] } = await db
+    .prepare(
+      `SELECT id, state, consecutive_failures, consecutive_successes, consecutive_unexpected,
+              first_failure_at, first_checked_at, last_checked_at, last_ok_at, last_state_change_at,
+              last_http_status, last_latency_ms, last_auth_hint, recent_latencies, next_check_at, backoff_until${toolCols}
+       FROM remotes WHERE id IN (SELECT value FROM json_each(?1))`,
+    )
+    .bind(ids)
+    .all();
+  const byId = new Map(results.map((row) => [row.id, row]));
+  return remotes.map((remote) => ({ ...remote, ...(byId.get(remote.id) ?? {}) }));
 }
 
 function checkBindValues(check, watchReady) {
@@ -353,18 +426,14 @@ export async function runProbeCycle(db, options = {}) {
   ]);
   const optouts = optoutRows.map((r) => r.host);
   const budget = Math.max(0, MAX_PROBES_PER_RUN - canaries.length);
-  const { batch, optedOut } = selectBatch(candidates, { optouts, budget });
-  if (watchReady && batch.length) {
-    const { results: toolRows = [] } = await db
-      .prepare(
-        `SELECT id, list_hash, tools_json, tools_checked_at FROM remotes
-         WHERE id IN (SELECT value FROM json_each(?1))`,
-      )
-      .bind(JSON.stringify(batch.map((r) => r.id)))
-      .all();
-    const byId = new Map(toolRows.map((row) => [row.id, row]));
-    for (const remote of batch) Object.assign(remote, byId.get(remote.id) ?? {});
-  }
+  const selected = selectBatch(candidates, { optouts, budget });
+  const leaseUntil = new Date(startedMs + LEASE_MS).toISOString();
+  // Claim before any probe so an overlapping run cannot select the same due
+  // remote. A crashed Worker drops the lease after LEASE_MS.
+  const claimed = await claimRemotes(db, selected.batch, leaseUntil, runStartedAt);
+  const claimedOptOut = await claimRemotes(db, selected.optedOut, leaseUntil, runStartedAt);
+  const batch = await reloadClaimed(db, claimed, watchReady);
+  const optedOut = claimedOptOut;
 
   const probeOptions = {
     userAgent: STATUS_USER_AGENT,
@@ -408,18 +477,19 @@ export async function runProbeCycle(db, options = {}) {
     if (kind === "rate_limited") counts.rateLimited++;
     if (!result) {
       // probeRemotes returned fewer results than asked (should not happen).
-      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt });
+      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt, counter_kind: "keep" });
       return;
     }
     if (breaker.tripped && kind === "fail" && !inFailureStreak(remote)) {
       // Our own problem, most likely: do not start a failure streak. Remotes
       // already in a streak are not deferred, or a few dead hosts would be
       // re-queued every 5-10 minutes and never reach "down".
-      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt });
+      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt, counter_kind: "keep" });
       return;
     }
     const { update, check } = applyOutcome(remote, result, { now: startedMs, rng });
     update.run_started_at = runStartedAt;
+    update.counter_kind = kind;
     if (watchReady) {
       update.tools_checked_at =
         check && result.toolSnapshot?.listHash ? check.checked_at : (remote.tools_checked_at ?? null);
@@ -444,6 +514,7 @@ export async function runProbeCycle(db, options = {}) {
       ...pickMutable(remote),
       next_check_at: new Date(finishedMs + OPTOUT_RECHECK_MS).toISOString(),
       run_started_at: runStartedAt,
+      counter_kind: "keep",
     });
   }
 
