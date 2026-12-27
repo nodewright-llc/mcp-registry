@@ -76,6 +76,7 @@ export async function fetchProvenanceByServer(apiBase, serverId, { fetchImpl } =
     const code = typeof res.data?.error === "string" && /^[a-z0-9_]{1,40}$/.test(res.data.error) ? res.data.error : "api_error";
     throw new ApiError(`Provenance API error for server "${serverId}" (HTTP ${res.status}, ${code}).`, { status: res.status });
   }
+  if (res.data && typeof res.data === "object" && res.data.ok === false) return null;
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }
 
@@ -92,6 +93,7 @@ export async function fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl } = {
     const code = typeof res.data?.error === "string" && /^[a-z0-9_]{1,40}$/.test(res.data.error) ? res.data.error : "api_error";
     throw new ApiError(`Provenance API error for URL "${redactUrl(check.normalizedUrl)}" (HTTP ${res.status}, ${code}).`, { status: res.status });
   }
+  if (res.data && typeof res.data === "object" && res.data.ok === false) return null;
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }
 
@@ -111,9 +113,23 @@ export async function fetchProvenanceBatch(apiBase, serverIds, { fetchImpl } = {
     // A 200 body with ok: false is not a verification result. Ignore any servers
     // it carries so every pinned server is reported missing (exit 1).
     const reportedFailure = Boolean(res.data && typeof res.data === "object" && res.data.ok === false);
-    for (const s of reportedFailure ? [] : res.data?.servers ?? []) {
-      if (s?.id) matched.set(s.id.toLowerCase(), s);
-      if (s?.slug) matched.set(s.slug.toLowerCase(), s);
+    const servers = reportedFailure ? [] : res.data?.servers ?? [];
+    // Exact ids win. A lowercase alias is kept only while it maps to one server,
+    // so names that differ only by case never overwrite each other.
+    for (const s of servers) {
+      if (s?.id) matched.set(s.id, s);
+    }
+    const lowerOwners = new Map();
+    for (const s of servers) {
+      for (const key of [s?.id, s?.slug]) {
+        if (!key) continue;
+        const k = key.toLowerCase();
+        if (!lowerOwners.has(k)) lowerOwners.set(k, s);
+        else if (lowerOwners.get(k) && lowerOwners.get(k).id !== s.id) lowerOwners.set(k, null);
+      }
+    }
+    for (const [k, s] of lowerOwners) {
+      if (s && !matched.has(k)) matched.set(k, s);
     }
     for (const nf of res.data?.not_found ?? []) {
       notFound.add(nf);

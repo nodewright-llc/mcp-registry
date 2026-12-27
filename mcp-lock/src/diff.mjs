@@ -185,7 +185,9 @@ export function compareLockfile(lockfile, liveByKey) {
   for (const key of keys) {
     const pinned = lockfile.servers[key];
     const live =
+      liveByKey.get(pinned.id) ??
       liveByKey.get(pinned.id.toLowerCase()) ??
+      liveByKey.get(pinned.slug) ??
       liveByKey.get(pinned.slug.toLowerCase()) ??
       null;
     const res = compareServer(pinned, live);

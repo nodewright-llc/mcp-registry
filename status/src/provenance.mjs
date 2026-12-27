@@ -24,10 +24,11 @@ function remoteKey(raw) {
   try {
     const parsed = new URL(trimmed);
     parsed.hash = "";
-    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
+    // Keep trailing slashes: /mcp and /mcp/ can be different endpoints, so a
+    // replaced path must not stay eligible just because only the slash changed.
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}${parsed.search}`;
   } catch {
-    return trimmed.replace(/\/+$/, "");
+    return trimmed;
   }
 }
 
@@ -196,6 +197,7 @@ async function resolveServerByIdentifier(db, identifier) {
       `SELECT ${SERVER_COLUMNS} FROM servers
        WHERE removed_at IS NULL
          AND (name = ?1 OR lower(name) = ?2 OR slug = ?2)
+       ORDER BY (name = ?1) DESC, name
        LIMIT 1`,
     )
     .bind(identifier, lower)
@@ -243,21 +245,31 @@ async function resolveServersBatch(db, queries) {
       .all(),
   ]);
 
-  const byKey = new Map();
+  // Registry names are case-sensitive, so two names that differ only by case
+  // are different servers. Index exact names first; a lowercase key is only a
+  // fallback when it identifies exactly one server.
+  const byExact = new Map();
+  const byLower = new Map();
+  const addLower = (key, row) => {
+    const k = key.toLowerCase();
+    if (!byLower.has(k)) byLower.set(k, row);
+    else if (byLower.get(k) && byLower.get(k).name !== row.name) byLower.set(k, null); // ambiguous
+  };
   for (const row of direct) {
-    byKey.set(row.name.toLowerCase(), row);
-    byKey.set(row.slug.toLowerCase(), row);
+    byExact.set(row.name, row);
+    addLower(row.name, row);
+    if (row.slug) addLower(row.slug, row);
   }
   for (const row of aliased) {
     const { old_slug, ...server } = row;
-    if (!byKey.has(old_slug.toLowerCase())) byKey.set(old_slug.toLowerCase(), server);
+    addLower(old_slug, server);
   }
 
   const matched = [];
   const seenNames = new Set();
   const notFound = [];
   for (const q of queries) {
-    const found = byKey.get(q.toLowerCase());
+    const found = byExact.get(q) ?? byLower.get(q.toLowerCase()) ?? null;
     if (!found) {
       notFound.push(q);
     } else if (!seenNames.has(found.name)) {
