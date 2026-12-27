@@ -86,8 +86,9 @@ export async function fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl } = {
   const res = await fetchJson(endpoint, fetchImpl);
   if (res.status === 404) return null;
   if (!res.ok) {
-    const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-    throw new ApiError(`Provenance API error for URL "${redactUrl(check.normalizedUrl)}": ${msg}`, { status: res.status });
+    const rawMsg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
+    const safeMsg = String(rawMsg).replace(/https?:\/\/\S+/gi, (m) => redactUrl(m));
+    throw new ApiError(`Provenance API error for URL "${redactUrl(check.normalizedUrl)}": ${safeMsg}`, { status: res.status });
   }
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }

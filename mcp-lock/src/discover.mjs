@@ -34,7 +34,7 @@ function isPrivateOrLocalHost(hostname) {
     if (a === 100 && b >= 64 && b <= 127) return true;
   }
   if (host.includes(":")) {
-    if (host === "::" || host === "::1" || /^(fc|fd|fe80)/i.test(host)) return true;
+    if (host === "::" || host === "::1" || /^(?:f[cd]|fe[89ab][0-9a-f])/i.test(host)) return true;
     // IPv4-mapped IPv6 (dotted or WHATWG hex form like ::ffff:7f00:1)
     const mappedDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(host);
     if (mappedDotted) return isPrivateOrLocalHost(mappedDotted[1]);
@@ -50,14 +50,14 @@ function isPrivateOrLocalHost(hostname) {
 }
 
 function hasSensitivePathSegment(pathname) {
-  const segments = pathname.split("/").filter(Boolean);
-  for (const rawSeg of segments) {
-    let seg;
-    try {
-      seg = decodeURIComponent(rawSeg);
-    } catch {
-      return true; // Reject malformed percent-encoding as unsafe
-    }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return true; // Reject malformed percent-encoding as unsafe
+  }
+  const segments = decoded.split(/[\/\\]+/).filter(Boolean);
+  for (const seg of segments) {
     if (/^(?:sk|pk|ghp|gho|pat|tok|secret|apikey|api_key)[_-]/i.test(seg)) return true;
     if (/^(?:token|secret|apikey|api-key|auth|key)$/i.test(seg)) return true;
     if (seg.length >= 24 && /^[A-Za-z0-9._-]+$/.test(seg) && /[A-Za-z]/.test(seg) && /\d/.test(seg)) return true;
