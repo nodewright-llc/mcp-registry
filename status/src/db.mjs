@@ -317,7 +317,7 @@ export async function getRemotes(db, name) {
 }
 
 // Uptime over 24 h and 7 d from `checks` (kept 8 days), 30 d from `daily`
-// (kept 90 days) plus today's checks, and 24 h p50 latency. Queries stay
+// (kept permanently) plus today's checks, and 24 h p50 latency. Queries stay
 // bounded to the given remote ids; PRIMARY KEY (remote_id, checked_at) and
 // (remote_id, day) keep the lookups indexed.
 export async function getRemoteStats(db, remoteIds, nowMs, { limit = MAX_REMOTES_PER_PAGE } = {}) {
