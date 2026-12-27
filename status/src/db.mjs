@@ -28,11 +28,15 @@ export async function listTracked(db, { descriptions = true } = {}) {
   return results;
 }
 
-// Same host / subdomain rule as isOptedOut(), without per-host bind parameters.
+// Same host / subdomain rule as isOptedOut(), without per-host bind parameters
+// and without LIKE wildcards, so '_' and '%' in a host stay literal.
 export const OPTOUT_HOST_SQL = (hostExpr) => `EXISTS (
   SELECT 1 FROM optouts o
   WHERE lower(${hostExpr}) = lower(trim(o.host, '.'))
-     OR lower(${hostExpr}) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
+     OR (
+       length(${hostExpr}) > length(trim(o.host, '.')) + 1
+       AND substr(lower(${hostExpr}), length(${hostExpr}) - length(trim(o.host, '.'))) = '.' || lower(trim(o.host, '.'))
+     )
 )`;
 
 function staleCutoffIso(nowMs, tier) {

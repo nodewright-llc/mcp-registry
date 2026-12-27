@@ -128,8 +128,9 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // Schema probe + 2 selects + tool-state load for the batch + 1 batch of 3 statements.
-  assert.ok(d.stats.queries <= 7, `${d.stats.queries} D1 queries`);
+  // Schema probe + due/opt-out/tool-state selects + guarded update/run batch
+  // + applied-id select + checks insert.
+  assert.ok(d.stats.queries <= 10, `${d.stats.queries} D1 queries`);
   assert.equal(d.stats.batches, 1);
   assert.ok(d.stats.maxParams <= 9);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
@@ -1964,4 +1965,93 @@ test("overview and summary stay up with 60 opt-out hosts and hide those hosts", 
   assert.match(overview.body, /keep--visible|Keep/);
   assert.doesNotMatch(overview.body, /Hide Exact|Hide Sub|hide--exact|hide--sub/);
   assert.doesNotMatch(summary.body, /hide--exact|hide--sub/);
+});
+
+test("opt-outs match underscore and percent hosts literally on overview and summary", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "keep/plain", slug: "keep--plain", title: "Keep Plain", description: GOOD, remotes: ["https://notmy_host.example/mcp"] });
+  addServer(d, { name: "hide/under", slug: "hide--under", title: "Hide Under", description: GOOD, remotes: ["https://api.my_host.example/mcp"] });
+  d.raw
+    .prepare("INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at) VALUES (?, ?, ?, ?, ?, 0, '', '1.0.0', 'https://github.com/x/y', ?, 1, 0, ?)")
+    .run("hide/pct", "hide--pct", "Hide Pct", GOOD, "hide", iso(T0 - 48 * HOUR), iso(T0 - 72 * HOUR));
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('hide/pct', 'https://pct.example/mcp', 'streamable-http', 'api.my%host.example', ?)")
+    .run(iso(T0 - MIN));
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_checked_at = ?, first_checked_at = ?").run(iso(T0 - 5 * MIN), iso(T0 - 48 * HOUR));
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('My_Host.Example', ?), ('my%host.example', ?)").run(iso(T0), iso(T0));
+  const overview = await get(d, "/status");
+  const summary = await get(d, "/status/api/summary.json");
+  assert.equal(overview.status, 200);
+  assert.equal(summary.status, 200);
+  const data = JSON.parse(summary.body);
+  assert.deepEqual(data.servers.map((s) => s.slug), ["keep--plain"]);
+  assert.match(overview.body, /Keep Plain|keep--plain/);
+  assert.doesNotMatch(overview.body, /Hide Under|Hide Pct|hide--under|hide--pct/);
+  assert.doesNotMatch(summary.body, /hide--under|hide--pct/);
+  assert.match(summary.body, /keep--plain/);
+});
+
+test("an older overlapping probe run cannot overwrite a newer up state", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "race/x", slug: "race--x", remotes: ["https://race.example.com/mcp"] });
+  const olderAt = Date.parse("2026-12-12T00:00:00Z");
+  const newerAt = Date.parse("2026-12-12T00:01:00Z");
+  let releaseOlder;
+  const olderGate = new Promise((resolve) => {
+    releaseOlder = resolve;
+  });
+  const snapshot = (name, hash) => ({
+    specVersion: "2026-07-28",
+    toolCount: 1,
+    listHash: hash,
+    tools: [{ name, hash, fields: { name: hash, description: hash, inputSchema: hash, outputSchema: hash, annotations: hash } }],
+  });
+  const older = runProbeCycle(d, {
+    now: () => olderAt,
+    rng,
+    probe: async (targets) => {
+      await olderGate;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: false,
+          httpStatus: null,
+          latencyMs: null,
+          authHint: "timeout",
+          redirectHost: null,
+          toolSnapshot: snapshot("stale", "aa".repeat(32)),
+        })),
+      };
+    },
+  });
+  await runProbeCycle(d, {
+    now: () => newerAt,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 12,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: snapshot("fresh", "bb".repeat(32)),
+      })),
+    }),
+  });
+  releaseOlder();
+  await older;
+  const row = remotesOf(d, "race/x")[0];
+  assert.equal(row.state, "up");
+  assert.equal(row.last_checked_at, iso(newerAt));
+  assert.equal(row.consecutive_failures, 0);
+  assert.equal(row.list_hash, "bb".repeat(32));
+  const snaps = d.raw.prepare("SELECT list_hash, checked_at FROM tool_snapshots ORDER BY id").all().map((r) => ({ ...r }));
+  assert.equal(snaps.length, 1);
+  assert.equal(snaps[0].list_hash, "bb".repeat(32));
+  assert.equal(snaps[0].checked_at, iso(newerAt));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(olderAt)).n, 0);
 });
