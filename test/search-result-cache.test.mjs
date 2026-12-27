@@ -41,6 +41,9 @@ const NAMES = [
 function registryOf(names, calls) {
   return async (url) => {
     const parsed = new URL(String(url));
+    if (parsed.origin === "https://mcp.nodewright.com") {
+      return new Response("unavailable", { status: 503 });
+    }
     assert.equal(parsed.origin, REGISTRY_ORIGIN);
     calls.push(parsed.href);
     const search = (parsed.searchParams.get("search") ?? "").toLowerCase();
