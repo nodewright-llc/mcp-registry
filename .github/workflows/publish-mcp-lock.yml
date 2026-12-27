@@ -1,0 +1,142 @@
+# Publish @nodewright/mcp-lock with npm trusted publishing (OIDC).
+# npm authenticates from the GitHub Actions identity token. This file does not
+# declare a long-lived credential, and setup-node is not given a registry URL,
+# so it does not write an auth line.
+#
+# Runs when an mcp-lock-v* tag is pushed. The tag must be mcp-lock-v plus the
+# mcp-lock/package.json version. A version that contains "-" is published with
+# --tag next.
+#
+# Release setup (before the first mcp-lock tag):
+# (a) The GitHub environment npm-publish has a required reviewer. Its deployment
+#     tag policy currently allows v* only, so mcp-lock-v* must be added there
+#     before a release tag can deploy.
+# (b) The npm trusted publisher for @nodewright/mcp-lock is bound to repo
+#     nodewright-llc/mcp-registry, workflow publish-mcp-lock.yml, and
+#     environment npm-publish.
+# (c) The release-tags ruleset protects v* only. Adding mcp-lock-v* there is
+#     optional hardening, not a gate for this workflow.
+# The check that the tagged commit is on main is defense in depth, not the real gate.
+# The real gate is the required reviewer on the npm-publish environment.
+
+name: Publish mcp-lock to npm
+
+on:
+  push:
+    tags:
+      - "mcp-lock-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Test mcp-lock
+        run: node --test test/mcp-lock.test.mjs
+
+  publish:
+    name: npm publish
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm-publish
+    concurrency:
+      group: npm-publish-mcp-lock-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require the tagged commit on main
+        run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "Refusing to publish ${GITHUB_SHA}: it is not an ancestor of origin/main."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install npm with trusted publishing support
+        run: npm install -g npm@11.21.3
+
+      - name: Check tag matches mcp-lock/package.json
+        run: |
+          version="$(node -p "JSON.parse(require('fs').readFileSync('mcp-lock/package.json','utf8')).version")"
+          tag="${GITHUB_REF_NAME#mcp-lock-v}"
+          if [ "$tag" != "$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match mcp-lock/package.json version ${version}."
+            exit 1
+          fi
+
+      - name: Check package name is @nodewright/mcp-lock
+        run: |
+          name="$(node -p "JSON.parse(require('fs').readFileSync('mcp-lock/package.json','utf8')).name")"
+          if [ "$name" != "@nodewright/mcp-lock" ]; then
+            echo "mcp-lock/package.json name is ${name}, expected @nodewright/mcp-lock."
+            exit 1
+          fi
+
+      - name: Publish to npm
+        working-directory: mcp-lock
+        run: |
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+          case "$version" in
+            *-*) npm publish --provenance --access public --tag next ;;
+            *) npm publish --provenance --access public ;;
+          esac
+
+      # npm can take minutes to show a new version, so wait for it (up to about
+      # 5 minutes). Each failed try prints what npm view returned, so a real npm
+      # error is easy to tell apart from slow npm.
+      - name: Wait for npm to show the new version
+        run: |
+          set -euo pipefail
+          name="$(node -p "JSON.parse(require('fs').readFileSync('mcp-lock/package.json','utf8')).name")"
+          version="$(node -p "JSON.parse(require('fs').readFileSync('mcp-lock/package.json','utf8')).version")"
+          attempts=60
+          delay=5
+          for attempt in $(seq 1 "$attempts"); do
+            status=0
+            seen="$(npm view "${name}@${version}" version --prefer-online 2>&1)" || status=$?
+            if [ "$status" -eq 0 ] && grep -qxF "$version" <<<"$seen"; then
+              echo "npm shows ${name}@${version}."
+              break
+            fi
+            echo "npm does not show ${name}@${version} yet (attempt ${attempt}/${attempts}, npm view exit ${status})."
+            echo "npm view returned:"
+            if [ -n "$seen" ]; then
+              printf '%s\n' "$seen" | sed 's/^/  | /'
+            else
+              echo "  | (no output)"
+            fi
+            if [ "$attempt" -eq "$attempts" ]; then
+              echo "npm still does not show ${name}@${version} after $((attempts * delay)) seconds."
+              exit 1
+            fi
+            sleep "$delay"
+          done
