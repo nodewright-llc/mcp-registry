@@ -236,6 +236,22 @@ test("sitemap-status.xml lists /status/map", () => {
   assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/map<\/loc>/);
 });
 
+test("status and map CSP allow Cloudflare analytics without wildcards or unsafe inline scripts", { skip }, async () => {
+  const d = mapDb();
+  for (const path of ["/status", "/status/map"]) {
+    const { res } = await get(d, path);
+    assert.equal(res.status, 200);
+    const csp = res.headers.get("content-security-policy");
+    assert.ok(!csp.includes("*"));
+    const directives = csp.split("; ");
+    const script = directives.find((item) => item.startsWith("script-src "));
+    assert.ok(script.split(" ").includes("https://static.cloudflareinsights.com"));
+    assert.ok(!script.includes("'unsafe-inline'"));
+    if (path === "/status") assert.equal(script, "script-src https://static.cloudflareinsights.com");
+    assert.equal(directives.find((item) => item.startsWith("connect-src ")), "connect-src 'self' https://cloudflareinsights.com");
+  }
+});
+
 test("GET /status/map and /status/api/map.json return every visible server without security fields", { skip }, async () => {
   assert.equal(SECURITY_SIGNALS_PUBLIC, false);
   const d = mapDb();
@@ -246,7 +262,7 @@ test("GET /status/map and /status/api/map.json return every visible server witho
   const script = page.body.match(/<script>([\s\S]*?)<\/script>/)[1];
   const hash = createHash("sha256").update(script).digest("base64");
   const directives = page.res.headers.get("content-security-policy").split("; ");
-  assert.equal(directives.find((item) => item.startsWith("script-src ")), `script-src 'sha256-${hash}'`);
+  assert.equal(directives.find((item) => item.startsWith("script-src ")), `script-src 'sha256-${hash}' https://static.cloudflareinsights.com`);
   assert.ok(directives.includes("img-src 'self' data:"));
   assert.equal(page.body.match(/<script>/g).length, 1);
   assert.ok(page.body.includes("/status/map/favicon/mcp.figma.com"));
@@ -323,7 +339,8 @@ test("map favicon proxy always answers 200 with an image and never fetches a cal
       }
       return new Response("missing", { status: 404, headers: { "content-type": "text/html" } });
     };
-    const hit = await faviconResponse("linear.app");
+    const { res: hit } = await get(null, "/status/map/favicon/linear.app");
+    assert.equal(hit.headers.get("content-security-policy"), "default-src 'none'; sandbox");
     assert.equal(hit.status, 200);
     assert.equal(hit.headers.get("content-type"), "image/x-icon");
     const fallbackIcon = await faviconResponse("askgina.ai");
