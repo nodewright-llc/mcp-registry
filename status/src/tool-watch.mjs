@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { blockedReason, parseRetryAfterSeconds } from "../../lib/health.mjs";
+import { checkOAuthDiscovery } from "./oauth.mjs";
 
 export const SPEC_2026_07_28 = "2026-07-28";
 export const SPEC_2025_06_18 = "2025-06-18";
@@ -109,6 +110,19 @@ export function sanitizeFields(fields) {
 
 // Field hashes only. "name" is the hash of name and title together.
 // Nothing returned here is raw description, schema or annotation text.
+export function requiredParamNames(schema) {
+  const required = schema && typeof schema === "object" ? schema.required : null;
+  if (!Array.isArray(required)) return [];
+  const names = [];
+  for (const item of required) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+    if (!cleaned || cleaned.length > MAX_NAME_CHARS) continue;
+    if (!names.includes(cleaned)) names.push(cleaned);
+  }
+  return names.sort();
+}
+
 export function hashTool(tool) {
   const name = cleanName(tool?.name);
   if (!name) return null;
@@ -121,7 +135,7 @@ export function hashTool(tool) {
     outputSchema: sha256Hex(canonical(jsonValue(tool?.outputSchema))),
     annotations: sha256Hex(canonical(jsonValue(tool?.annotations))),
   };
-  return { name, hash: sha256Hex(canonical(fields)), fields };
+  return { name, hash: sha256Hex(canonical(fields)), fields, required: requiredParamNames(tool?.inputSchema) };
 }
 
 // Full list hash, in the order the server returned. Per-tool hashes are
@@ -150,14 +164,18 @@ export function hashToolList(tools) {
         ? group.parts[0].fields
         : Object.fromEntries(FIELD_KEYS.map((key) => [key, sha256Hex(canonical(group.parts.map((part) => part.fields[key])))]));
     const hash = group.parts.length === 1 ? group.parts[0].hash : sha256Hex(canonical(fields));
-    entries.push({ name, hash, fields });
+    const required = group.parts.length === 1 ? group.parts[0].required ?? [] : [...new Set(group.parts.flatMap((part) => part.required ?? []))].sort();
+    entries.push({ name, hash, fields, required });
   }
   if (count > MAX_TOOLS) return { incomplete: true, toolCount: count, tools: entries, listHash: null };
+  // Hash stays name/hash/fields so adding required names does not look like a
+  // tool-list change on the first check after this deploy.
+  const hashed = entries.map(({ name, hash, fields }) => ({ name, hash, fields }));
   return {
     incomplete: false,
     toolCount: count,
     tools: entries,
-    listHash: sha256Hex(canonical(entries)),
+    listHash: sha256Hex(canonical(hashed)),
   };
 }
 
@@ -185,7 +203,16 @@ export function diffToolLists(previous, next) {
     const before = prev.get(name);
     if (!before) {
       const { fields, fieldHashes } = fieldDiff(null, tool.fields);
-      events.push({ changeType: "added", toolName: name, toolHash: tool.hash ?? null, previousHash: null, fields, fieldHashes });
+      events.push({
+        changeType: "added",
+        toolName: name,
+        toolHash: tool.hash ?? null,
+        previousHash: null,
+        fields,
+        fieldHashes,
+        required: Array.isArray(tool.required) ? tool.required : [],
+        previousRequired: null,
+      });
     } else if ((before.hash ?? null) !== (tool.hash ?? null)) {
       const { fields, fieldHashes } = fieldDiff(before.fields, tool.fields);
       events.push({
@@ -195,15 +222,76 @@ export function diffToolLists(previous, next) {
         previousHash: before.hash ?? null,
         fields,
         fieldHashes,
+        required: Array.isArray(tool.required) ? tool.required : [],
+        previousRequired: Array.isArray(before.required) ? before.required : null,
       });
     }
   }
   for (const [name, tool] of prev) {
     if (nxt.has(name)) continue;
     const { fields, fieldHashes } = fieldDiff(tool.fields, null);
-    events.push({ changeType: "removed", toolName: name, toolHash: null, previousHash: tool.hash ?? null, fields, fieldHashes });
+    events.push({
+      changeType: "removed",
+      toolName: name,
+      toolHash: null,
+      previousHash: tool.hash ?? null,
+      fields,
+      fieldHashes,
+      required: [],
+      previousRequired: Array.isArray(tool.required) ? tool.required : [],
+    });
   }
-  return events;
+  return classifyDiffEvents(events);
+}
+
+function addedRequired(previous, next) {
+  const before = new Set(Array.isArray(previous) ? previous : []);
+  return (Array.isArray(next) ? next : []).filter((name) => !before.has(name));
+}
+
+// breaking: tool removed, tool renamed, or a new required input on an existing
+// tool. non-breaking: tool added, optional parameter, description-only change.
+export function classifyDiffEvents(events) {
+  const list = Array.isArray(events) ? events : [];
+  const removed = list.filter((event) => event.changeType === "removed");
+  const added = list.filter((event) => event.changeType === "added");
+  // Name is part of the tool hash, so a rename is a remove plus an add in the
+  // same list diff. A lone add stays non-breaking.
+  const renamed = removed.length > 0 && added.length > 0;
+  return list.map((event) => {
+    let impact = "non-breaking";
+    let impactReason = event.changeType;
+    if (event.changeType === "removed") {
+      impact = "breaking";
+      impactReason = renamed ? "renamed" : "removed";
+    } else if (event.changeType === "added" && renamed) {
+      impact = "breaking";
+      impactReason = "renamed";
+    } else if (
+      event.changeType === "changed" &&
+      Array.isArray(event.previousRequired) &&
+      addedRequired(event.previousRequired, event.required).length > 0
+    ) {
+      impact = "breaking";
+      impactReason = "required_param";
+    }
+    return { ...event, impact, impactReason };
+  });
+}
+
+export function changeImpact(row) {
+  if (row?.impact === "breaking" || row?.impact === "non-breaking") return row.impact;
+  let parsed = row?.fields_json ?? row?.fieldHashes ?? null;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (parsed && (parsed.impact === "breaking" || parsed.impact === "non-breaking")) return parsed.impact;
+  if (row?.change_type === "removed" || row?.changeType === "removed") return "breaking";
+  return "non-breaking";
 }
 
 // What to write after a successful tool-list read. A first list is a baseline
@@ -227,7 +315,12 @@ export function planToolWrite(remote, snapshot, checkedAt) {
   if (remote.list_hash === snapshot.listHash) return null;
   const tools = snapshot.tools
     .filter((tool) => tool && typeof tool.name === "string" && typeof tool.hash === "string")
-    .map((tool) => ({ name: tool.name, hash: tool.hash, fields: sanitizeFields(tool.fields) }));
+    .map((tool) => ({
+      name: tool.name,
+      hash: tool.hash,
+      fields: sanitizeFields(tool.fields),
+      required: Array.isArray(tool.required) ? requiredParamNames({ required: tool.required }) : [],
+    }));
   const state = {
     id: remote.id,
     spec_version: snapshot.specVersion,
@@ -276,7 +369,11 @@ export function planToolWrite(remote, snapshot, checkedAt) {
           tool_name: event.toolName,
           tool_hash: event.toolHash,
           previous_hash: event.previousHash,
-          fields_json: JSON.stringify(event.fieldHashes ?? {}),
+          fields_json: JSON.stringify({
+            ...(event.fieldHashes ?? {}),
+            impact: event.impact ?? "non-breaking",
+            impactReason: event.impactReason ?? event.changeType,
+          }),
         }));
   return { state, snapshot: row, changes };
 }
@@ -434,6 +531,7 @@ function httpOutcome(res, url, started, now, captureRetryAfter) {
     redirectHost: authHint === "redirect" ? locationHost(res.headers, url) : null,
     specVersion: null,
     toolSnapshot: null,
+    wwwAuthenticate: res.headers.get("www-authenticate") || "",
   };
   if (captureRetryAfter) {
     out.retryAfterSeconds = res.status === 429 || res.status === 503 ? parseRetryAfterSeconds(res.headers.get("retry-after"), now()) : null;
@@ -441,13 +539,21 @@ function httpOutcome(res, url, started, now, captureRetryAfter) {
   return out;
 }
 
+export function transportHint(err, signal) {
+  const timedOut = signal?.aborted || err?.name === "TimeoutError" || err?.timedOut;
+  if (timedOut) return "timeout";
+  const text = `${err?.message ?? ""} ${err?.cause?.message ?? ""} ${err?.cause?.code ?? ""} ${err?.code ?? ""}`.toLowerCase();
+  if (/cert|ssl|tls|expired|unable to verify/.test(text)) return "ssl_error";
+  if (/enotfound|eai_again|dns|getaddrinfo|nxdomain|name not resolved|err_name_not_resolved/.test(text)) return "dns_error";
+  return "unreachable";
+}
+
 function failureOutcome(err, signal, started, now) {
-  const timedOut = signal?.aborted || err?.name === "TimeoutError";
   return {
     reachable: false,
     httpStatus: null,
     latencyMs: Math.max(0, Math.round(now() - started)),
-    authHint: timedOut ? "timeout" : "unreachable",
+    authHint: transportHint(err, signal),
     redirectHost: null,
     specVersion: null,
     toolSnapshot: null,
@@ -557,7 +663,11 @@ async function legacyFlow(url, ctx, started) {
   }
   const read = await readLimited(res);
   const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
-  if (read.truncated || !parsed?.result) return outcome;
+  if (read.truncated) return outcome;
+  if (!parsed?.result) {
+    outcome.authHint = "mcp_error";
+    return outcome;
+  }
   const session = res.headers.get("mcp-session-id");
   // The version the server actually returned, not the one we asked for.
   const negotiated = recordedProtocolVersion(parsed.result.protocolVersion);
@@ -651,6 +761,10 @@ async function modernFlow(url, ctx, started) {
     return legacyFlow(url, ctx, started);
   }
   const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
+  if (status >= 200 && status < 300 && parsed && !parsed.result && !parsed.error && !isModernError(parsed)) {
+    outcome.authHint = "mcp_error";
+    return outcome;
+  }
   if (!(status >= 200 && status < 300) || !parsed?.result || parsed.error) return outcome;
   outcome.specVersion = SPEC_2026_07_28;
   if (ctx.watchTools === false) return outcome;
@@ -691,7 +805,18 @@ async function watchOne(url, transport, options) {
       return failureOutcome(err, timeout, started, now);
     }
   }
-  return modernFlow(url, ctx, started);
+  const outcome = await modernFlow(url, ctx, started);
+  if (outcome.httpStatus === 401 || outcome.httpStatus === 403) {
+    const oauth = await checkOAuthDiscovery(url, {
+      wwwAuthenticate: outcome.wwwAuthenticate,
+      userAgent: options.userAgent,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+    });
+    if (oauth.broken) outcome.authHint = "oauth_broken";
+  }
+  delete outcome.wwwAuthenticate;
+  return outcome;
 }
 
 async function mapWithConcurrency(items, limit, fn) {

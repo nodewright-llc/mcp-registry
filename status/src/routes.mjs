@@ -22,7 +22,10 @@ import {
   listToolChanges,
   listTracked,
   summaryCounts,
+  summaryHealth,
+  recentBreakingServers,
 } from "./db.mjs";
+import { failureReason, uptimePercent } from "./failure.mjs";
 import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-sign.mjs";
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
@@ -96,6 +99,7 @@ function decorate(server, nowMs, optouts) {
     authHint: remotes.find((r) => r.effective === "up")?.last_auth_hint ?? null,
     lastChange: changes.pop() ?? null,
     lastChecked: checked.pop() ?? null,
+    failureReason: remotes.map((r) => failureReason(r, r.effective)).find(Boolean) ?? null,
     indexable: isIndexable(server, remotes, nowMs, { hostOptedOut }),
   };
 }
@@ -175,7 +179,17 @@ function publicRemote(r, stats) {
     latencyMs: r.last_latency_ms ?? null,
     lastCheckedAt: r.last_checked_at ?? null,
     lastStateChangeAt: r.last_state_change_at ?? null,
-    ...(s ? { uptime24h: s.checks24 ? s.ok24 / s.checks24 : null, uptime7d: s.checks7 ? s.ok7 / s.checks7 : null, p50LatencyMs24h: s.p50 } : {}),
+    failure_reason: failureReason(r, r.effective),
+    latency_ms: r.last_latency_ms ?? null,
+    ...(s
+      ? {
+          uptime24h: s.checks24 ? s.ok24 / s.checks24 : null,
+          uptime7d: s.checks7 ? s.ok7 / s.checks7 : null,
+          uptime_7d: uptimePercent(s.ok7, s.checks7),
+          uptime_30d: uptimePercent(s.ok30, s.checks30),
+          p50LatencyMs24h: s.p50,
+        }
+      : {}),
   };
 }
 
@@ -189,12 +203,13 @@ async function loadServerPage(db, slug, nowMs) {
   const d = decorate({ ...server, remotes: remoteRows }, nowMs, optouts);
   // decorate() keeps the full remote rows (consecutive_failures etc.).
   const ids = d.remotes.map((r) => r.id);
-  const [stats, daily, related] = await Promise.all([
+  const [stats, daily, related, history] = await Promise.all([
     getRemoteStats(db, ids, nowMs),
     getDaily(db, ids, nowMs),
     getRelated(db, server.vendor_keys, server.name),
+    getToolHistory(db, server.name),
   ]);
-  return { server: d, stats, daily, related };
+  return { server: d, stats, daily, related, toolChanges: history.changes };
 }
 
 function floorMinuteIso(ms) {
@@ -352,6 +367,8 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       getLastRun(db),
       summaryCounts(db, nowMs),
     ]);
+    const breaking = await recentBreakingServers(db, nowMs);
+    for (const server of servers) server.breakingChange = breaking.has(server.name);
     return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total }).html, CACHE_TTL.page);
   }
   if (path === "/status/api/summary.json") {
@@ -361,6 +378,11 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       getLastRun(db),
       listSummaryPage(db, nowMs, { page, pageSize }),
     ]);
+    const health = await summaryHealth(
+      db,
+      rows.map((s) => s.name),
+      nowMs,
+    );
     const nextPage = page * pageSize < summary.total ? page + 1 : null;
     return json({
       notice: UNTRUSTED_THIRD_PARTY_LABEL,
@@ -371,16 +393,24 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       page,
       pageSize,
       nextPage,
-      servers: rows.map((s) => ({
-        slug: s.slug,
-        name: s.name,
-        title: s.title ?? null,
-        official: !!s.official,
-        state: s.state,
-        lastCheckedAt: s.last_checked_at ?? null,
-        lastStateChangeAt: s.last_state_change_at ?? null,
-        url: `${ORIGIN}/status/${s.slug}`,
-      })),
+      servers: rows.map((s) => {
+        const extra = health.get(s.name) ?? {};
+        return {
+          slug: s.slug,
+          name: s.name,
+          title: s.title ?? null,
+          official: !!s.official,
+          state: s.state,
+          lastCheckedAt: s.last_checked_at ?? null,
+          lastStateChangeAt: s.last_state_change_at ?? null,
+          url: `${ORIGIN}/status/${s.slug}`,
+          uptime_7d: extra.uptime_7d ?? null,
+          uptime_30d: extra.uptime_30d ?? null,
+          latency_ms: extra.latency_ms ?? null,
+          failure_reason: extra.failure_reason ?? null,
+          breaking_change: !!extra.breaking_change,
+        };
+      }),
     });
   }
   let m = /^\/status\/api\/([a-z0-9-]+)\.json$/.exec(path);
@@ -403,6 +433,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       repositoryUrl: s.repository_url ?? null,
       checkInterval: TIER_LABEL[s.tier] ?? TIER_LABEL[3],
       state: s.state,
+      failure_reason: s.failureReason ?? null,
       remotes: s.remotes.map((r) => publicRemote(r, data.stats)),
       url: `${ORIGIN}/status/${s.slug}`,
     });
@@ -464,6 +495,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       stats: data.stats,
       daily: data.daily,
       related: data.related,
+      toolChanges: data.toolChanges,
       state: s.state,
       indexable: s.indexable,
       hostOptedOut: !!s.opted_out,

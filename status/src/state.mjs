@@ -37,8 +37,9 @@ export function classify(result) {
   const hint = result?.authHint;
   const status = result?.httpStatus;
   if (hint === "blocked") return "blocked";
-  if (hint === "open" || hint === "oauth" || hint === "auth_required") return "ok";
-  if (hint === "timeout" || hint === "unreachable") return "fail";
+  if (hint === "open" || hint === "oauth" || hint === "auth_required" || hint === "oauth_broken") return "ok";
+  if (hint === "timeout" || hint === "unreachable" || hint === "ssl_error" || hint === "dns_error") return "fail";
+  if (hint === "mcp_error") return "unexpected";
   if (status === 429) return "rate_limited";
   if (typeof status === "number" && status >= 500) return "fail";
   // redirect, 400, 404, 405, 406, other 4xx, 1xx: it answered.

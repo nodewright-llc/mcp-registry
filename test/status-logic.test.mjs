@@ -61,11 +61,13 @@ function run(remote, steps) {
 
 // --- classification -----------------------------------------------------------
 
-test("tier 1 stays 30 minutes; tier 2 is 24 hours", () => {
-  assert.equal(TIER_INTERVAL_MS[1], 30 * MIN);
-  assert.equal(TIER_INTERVAL_MS[2], 24 * 60 * MIN);
-  assert.equal(TIER_LABEL[1], "30 minutes");
-  assert.equal(TIER_LABEL[2], "24 hours");
+test("tier 1 is 10 minutes; tier 2 is 60 minutes; tier 3 is 24 hours", () => {
+  assert.equal(TIER_INTERVAL_MS[1], 10 * MIN);
+  assert.equal(TIER_INTERVAL_MS[2], 60 * MIN);
+  assert.equal(TIER_INTERVAL_MS[3], 24 * 60 * MIN);
+  assert.equal(TIER_LABEL[1], "10 minutes");
+  assert.equal(TIER_LABEL[2], "60 minutes");
+  assert.equal(TIER_LABEL[3], "24 hours");
 });
 
 test("classify: auth challenges and 2xx are ok; timeouts, unreachable and 5xx fail", () => {
@@ -74,6 +76,10 @@ test("classify: auth challenges and 2xx are ok; timeouts, unreachable and 5xx fa
   assert.equal(classify(r("auth_required", 403)), "ok");
   assert.equal(classify(r("timeout")), "fail");
   assert.equal(classify(r("unreachable")), "fail");
+  assert.equal(classify(r("ssl_error")), "fail");
+  assert.equal(classify(r("dns_error")), "fail");
+  assert.equal(classify(r("oauth_broken", 401)), "ok");
+  assert.equal(classify(r("mcp_error", 200)), "unexpected");
   assert.equal(classify(r("http_error", 500)), "fail");
   assert.equal(classify(r("http_error", 503)), "fail");
 });
@@ -217,9 +223,10 @@ test("blocked URLs are marked blocked and re-checked daily, with no check logged
 
 test("stale data shows unknown (checker stalled), never down", () => {
   const remote = { state: "down", last_checked_at: new Date(T0).toISOString() };
-  assert.equal(effectiveState(remote, 1, T0 + 60 * MIN), "down");
-  assert.equal(effectiveState(remote, 1, T0 + 91 * MIN), "unknown");
-  assert.equal(effectiveState({ state: "down", last_checked_at: new Date(T0).toISOString() }, 2, T0 + 5 * 3600_000), "down");
+  assert.equal(effectiveState(remote, 1, T0 + 20 * MIN), "down");
+  assert.equal(effectiveState(remote, 1, T0 + 31 * MIN), "unknown");
+  assert.equal(effectiveState({ state: "down", last_checked_at: new Date(T0).toISOString() }, 2, T0 + 2 * 3600_000), "down");
+  assert.equal(effectiveState({ state: "down", last_checked_at: new Date(T0).toISOString() }, 2, T0 + 4 * 3600_000), "unknown");
   assert.equal(effectiveState({ state: "up" }, 1, T0), "unknown", "never checked");
   const backoff = { state: "up", last_checked_at: new Date(T0).toISOString(), backoff_until: new Date(T0 + 10 * 3600_000).toISOString() };
   assert.equal(effectiveState(backoff, 1, T0 + 5 * 3600_000), "up", "429 backoff keeps the last state");

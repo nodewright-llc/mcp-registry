@@ -20,13 +20,21 @@ export const MAX_PER_HOST_PER_RUN = 2;
 // 5,000 so one host with thousands of remotes cannot fill the pool and starve
 // every other host.
 export const CANDIDATE_POOL = 5000;
-export const PROBE_CONCURRENCY = 6;
+export const PROBE_CONCURRENCY = 12;
 export const PROBE_TIMEOUT_MS = 4000;
+// Extra GETs after a 401/403: protected-resource metadata, then the
+// authorization-server metadata. Counted on top of the MCP handshake.
+export const MAX_OAUTH_FETCHES_PER_REMOTE = 2;
+// Worst case per remote: 5 counted MCP calls, one session DELETE, two OAuth
+// GETs. 80 remotes stay under 800 fetches, far under the Paid 10,000 cap.
+export const MAX_FETCHES_PER_RUN = 800;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-export const TIER_INTERVAL_MS = { 1: 30 * MINUTE, 2: 24 * HOUR, 3: 12 * HOUR };
-export const TIER_LABEL = { 1: "30 minutes", 2: "24 hours", 3: "12 hours" };
+// Tier 1: official / verified namespaces, every 10 minutes (inside 5-10).
+// Tier 2: active known servers, hourly. Tier 3: long-tail, daily.
+export const TIER_INTERVAL_MS = { 1: 10 * MINUTE, 2: 60 * MINUTE, 3: 24 * HOUR };
+export const TIER_LABEL = { 1: "10 minutes", 2: "60 minutes", 3: "24 hours" };
 export const JITTER = 0.1; // next_check_at = interval * (1 +/- 10%)
 
 // Honest status (spec §5).
