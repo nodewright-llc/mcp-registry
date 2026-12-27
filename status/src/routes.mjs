@@ -296,7 +296,7 @@ function parseFeedCursor(url) {
 
 // --- router ------------------------------------------------------------------------
 
-export async function route(request, env, { now = () => Date.now() } = {}) {
+export async function route(request, env, { now = () => Date.now(), registryLookup } = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
@@ -462,7 +462,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
         { status: parsed.status, maxAge: 0 },
       );
     }
-    const result = await queryProvenance(db, parsed, nowMs);
+    const result = await queryProvenance(db, parsed, nowMs, registryLookup ? { registryLookup } : undefined);
     return json(result.body, { status: result.status, maxAge: result.maxAge ?? CACHE_TTL.api });
   }
   let m = /^\/status\/api\/([a-z0-9-]+)\.json$/.exec(path);

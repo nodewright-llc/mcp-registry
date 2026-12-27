@@ -7,12 +7,28 @@ import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 
 const T0 = Date.parse("2026-12-27T18:00:00.000Z");
 
-async function req(db, path, { method = "GET", cache = null } = {}) {
+// Current registry remotes for the seeded fixtures. Provenance only exposes
+// remotes the registry still lists, so tests stub the lookup and stay offline.
+const FIXTURE_REGISTRY_REMOTES = {
+  "com.stripe/mcp": [{ url: "https://mcp.stripe.com" }],
+  "io.github.alice/spoof": [{ url: "https://spoof.example.com/mcp" }],
+  "io.github.bob/opted-out": [{ url: "https://bob.example.com/mcp" }],
+  "io.github.carol/partial-oo": [
+    { url: "https://api.blocked.example.com/mcp" },
+    { url: "https://visible.carol.example.com/mcp" },
+  ],
+};
+async function fixtureRegistryLookup(name) {
+  const remotes = FIXTURE_REGISTRY_REMOTES[name];
+  return remotes ? { remotes } : null;
+}
+
+async function req(db, path, { method = "GET", cache = null, registryLookup = fixtureRegistryLookup } = {}) {
   const res = await handleStatusRequest(
     new Request(`https://mcp.nodewright.com${path}`, { method }),
     { STATUS_DB: db },
     null,
-    { now: () => T0, cache },
+    { now: () => T0, cache, registryLookup },
   );
   return { status: res.status, headers: res.headers, body: await res.text() };
 }
@@ -185,4 +201,76 @@ test("handleStatusRequest isolates cache entries per provenance query", { skip }
   assert.equal(JSON.parse(r2.body).server.id, "io.github.alice/spoof");
   assert.equal(JSON.parse(r3.body).server.id, "com.stripe/mcp");
   assert.equal(store.size, 2);
+});
+
+// ---- Round 2 shift-left regressions ----
+
+test("provenance omits retired remotes that the registry no longer lists", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  seedFixture(d);
+  const recent = new Date(T0 - 60_000).toISOString();
+  const now = new Date(T0).toISOString();
+  d.raw.exec(`
+    INSERT INTO remotes (id, server_name, url, transport, host, state, last_checked_at, last_ok_at, last_state_change_at, last_http_status, last_latency_ms, last_auth_hint, next_check_at, spec_version, tool_count, list_hash, tools_checked_at)
+    VALUES (6, 'com.stripe/mcp', 'https://mcp.stripe.com/v2', 'streamable-http', 'mcp.stripe.com', 'up', '${recent}', '${recent}', '${recent}', 200, 100, 'oauth', '${now}', '2025-03-26', 30, 'sha256:new999', '${recent}');
+  `);
+  const registryLookup = async (name) => {
+    if (name === "com.stripe/mcp") return { remotes: [{ url: "https://mcp.stripe.com/v2" }] };
+    return { remotes: [] };
+  };
+  const res = await handleStatusRequest(
+    new Request("https://mcp.nodewright.com/status/api/provenance.json?server=com.stripe/mcp"),
+    { STATUS_DB: d },
+    null,
+    { now: () => T0, cache: null, registryLookup },
+  );
+  assert.equal(res.status, 200);
+  const body = JSON.parse(await res.text());
+  const urls = body.server.remotes.map((r) => r.url);
+  assert.deepEqual(urls, ["https://mcp.stripe.com/v2"], "retired remote must not be exposed as live");
+  assert.equal(body.server.remote_url, "https://mcp.stripe.com/v2");
+  assert.equal(body.server.schema_hash, "sha256:new999");
+
+  const byOldUrl = await handleStatusRequest(
+    new Request("https://mcp.nodewright.com/status/api/provenance.json?url=https://mcp.stripe.com"),
+    { STATUS_DB: d },
+    null,
+    { now: () => T0, cache: null, registryLookup },
+  );
+  assert.equal(byOldUrl.status, 404, "a retired endpoint URL must not resolve as live");
+});
+
+test("provenance rethrows unexpected tool_changes errors but tolerates a missing table", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  seedFixture(d);
+  const registryLookup = async () => ({ remotes: [{ url: "https://mcp.stripe.com" }] });
+  const broken = {
+    prepare(sql) {
+      if (/FROM tool_changes/.test(sql)) {
+        return {
+          bind() {
+            return this;
+          },
+          async all() {
+            throw new Error("D1_ERROR: database is locked");
+          },
+        };
+      }
+      return d.prepare(sql);
+    },
+    batch: (...a) => d.batch?.(...a),
+    exec: (...a) => d.exec?.(...a),
+  };
+  await assert.rejects(
+    handleStatusRequest(
+      new Request("https://mcp.nodewright.com/status/api/provenance.json?server=com.stripe/mcp"),
+      { STATUS_DB: broken },
+      null,
+      { now: () => T0, cache: null, registryLookup },
+    ).then(async (res) => {
+      if (res.status === 500) throw new Error("propagated as 500");
+      return res;
+    }),
+    /propagated|locked/,
+  );
 });

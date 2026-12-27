@@ -29,6 +29,9 @@ export function normalizeApiBase(raw) {
   if (parsed.username || parsed.password) {
     throw new ApiError("API base URL must not contain embedded credentials.");
   }
+  if (parsed.search || parsed.hash || value.includes("?") || value.includes("#")) {
+    throw new ApiError("API base URL must not contain a query string or fragment.");
+  }
   return value;
 }
 
@@ -105,7 +108,10 @@ export async function fetchProvenanceBatch(apiBase, serverIds, { fetchImpl } = {
       const code = typeof res.data?.error === "string" && /^[a-z0-9_]{1,40}$/.test(res.data.error) ? res.data.error : "api_error";
       throw new ApiError(`Provenance API batch error (HTTP ${res.status}, ${code}).`, { status: res.status });
     }
-    for (const s of res.data?.servers ?? []) {
+    // A 200 body with ok: false is not a verification result. Ignore any servers
+    // it carries so every pinned server is reported missing (exit 1).
+    const reportedFailure = Boolean(res.data && typeof res.data === "object" && res.data.ok === false);
+    for (const s of reportedFailure ? [] : res.data?.servers ?? []) {
       if (s?.id) matched.set(s.id.toLowerCase(), s);
       if (s?.slug) matched.set(s.slug.toLowerCase(), s);
     }

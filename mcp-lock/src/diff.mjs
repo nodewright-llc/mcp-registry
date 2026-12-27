@@ -3,11 +3,26 @@
 import { normalizeUrl } from "./discover.mjs";
 
 function normUrl(v) {
-  return typeof v === "string" ? normalizeUrl(v) ?? v.trim().replace(/\/+$/, "").toLowerCase() : null;
+  // When normalizeUrl rejects a URL (for example one with a query string), keep
+  // the original case so case-only path or query changes are not masked.
+  return typeof v === "string" ? normalizeUrl(v) ?? v.trim().replace(/\/+$/, "") : null;
 }
 
 export function selectLiveEndpoint(live, pinnedRemoteUrl) {
-  const remotes = Array.isArray(live?.remotes) ? live.remotes : [];
+  const listed = Array.isArray(live?.remotes) ? live.remotes : [];
+  // active: false marks a remote the publisher has replaced. It is never live.
+  const remotes = listed.filter((r) => r?.active !== false && r?.retired !== true);
+  if (listed.length > 0 && remotes.length === 0) {
+    return {
+      matched: false,
+      remote_url: null,
+      auth_mode: null,
+      tool_count: null,
+      schema_hash: null,
+      spec_version: null,
+      observed_at: null,
+    };
+  }
   const pinnedNorm = normUrl(pinnedRemoteUrl);
   if (pinnedNorm && remotes.length > 0) {
     const exact = remotes.find((r) => normUrl(r?.url) === pinnedNorm);

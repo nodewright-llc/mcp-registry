@@ -14,7 +14,7 @@ import {
   normalizeApiBase,
 } from "./api.mjs";
 import { compareLockfile, formatCheckReport, selectLiveEndpoint } from "./diff.mjs";
-import { discoverFromConfigs, redactUrl } from "./discover.mjs";
+import { discoverFromConfigs, redactUrl, validatePublicRemoteUrl } from "./discover.mjs";
 import {
   DEFAULT_LOCKFILE,
   LockfileError,
@@ -22,6 +22,30 @@ import {
   readLockfile,
   writeLockfile,
 } from "./lockfile.mjs";
+
+
+// --server takes a registry name or slug. If a URL (or anything carrying
+// credentials or a query string) is passed, reject it before it is sent to the
+// API or echoed back, and never repeat the raw value.
+export function sanitizeServerIdentifier(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value) return { ok: false, display: "<empty>", reason: "server identifier is empty" };
+  const urlShaped = /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
+  if (urlShaped) {
+    const check = validatePublicRemoteUrl(value);
+    if (!check.ok) return { ok: false, display: redactUrl(value), reason: check.reason };
+    return { ok: false, display: redactUrl(value), reason: "looks like a URL; pass it with --url instead" };
+  }
+  if (/[@?#]/.test(value) || /\s/.test(value)) {
+    return {
+      ok: false,
+      display: "<redacted>",
+      reason: "server identifier must not contain credentials, query strings, fragments, or whitespace",
+    };
+  }
+  if (value.length > 512) return { ok: false, display: "<redacted>", reason: "server identifier is too long" };
+  return { ok: true, value };
+}
 
 export const VERSION = "0.1.0";
 
@@ -138,7 +162,14 @@ export async function runCli(argv, io = {}) {
       }
 
       const urlsToLookup = [...new Set([...discovered.entries.map((e) => e.url), ...flags.urls])];
-      const serversToLookup = [...new Set(flags.servers)];
+      const serversToLookup = [];
+      for (const raw of [...new Set(flags.servers)]) {
+        const safe = sanitizeServerIdentifier(raw);
+        if (!safe.ok) {
+          throw new UsageError(`Refusing --server value (${safe.display}): ${safe.reason}`);
+        }
+        serversToLookup.push(safe.value);
+      }
 
       if (urlsToLookup.length === 0 && serversToLookup.length === 0) {
         throw new UsageError(
@@ -216,7 +247,10 @@ export async function runCli(argv, io = {}) {
 
     if (command === "check") {
       const lockfile = readLockfile(lockPath);
-      const effectiveApi = flags.apiExplicit || !lockfile.api ? apiBase : normalizeApiBase(lockfile.api);
+      // Never trust lockfile.api: the lockfile lives in the repository and could
+      // point verification at an attacker-controlled server. Only --api or
+      // MCP_LOCK_API_URL may override DEFAULT_API_BASE.
+      const effectiveApi = apiBase;
       const ids = [...new Set(Object.values(lockfile.servers).map((s) => s.id))];
       const { matched } = await fetchProvenanceBatch(effectiveApi, ids, { fetchImpl });
       const report = compareLockfile(lockfile, matched);
@@ -231,7 +265,8 @@ export async function runCli(argv, io = {}) {
 
     if (command === "update") {
       const existing = readLockfile(lockPath);
-      const effectiveApi = flags.apiExplicit || !existing.api ? apiBase : normalizeApiBase(existing.api);
+      // Same rule as check: lockfile.api is untrusted input.
+      const effectiveApi = apiBase;
       const ids = [...new Set(Object.values(existing.servers).map((s) => s.id))];
       const { matched } = await fetchProvenanceBatch(effectiveApi, ids, { fetchImpl });
 

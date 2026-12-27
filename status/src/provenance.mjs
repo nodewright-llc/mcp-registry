@@ -7,9 +7,73 @@ import { ORIGIN } from "./config.mjs";
 import { UNTRUSTED_THIRD_PARTY_LABEL, repoOwnerMismatch } from "./core-bridge.mjs";
 import { OPTOUT_HOST_SQL, getOptouts } from "./db.mjs";
 import { isOptedOut } from "./scheduler.mjs";
+import { registryFetch } from "./core-bridge.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { effectiveState, serverState } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
+
+
+// Remotes are inserted and never deleted, so the remotes table keeps endpoints a
+// publisher has since replaced. The current set is whatever the official registry
+// lists for the server's latest version right now. Returns a Set of comparison
+// keys, or null when the registry no longer lists the server (nothing is current).
+function remoteKey(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = "";
+    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
+export async function defaultRegistryLookup(serverName) {
+  const path = `/servers/${encodeURIComponent(serverName)}/versions/latest`;
+  try {
+    return await registryFetch(path);
+  } catch (err) {
+    if (err && err.status === 404) return null;
+    throw err;
+  }
+}
+
+async function loadCurrentRemoteKeys(serverNames, lookup) {
+  const out = new Map();
+  await Promise.all(
+    serverNames.map(async (name) => {
+      const entry = await lookup(name);
+      if (entry === null || entry === undefined) {
+        out.set(name, new Set());
+        return;
+      }
+      const server = entry && typeof entry === "object" && entry.server && typeof entry.server === "object" ? entry.server : entry;
+      const official = entry?._meta?.["io.modelcontextprotocol.registry/official"];
+      const keys = new Set();
+      if (official?.status === "deleted") {
+        out.set(name, keys);
+        return;
+      }
+      for (const r of Array.isArray(server?.remotes) ? server.remotes : []) {
+        const key = remoteKey(r?.url);
+        if (key) keys.add(key);
+      }
+      out.set(name, keys);
+    }),
+  );
+  return out;
+}
+
+function onlyCurrentRemotes(remotes, currentKeys) {
+  if (!currentKeys) return [];
+  return remotes.filter((r) => {
+    const key = remoteKey(r.url);
+    return key !== null && currentKeys.has(key);
+  });
+}
 
 export const PROVENANCE_MAX_BATCH = 50;
 export const PROVENANCE_MAX_CHANGES = 20;
@@ -289,8 +353,10 @@ async function loadRecentChangesForServers(db, serverNames, optouts, hasToolWatc
         tool_count: typeof row.tool_count === "number" ? row.tool_count : null,
       });
     }
-  } catch {
-    return byServer;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such table|no such column/i.test(msg)) return byServer;
+    throw err;
   }
   return byServer;
 }
@@ -361,7 +427,7 @@ function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, 
   };
 }
 
-export async function queryProvenance(db, parsed, nowMs) {
+export async function queryProvenance(db, parsed, nowMs, { registryLookup = defaultRegistryLookup } = {}) {
   const generatedAt = new Date(nowMs).toISOString();
   const [optouts, watchState] = await Promise.all([getOptouts(db), toolWatchReady(db)]);
   const hasToolWatch = Boolean(watchState?.watch);
@@ -371,13 +437,14 @@ export async function queryProvenance(db, parsed, nowMs) {
     if (!server) {
       return { status: 404, maxAge: 60, body: { error: "not_found" } };
     }
-    const [remotesMap, changesMap] = await Promise.all([
+    const [remotesMap, changesMap, currentKeys] = await Promise.all([
       loadRemotesForServers(db, [server.name], hasToolWatch),
       loadRecentChangesForServers(db, [server.name], optouts, hasToolWatch),
+      server.opted_out ? Promise.resolve(new Map()) : loadCurrentRemoteKeys([server.name], registryLookup),
     ]);
     const record = serializeProvenance(
       server,
-      remotesMap.get(server.name) ?? [],
+      server.opted_out ? [] : onlyCurrentRemotes(remotesMap.get(server.name) ?? [], currentKeys.get(server.name)),
       changesMap.get(server.name) ?? [],
       optouts,
       nowMs,
@@ -400,15 +467,24 @@ export async function queryProvenance(db, parsed, nowMs) {
       return { status: 404, maxAge: 0, body: { error: "not_found" } };
     }
     const matchedOptedOut = isOptedOut(found.matchedHost, optouts);
-    const [remotesMap, changesMap] = matchedOptedOut
-      ? [new Map(), new Map()]
+    const [remotesMap, changesMap, currentKeys] = matchedOptedOut
+      ? [new Map(), new Map(), new Map()]
       : await Promise.all([
           loadRemotesForServers(db, [found.server.name], hasToolWatch),
           loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch),
+          loadCurrentRemoteKeys([found.server.name], registryLookup),
         ]);
+    const currentRemotes = matchedOptedOut
+      ? []
+      : onlyCurrentRemotes(remotesMap.get(found.server.name) ?? [], currentKeys.get(found.server.name));
+    const matchedKey = remoteKey(found.matchedUrl);
+    if (!matchedOptedOut && !found.server.opted_out && !currentRemotes.some((r) => remoteKey(r.url) === matchedKey)) {
+      // The URL only matches a remote the publisher has since replaced.
+      return { status: 404, maxAge: 0, body: { error: "not_found" } };
+    }
     const record = serializeProvenance(
       found.server,
-      remotesMap.get(found.server.name) ?? [],
+      currentRemotes,
       changesMap.get(found.server.name) ?? [],
       optouts,
       nowMs,
@@ -429,12 +505,20 @@ export async function queryProvenance(db, parsed, nowMs) {
 
   const { matched, notFound } = await resolveServersBatch(db, parsed.queries);
   const names = matched.map((s) => s.name);
-  const [remotesMap, changesMap] = await Promise.all([
+  const lookupNames = matched.filter((s) => !s.opted_out).map((s) => s.name);
+  const [remotesMap, changesMap, currentKeys] = await Promise.all([
     loadRemotesForServers(db, names, hasToolWatch),
     loadRecentChangesForServers(db, names, optouts, hasToolWatch),
+    loadCurrentRemoteKeys(lookupNames, registryLookup),
   ]);
   const records = matched.map((s) =>
-    serializeProvenance(s, remotesMap.get(s.name) ?? [], changesMap.get(s.name) ?? [], optouts, nowMs),
+    serializeProvenance(
+      s,
+      s.opted_out ? [] : onlyCurrentRemotes(remotesMap.get(s.name) ?? [], currentKeys.get(s.name)),
+      changesMap.get(s.name) ?? [],
+      optouts,
+      nowMs,
+    ),
   );
   return {
     status: 200,
