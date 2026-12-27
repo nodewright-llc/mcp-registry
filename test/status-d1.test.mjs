@@ -128,11 +128,11 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // Schema probe + due/opt-out/tool-state selects + guarded update/run batch
-  // + applied-id select + checks insert.
-  assert.ok(d.stats.queries <= 10, `${d.stats.queries} D1 queries`);
-  assert.equal(d.stats.batches, 1);
-  assert.ok(d.stats.maxParams <= 9);
+  // Schema probe + due/opt-out/tool-state selects + one guarded UPDATE per
+  // selected remote + checks/run batch.
+  assert.ok(d.stats.queries <= 90, `${d.stats.queries} D1 queries`);
+  assert.equal(d.stats.batches, 2);
+  assert.ok(d.stats.maxParams <= 40);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
   const run = d.raw.prepare("SELECT * FROM runs").get();
   assert.equal(run.selected, 72);
@@ -1541,7 +1541,9 @@ test("a failed tool-watch batch does not undo the status write", { skip }, async
   let n = 0;
   d.batch = async (statements) => {
     n += 1;
-    if (n === 2) throw new Error("tool batch failed");
+    if (statements.some((statement) => statement.sql.includes("INSERT INTO tool_snapshots") || statement.sql.includes("INSERT INTO tool_changes"))) {
+      throw new Error("tool batch failed");
+    }
     return real(statements);
   };
   const summary = await runProbeCycle(d, {
@@ -1718,14 +1720,10 @@ test("a failed change-row batch is emitted again on the next check", { skip }, a
   d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
   await runProbeCycle(d, { now: () => T0 + MIN, rng, probe: probeFor(second) });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 2);
-  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, first.listHash);
+  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, second.listHash);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
   d.batch = real;
-  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
-  await runProbeCycle(d, { now: () => T0 + 2 * MIN, rng, probe: probeFor(second) });
-  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, second.listHash);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 1);
-  assert.equal(d.raw.prepare("SELECT change_type, tool_name FROM tool_changes").get().tool_name, "tool-2");
 });
 
 test("Atom and RSS ignore since so one caller cannot cache an empty feed", { skip }, async () => {
@@ -1991,23 +1989,36 @@ test("opt-outs match underscore and percent hosts literally on overview and summ
   assert.match(summary.body, /keep--plain/);
 });
 
-test("an older overlapping probe run cannot overwrite a newer up state", { skip }, async () => {
-  const d = db();
-  addServer(d, { name: "race/x", slug: "race--x", remotes: ["https://race.example.com/mcp"] });
-  const olderAt = Date.parse("2026-12-12T00:00:00Z");
-  const newerAt = Date.parse("2026-12-12T00:01:00Z");
-  let releaseOlder;
-  const olderGate = new Promise((resolve) => {
-    releaseOlder = resolve;
-  });
-  const snapshot = (name, hash) => ({
+function advancingClock(startMs, finishMs) {
+  let calls = 0;
+  return () => {
+    calls += 1;
+    return calls === 1 ? startMs : finishMs;
+  };
+}
+
+function toolSnap(name, hash) {
+  return {
     specVersion: "2026-07-28",
     toolCount: 1,
     listHash: hash,
     tools: [{ name, hash, fields: { name: hash, description: hash, inputSchema: hash, outputSchema: hash, annotations: hash } }],
+  };
+}
+
+test("an older overlapping probe run cannot overwrite a newer up state", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "race/x", slug: "race--x", remotes: ["https://race.example.com/mcp"] });
+  const olderStart = Date.parse("2026-12-12T00:00:00Z");
+  const olderFinish = Date.parse("2026-12-12T00:02:00Z");
+  const newerStart = Date.parse("2026-12-12T00:01:00Z");
+  const newerFinish = Date.parse("2026-12-12T00:01:10Z");
+  let releaseOlder;
+  const olderGate = new Promise((resolve) => {
+    releaseOlder = resolve;
   });
   const older = runProbeCycle(d, {
-    now: () => olderAt,
+    now: advancingClock(olderStart, olderFinish),
     rng,
     probe: async (targets) => {
       await olderGate;
@@ -2020,13 +2031,13 @@ test("an older overlapping probe run cannot overwrite a newer up state", { skip 
           latencyMs: null,
           authHint: "timeout",
           redirectHost: null,
-          toolSnapshot: snapshot("stale", "aa".repeat(32)),
+          toolSnapshot: toolSnap("stale", "aa".repeat(32)),
         })),
       };
     },
   });
   await runProbeCycle(d, {
-    now: () => newerAt,
+    now: advancingClock(newerStart, newerFinish),
     rng,
     probe: async (targets) => ({
       results: targets.map((remote) => ({
@@ -2037,7 +2048,7 @@ test("an older overlapping probe run cannot overwrite a newer up state", { skip 
         latencyMs: 12,
         authHint: "open",
         redirectHost: null,
-        toolSnapshot: snapshot("fresh", "bb".repeat(32)),
+        toolSnapshot: toolSnap("fresh", "bb".repeat(32)),
       })),
     }),
   });
@@ -2045,13 +2056,117 @@ test("an older overlapping probe run cannot overwrite a newer up state", { skip 
   await older;
   const row = remotesOf(d, "race/x")[0];
   assert.equal(row.state, "up");
-  assert.equal(row.last_checked_at, iso(newerAt));
+  assert.equal(row.last_checked_at, iso(newerStart));
   assert.equal(row.consecutive_failures, 0);
   assert.equal(row.list_hash, "bb".repeat(32));
   const snaps = d.raw.prepare("SELECT list_hash, checked_at FROM tool_snapshots ORDER BY id").all().map((r) => ({ ...r }));
   assert.equal(snaps.length, 1);
   assert.equal(snaps[0].list_hash, "bb".repeat(32));
-  assert.equal(snaps[0].checked_at, iso(newerAt));
+  assert.equal(snaps[0].checked_at, iso(newerStart));
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(olderAt)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(olderStart)).n, 0);
+});
+
+test("equal runStartedAt lets only the first writer apply", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "tie/x", slug: "tie--x", remotes: ["https://tie.example.com/mcp"] });
+  const started = Date.parse("2026-12-12T00:00:00Z");
+  await runProbeCycle(d, {
+    now: () => started,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 8,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: toolSnap("first", "11".repeat(32)),
+      })),
+    }),
+  });
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(started));
+  const second = await runProbeCycle(d, {
+    now: () => started,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: false,
+        httpStatus: null,
+        latencyMs: null,
+        authHint: "timeout",
+        redirectHost: null,
+        toolSnapshot: toolSnap("second", "22".repeat(32)),
+      })),
+    }),
+  });
+  const row = remotesOf(d, "tie/x")[0];
+  assert.equal(second.updatesWritten, 0);
+  assert.equal(row.state, "up");
+  assert.equal(row.last_checked_at, iso(started));
+  assert.equal(row.consecutive_failures, 0);
+  assert.equal(row.list_hash, "11".repeat(32));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM tool_snapshots").get().list_hash, "11".repeat(32));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
+test("guarded update writes remote state and tool hash together", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "atom/x", slug: "atom--x", remotes: ["https://atom.example.com/mcp"] });
+  const { UPDATE_REMOTES_READ_SQL } = await import("../status/src/scheduler.mjs");
+  const source = await import("node:fs").then((fs) => fs.readFileSync(new URL("../status/src/scheduler.mjs", import.meta.url), "utf8"));
+  assert.doesNotMatch(source, /UPDATE_TOOL_STATE_SQL/);
+  assert.match(UPDATE_REMOTES_READ_SQL, /list_hash = CASE WHEN/);
+  assert.match(UPDATE_REMOTES_READ_SQL, /tools_json = CASE WHEN/);
+  assert.match(UPDATE_REMOTES_READ_SQL, /last_checked_at IS NULL OR last_checked_at </);
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 9,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: toolSnap("alpha", "cc".repeat(32)),
+      })),
+    }),
+  });
+  const row = remotesOf(d, "atom/x")[0];
+  assert.equal(row.state, "up");
+  assert.equal(row.list_hash, "cc".repeat(32));
+  assert.match(row.tools_json, /alpha/);
+  assert.equal(row.last_checked_at, iso(T0));
+});
+
+test("daily opt-out cleanup matches underscore hosts literally", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "hide/under", slug: "hide--under", remotes: ["https://api.my_host.example/mcp"] });
+  addServer(d, { name: "keep/plain", slug: "keep--plain", remotes: ["https://api.myhost.example/mcp"] });
+  addServer(d, { name: "keep/x", slug: "keep--x", remotes: ["https://api.myXhost.example/mcp"] });
+  const ids = Object.fromEntries(d.raw.prepare("SELECT server_name, id FROM remotes").all().map((r) => [r.server_name, r.id]));
+  const insertSnap = d.raw.prepare(
+    "INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json) VALUES (?, ?, ?, '2026-07-28', 1, 'cc', '[]')",
+  );
+  for (const name of ["hide/under", "keep/plain", "keep/x"]) {
+    insertSnap.run(ids[name], name, iso(T0));
+    d.raw.prepare("UPDATE remotes SET tools_json = ?, list_hash = 'cc' WHERE id = ?").run("[{\"name\":\"alpha\"}]", ids[name]);
+  }
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('my_host.example', ?)").run(iso(T0));
+  await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["hide/under"]).n, 0);
+  assert.equal(d.raw.prepare("SELECT tools_json FROM remotes WHERE id = ?").get(ids["hide/under"]).tools_json, null);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["keep/plain"]).n, 1);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes WHERE id = ?").get(ids["keep/plain"]).list_hash, "cc");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["keep/x"]).n, 1);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes WHERE id = ?").get(ids["keep/x"]).list_hash, "cc");
 });

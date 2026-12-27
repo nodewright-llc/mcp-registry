@@ -431,6 +431,7 @@ test("tool writes stay under the D1 bound-value cap", () => {
   assert.ok(TOOL_VALUE_BUDGET <= 1_000_000);
   assert.ok(TOOL_BATCH_BUDGET < 2_000_000);
   assert.doesNotMatch(UPDATE_REMOTES_SQL, /tools_json/);
+  assert.match(UPDATE_REMOTES_SQL, /last_checked_at IS NULL OR last_checked_at </);
   const hash = "ab".repeat(32);
   const small = capToolJson(JSON.stringify([{ name: "alpha", hash }]), hash);
   assert.equal(small.skipped, false);

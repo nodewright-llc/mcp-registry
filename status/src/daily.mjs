@@ -22,7 +22,7 @@ import {
   SYNC_MAX_PAGES,
   TOOL_SNAPSHOTS_PER_REMOTE,
 } from "./config.mjs";
-import { INDEXABLE_SQL } from "./db.mjs";
+import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
@@ -33,22 +33,14 @@ const DAY_MS = 24 * 3600_000;
 // including its subdomains, and for a server flagged opted_out.
 const OPTED_OUT_REMOTE = `remote_id IN (
   SELECT r.id FROM remotes r
-  WHERE EXISTS (
-    SELECT 1 FROM optouts o
-    WHERE lower(r.host) = lower(trim(o.host, '.'))
-       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
-  )
+  WHERE ${OPTOUT_HOST_SQL("r.host")}
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
 const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
 WHERE id IN (
   SELECT r.id FROM remotes r
-  WHERE EXISTS (
-    SELECT 1 FROM optouts o
-    WHERE lower(r.host) = lower(trim(o.host, '.'))
-       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
-  )
+  WHERE ${OPTOUT_HOST_SQL("r.host")}
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const MAX_REMOTES_PER_SERVER = 5;
 

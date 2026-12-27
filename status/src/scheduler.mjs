@@ -148,32 +148,24 @@ const UPDATE_COLUMNS = [
   "backoff_until",
 ];
 
-function remotesUpdateSql(columns, { staleGuard = false } = {}) {
-  return `UPDATE remotes SET
-${columns.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\n")}
-FROM json_each(?1) AS u
-WHERE remotes.id = json_extract(u.value, '$.id')${
-    staleGuard ? " AND (remotes.last_checked_at IS NULL OR remotes.last_checked_at < ?2)" : ""
-  }`;
-}
+const STALE_GUARD_SQL = "id = ? AND (last_checked_at IS NULL OR last_checked_at < ?)";
 
-// Status columns only. Tool-list JSON is never in this statement: a large
-// list must not be able to fail the checks, remote state, or run write.
-// ?2 is this run's checkedAt. An older or duplicate timestamp never overwrites
-// a newer last_checked_at.
-export const UPDATE_REMOTES_SQL = remotesUpdateSql(UPDATE_COLUMNS, { staleGuard: true });
-// tools_checked_at is a timestamp. It rides in the status batch so a repeat
-// read of an unchanged list still moves the "read" time, without rewriting
-// tools_json. A missing value keeps the previous time, so a failed check
-// does not blank the "read" label. Only used once migration 0002 exists.
+// One remote, guarded by this run's start timestamp. Tool-list JSON stays out
+// of the legacy statement so a pre-0002 schema still updates status.
+export const UPDATE_REMOTES_SQL = `UPDATE remotes SET
+${UPDATE_COLUMNS.map((c) => `  ${c} = ?`).join(",\n")}
+WHERE ${STALE_GUARD_SQL}`;
+
+// Status and tool state move together. write_tools = 0 leaves the stored list
+// alone; write_tools = 1 replaces hash and JSON in the same guarded UPDATE.
 export const UPDATE_REMOTES_READ_SQL = `UPDATE remotes SET
-${UPDATE_COLUMNS.map((c) => `  ${c} = json_extract(u.value, '$.${c}')`).join(",\n")},
-  tools_checked_at = COALESCE(json_extract(u.value, '$.tools_checked_at'), remotes.tools_checked_at)
-FROM json_each(?1) AS u
-WHERE remotes.id = json_extract(u.value, '$.id')
-  AND (remotes.last_checked_at IS NULL OR remotes.last_checked_at < ?2)`;
-
-export const UPDATE_TOOL_STATE_SQL = remotesUpdateSql(["id", "spec_version", "tool_count", "list_hash", "tools_json", "tools_checked_at"].filter((c) => c !== "id"));
+${UPDATE_COLUMNS.map((c) => `  ${c} = ?`).join(",\n")},
+  spec_version = CASE WHEN ? THEN ? ELSE spec_version END,
+  tool_count = CASE WHEN ? THEN ? ELSE tool_count END,
+  list_hash = CASE WHEN ? THEN ? ELSE list_hash END,
+  tools_json = CASE WHEN ? THEN ? ELSE tools_json END,
+  tools_checked_at = COALESCE(?, tools_checked_at)
+WHERE ${STALE_GUARD_SQL}`;
 
 export const INSERT_CHECKS_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
@@ -273,7 +265,6 @@ function statementParts(server, batchBudget) {
   return [
     ...chunkByBytes(server.changes, batchBudget).map((part) => ({ sql: INSERT_CHANGES_SQL, part })),
     ...chunkByBytes(server.snapshots, batchBudget).map((part) => ({ sql: INSERT_SNAPSHOTS_SQL, part })),
-    ...(server.state ? chunkByBytes([server.state], batchBudget).map((part) => ({ sql: UPDATE_TOOL_STATE_SQL, part })) : []),
   ];
 }
 
@@ -296,29 +287,56 @@ async function flushParts(db, parts, batchBudget) {
   await flush();
 }
 
-// Change and snapshot rows are bound before the hash update. When they fit
-// with the hash update, one batch makes the three writes atomic. When they
-// do not, the hash update runs only after the history batches return.
+// Snapshot and change rows are written only after the guarded remote UPDATE
+// applied. Tool hash and JSON already moved in that same UPDATE.
 async function writeToolFeeds(db, servers, batchBudget) {
   for (const server of servers) {
     const parts = statementParts(server, batchBudget);
     if (!parts.length) continue;
-    const history = parts.filter((part) => part.sql !== UPDATE_TOOL_STATE_SQL);
-    const state = parts.filter((part) => part.sql === UPDATE_TOOL_STATE_SQL);
-    const total = parts.reduce((sum, part) => sum + byteLength(JSON.stringify(part.part)), 0);
     try {
-      if (total <= batchBudget) {
-        await flushParts(db, parts, batchBudget);
-      } else {
-        await flushParts(db, history, batchBudget);
-        await flushParts(db, state, batchBudget);
-      }
+      await flushParts(db, parts, batchBudget);
     } catch (err) {
-      // Status is already stored. This server's hash stays put when the
-      // history write fails, so the next check emits the event again.
       console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+function statusBindValues(update) {
+  return UPDATE_COLUMNS.map((column) => update[column] ?? null);
+}
+
+function watchBindValues(update, toolState) {
+  const write = toolState ? 1 : 0;
+  return [
+    ...statusBindValues(update),
+    write,
+    toolState?.spec_version ?? null,
+    write,
+    toolState?.tool_count ?? null,
+    write,
+    toolState?.list_hash ?? null,
+    write,
+    toolState?.tools_json ?? null,
+    update.tools_checked_at ?? null,
+    update.id,
+    update.run_started_at,
+  ];
+}
+
+async function applyGuardedUpdates(db, updates, toolById, watchReady) {
+  const applied = new Set();
+  if (!updates.length) return applied;
+  const statements = updates.map((update) => {
+    if (watchReady) {
+      return db.prepare(UPDATE_REMOTES_READ_SQL).bind(...watchBindValues(update, toolById.get(update.id) ?? null));
+    }
+    return db.prepare(UPDATE_REMOTES_SQL).bind(...statusBindValues(update), update.id, update.run_started_at);
+  });
+  const results = await db.batch(statements);
+  results.forEach((result, i) => {
+    if ((result?.meta?.changes ?? 0) === 1) applied.add(updates[i].id);
+  });
+  return applied;
 }
 
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
@@ -334,6 +352,7 @@ export async function runProbeCycle(db, options = {}) {
   const watchReady = (await toolWatchReady(db)).watch;
   const startedMs = now();
   const startedAt = new Date(startedMs).toISOString();
+  const runStartedAt = startedAt;
 
   const [{ results: candidates = [] }, { results: optoutRows = [] }] = await Promise.all([
     db.prepare(DUE_SQL).bind(startedAt, CANDIDATE_POOL).all(),
@@ -395,17 +414,18 @@ export async function runProbeCycle(db, options = {}) {
     if (kind === "rate_limited") counts.rateLimited++;
     if (!result) {
       // probeRemotes returned fewer results than asked (should not happen).
-      updates.push(deferredUpdate(remote, { now: finishedMs, rng }));
+      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt });
       return;
     }
     if (breaker.tripped && kind === "fail" && !inFailureStreak(remote)) {
       // Our own problem, most likely: do not start a failure streak. Remotes
       // already in a streak are not deferred, or a few dead hosts would be
       // re-queued every 5-10 minutes and never reach "down".
-      updates.push(deferredUpdate(remote, { now: finishedMs, rng }));
+      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt });
       return;
     }
-    const { update, check } = applyOutcome(remote, result, { now: finishedMs, rng });
+    const { update, check } = applyOutcome(remote, result, { now: startedMs, rng });
+    update.run_started_at = runStartedAt;
     if (watchReady) {
       update.tools_checked_at =
         check && result.toolSnapshot?.listHash ? check.checked_at : (remote.tools_checked_at ?? null);
@@ -425,17 +445,29 @@ export async function runProbeCycle(db, options = {}) {
     if (check) checks.push(check);
   });
   for (const remote of optedOut) {
-    updates.push({ ...pickMutable(remote), next_check_at: new Date(finishedMs + OPTOUT_RECHECK_MS).toISOString() });
+    updates.push({
+      ...pickMutable(remote),
+      next_check_at: new Date(finishedMs + OPTOUT_RECHECK_MS).toISOString(),
+      run_started_at: runStartedAt,
+    });
   }
 
   const finishedAt = new Date(finishedMs).toISOString();
-  // Guarded UPDATE first. A slower older run must not overwrite a newer
-  // last_checked_at, and stale checks / tool history must not follow it.
-  const statusStatements = [];
-  if (updates.length) {
-    statusStatements.push(db.prepare(watchReady ? UPDATE_REMOTES_READ_SQL : UPDATE_REMOTES_SQL).bind(JSON.stringify(updates), finishedAt));
-  }
-  statusStatements.push(
+  const valueBudget = options.toolValueBudget ?? TOOL_VALUE_BUDGET;
+  const batchBudget = options.toolBatchBudget ?? TOOL_BATCH_BUDGET;
+  if (watchReady) shrinkToolPayloads(toolStates, snapshots, valueBudget, batchBudget);
+  const toolById = new Map(toolStates.map((row) => [row.id, row]));
+  // Guarded UPDATE first. Applied rows are those whose statement changed
+  // exactly one remote; a stale or tied run reports 0 changes and writes
+  // no check, snapshot, or change row for that remote.
+  const applied = await applyGuardedUpdates(db, updates, toolById, watchReady);
+  const freshChecks = checks.filter((row) => applied.has(row.remote_id));
+  const freshSnapshots = snapshots.filter((row) => applied.has(row.remote_id));
+  const freshChanges = toolChanges.filter((row) => applied.has(row.remote_id));
+  await db.batch([
+    ...(freshChecks.length
+      ? [db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(freshChecks))]
+      : []),
     db.prepare(INSERT_RUN_SQL).bind(
       startedAt,
       finishedAt,
@@ -447,35 +479,10 @@ export async function runProbeCycle(db, options = {}) {
       breaker.tripped ? 1 : 0,
       breaker.reason,
     ),
-  );
-  await db.batch(statusStatements);
-  const applied = new Set();
-  if (batch.length) {
-    const { results: appliedRows = [] } = await db
-      .prepare(
-        `SELECT id FROM remotes
-         WHERE last_checked_at = ?1 AND id IN (SELECT value FROM json_each(?2))`,
-      )
-      .bind(finishedAt, JSON.stringify(batch.map((r) => r.id)))
-      .all();
-    for (const row of appliedRows) applied.add(row.id);
-  }
-  const freshChecks = checks.filter((row) => applied.has(row.remote_id));
-  const freshToolStates = toolStates.filter((row) => applied.has(row.id));
-  const freshSnapshots = snapshots.filter((row) => applied.has(row.remote_id));
-  const freshChanges = toolChanges.filter((row) => applied.has(row.remote_id));
-  if (freshChecks.length) {
-    await db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(freshChecks)).run();
-  }
+  ]);
 
   if (watchReady) {
-    const valueBudget = options.toolValueBudget ?? TOOL_VALUE_BUDGET;
-    const batchBudget = options.toolBatchBudget ?? TOOL_BATCH_BUDGET;
-    shrinkToolPayloads(freshToolStates, freshSnapshots, valueBudget, batchBudget);
-    // History first. The stored hash moves only after that server's change
-    // and snapshot rows have been written, so a failed feed batch is retried
-    // on the next check instead of being forgotten.
-    await writeToolFeeds(db, groupToolWrites(freshToolStates, freshSnapshots, freshChanges), batchBudget);
+    await writeToolFeeds(db, groupToolWrites([], freshSnapshots, freshChanges), batchBudget);
   }
 
   return {
@@ -483,8 +490,8 @@ export async function runProbeCycle(db, options = {}) {
     optedOut: optedOut.length,
     canaries: canaryTargets.length,
     fetches: targets.length,
-    checksWritten: checks.length,
-    updatesWritten: updates.length,
+    checksWritten: freshChecks.length,
+    updatesWritten: applied.size,
     breaker,
     ...counts,
   };
