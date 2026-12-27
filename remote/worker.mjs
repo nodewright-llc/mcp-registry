@@ -18,6 +18,11 @@
 // process (lib/health.mjs). Fetching mcp.nodewright.com from this Worker is a
 // same-zone request, which Cloudflare answers with HTTP 522.
 //
+// env.STATUS_WORKER: free Service Binding to nodewright-mcp-status. The hosted
+// Worker reads /status/api/summary.json through this binding, because a public
+// fetch() of that same-zone URL does not reach the status Worker. Without the
+// binding, search_servers and get_server fall back to global fetch.
+//
 // Optional, also free: env.MCP_ANALYTICS (Workers Analytics Engine dataset).
 // When bound, each tools/call writes one aggregate data point (tool, result
 // count, latency, status class, match tier; no search query text, IP, headers,
@@ -57,6 +62,9 @@ export default {
       ownEndpoint: "https://mcp.nodewright.com/mcp",
       registryCache: registryCache.forRequest(waitUntil),
       resultCache: resultCache.forRequest(waitUntil),
+      statusFetch: typeof env?.STATUS_WORKER?.fetch === "function"
+        ? (input, init) => env.STATUS_WORKER.fetch(input, init)
+        : undefined,
       analytics: createAnalytics(env?.MCP_ANALYTICS, { waitUntil, version: pkg.version, onError: logError }),
     });
   },
