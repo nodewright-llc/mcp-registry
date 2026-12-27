@@ -30,7 +30,7 @@ import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-s
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
 import { buildMapModel, publicMapJson } from "./map-data.mjs";
-import { renderMap } from "./map-page.mjs";
+import { MAP_JS, renderMap } from "./map-page.mjs";
 import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
@@ -45,8 +45,11 @@ const SECURITY_HEADERS = {
 };
 
 // Map page only: the filter script is inline. Other status pages stay script-free.
-const MAP_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+async function mapCsp() {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(MAP_JS));
+  const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+  return `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+}
 
 function respond(body, { status = 200, type = "text/html; charset=utf-8", maxAge = 0, cors = false, extra = {} } = {}) {
   const headers = new Headers({ "content-type": type, ...SECURITY_HEADERS, ...extra });
@@ -402,7 +405,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     );
     const model = buildMapModel({ servers, health, lastRun, nowMs });
     if (path === "/status/api/map.json") return json(publicMapJson(model, UNTRUSTED_THIRD_PARTY_LABEL));
-    return html(renderMap({ model, nowMs }).html, CACHE_TTL.page, { "content-security-policy": MAP_CSP });
+    return html(renderMap({ model, nowMs }).html, CACHE_TTL.page, { "content-security-policy": await mapCsp() });
   }
   if (path === "/status/api/summary.json") {
     const { page, pageSize } = parseSummaryPage(url);

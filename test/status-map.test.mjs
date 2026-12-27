@@ -2,6 +2,7 @@
 // map.json, sitemap, escaping, and the public freeze on security signals.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -93,6 +94,61 @@ test("every tracked server maps to a valid category, and known vendors land in s
   assert.equal(classifyServer({ name: "io.github.x/thin", title: "Thin", description: "short" }), "other");
 });
 
+test("map hints and phrases respect token boundaries in registry names and prose", () => {
+  const cases = [
+    ["io.github.Zoominfo/zoominfo-mcp", "ZoomInfo", "analytics"],
+    ["ai.centralcity/central-city", "Central City", "other"],
+    ["io.github.zoom/zoom-canvas", "Zoom Canvas MCP Server", "communication"],
+    ["ai.saifs/indian-railways-irctc", "Indian Railways IRCTC", "other"],
+    ["ai.example/hexagram", "Hexagrams", "other"],
+    ["academy.apexai/apex-ai-academy", "Apex AI Academy", "other"],
+    ["com.googleapis.bigtableadmin/mcp", null, "databases"],
+    ["io.github.PostHog/mcp", null, "analytics"],
+    ["io.github.demo/tool_exa", null, "ai"],
+    ["io.github.demo/pull-request", null, "developer"],
+    ["io.github.demo/tool", "Source controllers", "other"],
+  ];
+  for (const [name, title, expected] of cases) {
+    assert.equal(classifyServer({ name, title }), expected, name);
+  }
+  assert.equal(classifyServer({ title: "Central City", description: "Agents meet and work together." }), "communication");
+  assert.equal(classifyServer({ title: "Indian Railways IRCTC", description: "Track trains and schedules." }), "design");
+});
+
+test("categorization substantially reduces Other on a representative live sample", () => {
+  const sample = JSON.parse(readFileSync(new URL("./fixtures/map-category-sample.json", import.meta.url), "utf8"));
+  assert.ok(sample.length >= 100, "sample should be representative");
+  const other = sample.filter((row) => classifyServer(row) === "other").length;
+  // Live map on Dec 27 put about 57% of servers in Other. This every-8th-server
+  // sample had 78 of 133 in Other before the fix.
+  assert.ok(other / sample.length < 0.25, `Other share ${other}/${sample.length} should be under 25%`);
+  assert.ok(other < 78 / 2, `Other ${other} should be less than half of the previous 78`);
+  const counts = new Map();
+  for (const row of sample) {
+    const id = classifyServer(row);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const largest = Math.max(...[...counts.entries()].filter(([id]) => id !== "other").map(([, n]) => n));
+  assert.ok(largest / sample.length < 0.35, `largest category ${largest}/${sample.length} should stay balanced`);
+});
+
+test("map recovers nine distinct categories from live titles previously in Other", () => {
+  const sample = [
+    ["Mathematical Code Execution", "developer"],
+    ["Atlaso Memory", "databases"],
+    ["Quiet Robot Sandboxes", "cloud"],
+    ["Fodda Deep Research", "ai"],
+    ["Media Generator — Images, Videos & Audios", "design"],
+    ["RiskState — Crypto Risk Engine", "finance"],
+    ["Live Sports Scores & Betting Odds MCP Server", "analytics"],
+    ["Heyly (Business Phone MCP)", "communication"],
+    ["AgentAvow Trust", "security"],
+  ];
+  for (const [title, expected] of sample) {
+    assert.equal(classifyServer({ title }), expected, title);
+  }
+});
+
 test("map model classifies, sorts active official servers first, and omits opted-out rows", () => {
   const model = buildMapModel({
     nowMs: NOW,
@@ -156,7 +212,10 @@ test("GET /status/map and /status/api/map.json return every visible server witho
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
   assert.equal(page.res.headers.get("cache-control"), "public, max-age=300");
-  assert.match(page.res.headers.get("content-security-policy"), /script-src 'unsafe-inline'/);
+  const script = page.body.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const hash = createHash("sha256").update(script).digest("base64");
+  const directives = page.res.headers.get("content-security-policy").split("; ");
+  assert.equal(directives.find((item) => item.startsWith("script-src ")), `script-src 'sha256-${hash}'`);
   assert.match(page.body, /Live MCP Ecosystem Map/);
   assert.match(page.body, /Find an MCP server/);
   assert.match(page.body, /\+ Add a server/);

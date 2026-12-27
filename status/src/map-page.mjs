@@ -42,7 +42,7 @@ const MAP_CSS = `body.map{max-width:78rem}
 @media (prefers-color-scheme:dark){.view-tabs a,.pill,.tog,.map-sum span,.cluster,.map-bar input{border-color:#444;background:#1b1b1b;color:#e8e8e8}.view-tabs a[aria-current=page],.pill[aria-pressed=true],.tog[aria-pressed=true]{background:#8ab4f8;border-color:#8ab4f8;color:#111}.hb{color:#111}.map-bar{border-color:#333}}
 @media (max-width:40rem){body.map{padding:.7rem}.map-bar{position:static}.hb{width:2.2rem;height:2.2rem}.hrow.off{margin-left:1.05rem}}`;
 
-const MAP_JS = `(function(){
+export const MAP_JS = `(function(){
 var q=document.getElementById("map-q");
 var count=document.getElementById("map-count");
 var badges=[].slice.call(document.querySelectorAll(".hb"));
