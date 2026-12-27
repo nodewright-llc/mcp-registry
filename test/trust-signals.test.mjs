@@ -549,6 +549,66 @@ test("stalled HTTP 500 bodies finish near timeoutMs for sse and streamable-http"
   }
 });
 
+test("stalled HTTP 422 body finishes near timeoutMs", { timeout: 5000 }, async () => {
+  const started = Date.now();
+  const { results } = await withFetch(() => stalledResponse(422), () =>
+    watchRemotes([{ url: "https://stall.example.com/mcp", type: "streamable-http" }], { timeoutMs: 80 }),
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(results[0].httpStatus, 422);
+  assert.ok(elapsed < 500, `422 hung for ${elapsed}ms`);
+});
+
+test("a rejecting body cancel does not emit unhandledRejection", { timeout: 5000 }, async () => {
+  const seen = [];
+  const onUnhandled = (reason) => {
+    seen.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const { results } = await withFetch(
+      () => ({
+        status: 500,
+        headers: new Headers(),
+        body: {
+          getReader() {
+            return {
+              read: () => new Promise(() => {}),
+              cancel: () =>
+                new Promise((_, reject) => {
+                  setTimeout(() => reject(new Error("cancel-err")), 20);
+                }),
+            };
+          },
+          cancel() {
+            return new Promise((_, reject) => {
+              setTimeout(() => reject(new Error("cancel-err")), 20);
+            });
+          },
+        },
+      }),
+      () => watchRemotes([{ url: "https://stall.example.com/mcp", type: "streamable-http" }], { timeoutMs: 80 }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(results[0].httpStatus, 500);
+    assert.equal(seen.length, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("a 300 KiB HTTP 422 still scans the first 64 KiB for secrets", async () => {
+  const body = `${SECRET}${"x".repeat(300 * 1024)}`;
+  const { results } = await withFetch(
+    () => new Response(body, { status: 422, headers: { "strict-transport-security": "max-age=1" } }),
+    () => watchRemotes([{ url: "https://big.example.com/mcp", type: "streamable-http" }], { timeoutMs: 1000 }),
+  );
+  assert.equal(results[0].httpStatus, 422);
+  assert.equal(results[0].toolSnapshot, null);
+  assert.ok(ids(results[0].trustFlags).includes("error_secret_pattern"));
+  assert.doesNotMatch(JSON.stringify(results[0]), /sk-live-/);
+});
+
 test("JWT scan stays linear on a 64 KiB adversarial body", () => {
   const body = `${"eyJ".repeat(21_000)}.aaaaaaaaaa`.slice(0, 64 * 1024);
   const started = Date.now();

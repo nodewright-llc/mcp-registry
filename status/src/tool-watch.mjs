@@ -497,37 +497,55 @@ function locationHost(headers, base) {
   }
 }
 
-async function readLimited(res) {
+function decodeChunks(chunks, cap = Infinity) {
+  const total = Math.min(
+    cap,
+    chunks.reduce((n, chunk) => n + chunk.byteLength, 0),
+  );
+  const buf = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    const take = Math.min(chunk.byteLength, buf.byteLength - offset);
+    if (take <= 0) break;
+    buf.set(chunk.subarray(0, take), offset);
+    offset += take;
+  }
+  return new TextDecoder().decode(buf);
+}
+
+function pushPrefix(prefixChunks, prefixSize, value) {
+  if (prefixSize >= ERROR_BODY_CAP) return prefixSize;
+  const remain = ERROR_BODY_CAP - prefixSize;
+  const slice = value.byteLength > remain ? value.subarray(0, remain) : value;
+  prefixChunks.push(slice);
+  return prefixSize + slice.byteLength;
+}
+
+async function readLimited(res, budget) {
   const reader = res.body?.getReader?.();
-  if (!reader) return { text: "", truncated: false };
+  if (!reader) return { text: "", truncated: false, errorPrefix: "" };
   const chunks = [];
+  const prefixChunks = [];
   let size = 0;
+  let prefixSize = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await withDeadline(reader.read(), budget);
       if (done) break;
+      prefixSize = pushPrefix(prefixChunks, prefixSize, value);
       size += value.byteLength;
       if (size > MAX_BODY_BYTES) {
-        try {
-          await reader.cancel();
-        } catch {
-          // Already closed.
-        }
-        return { text: "", truncated: true };
+        await cancelBody({ body: { cancel: () => reader.cancel() } }, budget);
+        return { text: "", truncated: true, errorPrefix: decodeChunks(prefixChunks, ERROR_BODY_CAP) };
       }
       chunks.push(value);
     }
   } catch {
-    return { text: "", truncated: true };
+    await cancelBody({ body: { cancel: () => reader.cancel() } }, budget);
+    return { text: "", truncated: true, errorPrefix: decodeChunks(prefixChunks, ERROR_BODY_CAP) };
   }
-  const total = chunks.reduce((n, chunk) => n + chunk.byteLength, 0);
-  const buf = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    buf.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { text: new TextDecoder().decode(buf), truncated: false };
+  const text = decodeChunks(chunks);
+  return { text, truncated: false, errorPrefix: text.slice(0, ERROR_BODY_CAP) };
 }
 
 function bodyBudget(ctx, startedMs = Date.now()) {
@@ -539,17 +557,19 @@ function bodyBudget(ctx, startedMs = Date.now()) {
 }
 
 async function withDeadline(promise, budget) {
+  const settled = Promise.resolve(promise);
+  settled.catch(() => {});
   const remaining = budget?.deadlineMs == null ? null : Math.max(0, budget.deadlineMs - Date.now());
   if (remaining === 0 || budget?.signal?.aborted) {
     const err = new Error("timeout");
     err.timedOut = true;
     throw err;
   }
-  if (remaining == null) return promise;
+  if (remaining == null) return settled;
   let timer;
   try {
     return await Promise.race([
-      promise,
+      settled,
       new Promise((_, reject) => {
         timer = setTimeout(() => {
           const err = new Error("timeout");
@@ -566,7 +586,10 @@ async function withDeadline(promise, budget) {
 async function cancelBody(res, budget) {
   try {
     const cancel = res.body?.cancel?.();
-    if (cancel) await withDeadline(Promise.resolve(cancel), budget);
+    if (!cancel) return;
+    const pending = Promise.resolve(cancel);
+    pending.catch(() => {});
+    await withDeadline(pending, budget);
   } catch {
     // Already closed or the remaining timeout budget expired.
   }
@@ -594,18 +617,13 @@ async function readErrorBody(res, budget) {
     }
   } catch {
     await cancelBody({ body: { cancel: () => reader.cancel() } }, budget);
-    return "";
   }
-  const total = chunks.reduce((n, chunk) => n + chunk.byteLength, 0);
-  const buf = new Uint8Array(Math.min(total, ERROR_BODY_CAP));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const take = Math.min(chunk.byteLength, buf.byteLength - offset);
-    if (take <= 0) break;
-    buf.set(chunk.subarray(0, take), offset);
-    offset += take;
-  }
-  return new TextDecoder().decode(buf);
+  return decodeChunks(chunks, ERROR_BODY_CAP);
+}
+
+function scanBody(read) {
+  const text = read?.text || read?.errorPrefix || "";
+  return text.slice(0, ERROR_BODY_CAP);
 }
 
 function ensureTrust(ctx) {
@@ -784,9 +802,9 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
       if (ctx) scanHttpResponse(ctx, url, res.status, res.headers, { errorBody });
       return null;
     }
-    const read = await readLimited(res);
+    const read = await readLimited(res, budget);
     if (read.truncated) {
-      if (ctx) scanHttpResponse(ctx, url, res.status, res.headers);
+      if (ctx) scanHttpResponse(ctx, url, res.status, res.headers, { errorBody: scanBody(read) });
       return null;
     }
     const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
@@ -794,7 +812,7 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
     if (!Array.isArray(tools) || parsed.error) {
       if (ctx) {
         scanHttpResponse(ctx, url, res.status, res.headers, {
-          errorBody: parsed?.error ? read.text.slice(0, ERROR_BODY_CAP) : "",
+          errorBody: parsed?.error ? scanBody(read) : "",
           jsonRpcError: !!parsed?.error,
         });
       }
@@ -842,16 +860,16 @@ async function legacyFlow(url, ctx, started) {
     scanHttpResponse(ctx, url, res.status, res.headers, { errorBody });
     return outcome;
   }
-  const read = await readLimited(res);
+  const read = await readLimited(res, budget);
   const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
   if (read.truncated) {
-    scanHttpResponse(ctx, url, res.status, res.headers);
+    scanHttpResponse(ctx, url, res.status, res.headers, { errorBody: scanBody(read) });
     return outcome;
   }
   if (!parsed?.result) {
     outcome.authHint = "mcp_error";
     scanHttpResponse(ctx, url, res.status, res.headers, {
-      errorBody: parsed?.error ? read.text.slice(0, ERROR_BODY_CAP) : "",
+      errorBody: parsed?.error ? scanBody(read) : "",
       jsonRpcError: !!parsed?.error,
     });
     return outcome;
@@ -942,7 +960,7 @@ async function modernFlow(url, ctx, started) {
     scanHttpResponse(ctx, url, status, res.headers, { errorBody });
     return outcome;
   }
-  const read = await readLimited(res);
+  const read = await readLimited(res, budget);
   if (read.truncated && status >= 200 && status < 300) {
     // A huge body is discarded. The server answered, and a partial parse must
     // not become a tool-list change or a second protocol attempt.
@@ -954,7 +972,7 @@ async function modernFlow(url, ctx, started) {
   const legacy200 = status >= 200 && status < 300 && parsed?.error?.code === -32601;
   if ((fallbackStatus && !isModernError(parsed)) || legacy200 || (status >= 200 && status < 300 && !parsed?.result)) {
     scanHttpResponse(ctx, url, status, res.headers, {
-      errorBody: status >= 400 || parsed?.error ? read.text.slice(0, ERROR_BODY_CAP) : "",
+      errorBody: status >= 400 || parsed?.error ? scanBody(read) : "",
       jsonRpcError: !!parsed?.error,
     });
     return legacyFlow(url, ctx, started);
@@ -967,7 +985,7 @@ async function modernFlow(url, ctx, started) {
   }
   if (!(status >= 200 && status < 300) || !parsed?.result || parsed.error) {
     scanHttpResponse(ctx, url, status, res.headers, {
-      errorBody: parsed?.error || status >= 400 ? read.text.slice(0, ERROR_BODY_CAP) : "",
+      errorBody: parsed?.error || status >= 400 ? scanBody(read) : "",
       jsonRpcError: !!parsed?.error,
     });
     return outcome;
