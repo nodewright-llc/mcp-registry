@@ -9,6 +9,7 @@ import { UNTRUSTED_THIRD_PARTY_LABEL, executeToolCall } from "../server.mjs";
 import {
   PAGE_SIZE,
   healthFor,
+  healthSummary,
   loadStatusIndex,
   parseSummaryPage,
   resetStatusIndexCache,
@@ -328,7 +329,7 @@ test("HTTP 429, HTTP 502, malformed JSON, hanging body, and partial payloads do 
 
 test("vendor domain match accepts the domain and subdomains and rejects lookalikes", () => {
   assert.equal(vendorDomainOf("com.stripe/mcp"), "stripe.com");
-  assert.equal(vendorDomainOf("io.github.stripe/mcp"), null);
+  assert.equal(vendorDomainOf("io.github.alice/foo"), "alice.github.io");
   assert.equal(hostMatchesDomain("stripe.com", "stripe.com"), true);
   assert.equal(hostMatchesDomain("mcp.stripe.com", "stripe.com"), true);
   assert.equal(hostMatchesDomain("evil-stripe.com", "stripe.com"), false);
@@ -351,6 +352,90 @@ test("vendor domain match accepts the domain and subdomains and rejects lookalik
     officialVendorDomainMatch("com.stripe/mcp", [{ url: "https://stripe.com.evil.test/mcp" }]),
     false,
   );
+});
+
+test("public-suffix, malformed reverse-DNS, and http remotes do not match as vendor domains", () => {
+  assert.equal(vendorDomainOf("io.github/foo"), null);
+  assert.equal(vendorDomainOf("uk.co/foo"), null);
+  assert.equal(vendorDomainOf("dev.workers/foo"), null);
+  assert.equal(vendorDomainOf("app.vercel/foo"), null);
+  assert.equal(vendorDomainOf("com..example/srv"), null);
+  assert.equal(officialVendorDomainMatch("io.github/foo", [{ url: "https://bar.github.io/mcp" }]), false);
+  assert.equal(officialVendorDomainMatch("uk.co/foo", [{ url: "https://anything.co.uk/mcp" }]), false);
+  assert.equal(officialVendorDomainMatch("dev.workers/foo", [{ url: "https://evil.workers.dev/mcp" }]), false);
+  assert.equal(officialVendorDomainMatch("app.vercel/foo", [{ url: "https://evil.vercel.app/mcp" }]), false);
+  assert.equal(officialVendorDomainMatch("com..example/srv", [{ url: "https://example.com/mcp" }]), false);
+  assert.equal(officialVendorDomainMatch("com.example/mcp", [{ url: "http://example.com/mcp" }]), false);
+  assert.equal(officialVendorDomainMatch("io.github.alice/foo", [{ url: "https://alice.github.io/mcp" }]), true);
+  assert.equal(officialVendorDomainMatch("io.github.alice/foo", [{ url: "https://api.alice.github.io/mcp" }]), true);
+  assert.equal(officialVendorDomainMatch("io.github.alice/foo", [{ url: "https://bar.github.io/mcp" }]), false);
+});
+
+test("caller abort returns null and does not poison the negative status cache", async () => {
+  let fetches = 0;
+  const mock = async (url) => {
+    const parsed = new URL(String(url));
+    assert.equal(parsed.origin, STATUS_ORIGIN);
+    fetches += 1;
+    return jsonResponse(pageOf([statusRow("com.example/cached")], { page: 1, total: 1, nextPage: null }));
+  };
+
+  await withMockFetch(mock, async () => {
+    const aborted = new AbortController();
+    aborted.abort();
+    const first = await loadStatusIndex({ signal: aborted.signal });
+    assert.equal(first, null);
+    assert.equal(fetches, 0, "a pre-aborted call must not fetch");
+
+    const second = await loadStatusIndex();
+    assert.equal(healthFor(second, "com.example/cached").status, "up");
+    assert.equal(fetches, 1, "a normal call after abort must fetch");
+  });
+
+  resetStatusIndexCache();
+  fetches = 0;
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const delayed = async (url) => {
+    const parsed = new URL(String(url));
+    assert.equal(parsed.origin, STATUS_ORIGIN);
+    fetches += 1;
+    await gate;
+    return jsonResponse(pageOf([statusRow("com.example/cached")], { page: 1, total: 1, nextPage: null }));
+  };
+  await withMockFetch(delayed, async () => {
+    const controller = new AbortController();
+    const pending = loadStatusIndex({ signal: controller.signal });
+    controller.abort();
+    assert.equal(await pending, null);
+    release();
+    const next = await loadStatusIndex();
+    assert.equal(healthFor(next, "com.example/cached").status, "up");
+    assert.ok(fetches >= 1, "status fetch still ran or retried after the aborted waiter");
+  });
+});
+
+test("a repeated or non-advancing nextPage fails open instead of caching a partial index", async () => {
+  const mock = async (url) => {
+    const parsed = new URL(String(url));
+    assert.equal(parsed.origin, STATUS_ORIGIN);
+    return jsonResponse(pageOf([statusRow("com.example/partial")], { page: 1, total: 2, nextPage: 1 }));
+  };
+  await withMockFetch(mock, async () => {
+    const index = await loadStatusIndex();
+    assert.equal(index, null);
+  });
+});
+
+test("healthSummary does not claim 0 down when shown servers have no live health", () => {
+  const summary = healthSummary(
+    [{ name: "com.example/widget", health: null }],
+    new Map(),
+  );
+  assert.equal(summary, "Live health data unavailable for the servers shown.");
+  assert.doesNotMatch(summary, /0 down/);
 });
 
 test("parseSummaryPage keeps valid rows and drops incomplete ones", () => {
