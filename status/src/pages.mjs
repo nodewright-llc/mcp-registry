@@ -4,9 +4,9 @@
 import { ABOUT_URL, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT, TIER_LABEL } from "./config.mjs";
 import { failureReason, uptimePercent } from "./failure.mjs";
 import { parseStoredTools } from "./feeds.mjs";
-import { attr, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
+import { attr, communityInstallStrip, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
-import { statusViewTabs } from "./map-page.mjs";
+import { ADD_SERVER_URL, statusViewTabs } from "./map-page.mjs";
 import { STATE_LABEL } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 
@@ -274,6 +274,51 @@ ${relatedHtml}`;
 
 // --- Overview ----------------------------------------------------------------
 
+const OVERVIEW_CSS = `
+body.overview{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;font-size:14px;font-variant-numeric:tabular-nums}
+body:where(.overview) a{color:var(--mint);text-underline-offset:3px}
+.overview :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.overview .muted,.overview footer,.overview header p{color:var(--soft);border-color:var(--line)}
+.overview code,.overview pre{background:#121a26;color:#eef3fa}
+.overview summary{cursor:pointer;color:var(--mint);font-size:13px}
+.overview .top,.overview .title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.overview .top{border-bottom:1px solid var(--line)}
+.overview .view-tabs{border:0}
+.overview .top nav:has(details[open]){width:100%;padding:10px 0}
+.overview header{padding:14px 0}
+.overview h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.04em;margin:0}
+.overview h2{font-size:17px;margin:28px 0 8px}
+.overview header p{margin:8px 0 0}
+.overview .title .btn,.overview #install .btn{background:var(--mint);color:#06231d;display:inline-block;text-decoration:none;font:650 14px/1.4 system-ui;border:1px solid var(--line);border-radius:6px;padding:9px 14px;margin:0 0 4px}
+.overview #install .btn{margin-right:8px}
+.overview .title .btn:hover,.overview #install .btn:hover{background:#16342f;color:var(--mint);border-color:var(--mint)}
+.overview .metrics{display:flex;flex-wrap:wrap;gap:12px 0;margin:0;padding:14px 0;list-style:none;border-block:1px solid var(--line)}
+.overview .metrics li{display:flex;align-items:center;gap:10px;padding:0 18px;border-right:1px solid var(--line)}
+.overview .metrics li:first-child{padding-left:0}
+.overview .metrics li:last-child{border:0}
+.overview .metrics b{font-size:16px}
+.overview .s{white-space:nowrap;font-weight:500;color:#dce6f6;--ring:#64748b}
+.overview .s-up{--ring:#10b981}
+.overview .s-degraded{--ring:#f59e0b}
+.overview .s-down{--ring:#ef4444}
+.overview .s::before{content:"";display:inline-block;width:8px;height:8px;background:var(--ring);border-radius:50%;margin-right:7px;vertical-align:2px}
+.overview .scroll{overflow-x:auto}
+.overview th,.overview td{border-color:var(--line);padding:11px 12px;vertical-align:middle}
+.overview th{white-space:nowrap;color:var(--soft);font-size:13px;font-weight:500}
+.overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
+.overview tr>:nth-child(4),.overview tr>:nth-child(5){text-align:right}
+.overview td:last-child{white-space:nowrap}
+.overview tbody tr:hover{background:#121a26}
+.overview td a{color:#eef3fa;font-weight:500;text-decoration:none}
+.overview td a:hover{color:var(--mint);text-decoration:underline}
+.overview .policy{margin-top:24px;max-width:85ch}
+.overview .policy summary{color:var(--soft)}
+@media(max-width:760px){
+  .overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
+  .overview .metrics li{padding:0;border:0;justify-content:space-between}
+  .overview .top{padding-bottom:8px}
+}`;
+
 // servers: grouped servers, each with .state, .authHint, .indexable, .lastChange
 export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null }) {
   const counts = givenCounts ?? { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
@@ -304,36 +349,49 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
     }
   }
   const uptimeText = (value) => (value == null ? "n/a" : `${value}%`);
+  // HTML closes each cell at the next td or the end of the row. Omit
+  // optional end tags to keep the two 25-row tables within the page budget.
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td><td>${esc(s.failureReason ?? "n/a")}</td><td>${esc(uptimeText(s.uptime7d))}</td><td>${esc(uptimeText(s.uptime30d))}</td><td>${s.breakingChange ? "Breaking" : ""}</td><td>${esc(relativeTime(s.lastChange, nowMs))}</td></tr>`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : ""}<td>${esc(relativeTime(s.lastChange, nowMs))}</tr>`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td></tr>`)
     .join("");
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
-  const body = `${statusViewTabs("table")}
-<h1>Live MCP server status</h1>
+  const install = communityInstallStrip(`
+<p><a href="${safeHref(NODEWRIGHT_INSTALL.cursor)}">Cursor web installer</a></p>
+<p>Claude (claude.ai and Claude Desktop): Settings → Connectors → Add custom connector → <code>${esc(MCP_ENDPOINT)}</code></p>
+<details><summary>Claude Desktop config via mcp-remote</summary><pre>${esc(NODEWRIGHT_INSTALL.claudeDesktopConfig)}</pre></details>
+<p>Then ask <code>check_server_health &lt;server name&gt;</code>.</p>`);
+  const body = `<div class="top">${statusViewTabs("table")}${install}</div>
+<header>
+<div class="title"><h1>Live MCP server status</h1>
+<a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a></div>
 <p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
-<p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p>
-<div class="tiles">
-<div class="tile"><b>${counts.up}</b>Up</div>
-<div class="tile"><b>${counts.upAuth}</b>Up, sign-in required</div>
-<div class="tile"><b>${counts.degraded}</b>Degraded</div>
-<div class="tile"><b>${counts.down}</b>Not reachable</div>
-<div class="tile"><b>${counts.unknown}</b>Unknown</div>
-</div>
-${installBox(null)}
+</header>
+<ul class="metrics">
+<li>${stateBadge("up", "Up")} <b>${counts.up}</b></li>
+<li>${stateBadge("up", "Up, sign-in required")} <b>${counts.upAuth}</b></li>
+<li>${stateBadge("degraded", "Degraded")} <b>${counts.degraded}</b></li>
+<li>${stateBadge("down", "Not reachable")} <b>${counts.down}</b></li>
+<li>${stateBadge("unknown", "Unknown")} <b>${counts.unknown}</b></li>
+</ul>
 <h2>Needs attention</h2>
-${attention.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
+${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
-${vendorRows ? `<table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></tr></thead><tbody>${vendorRows}</tbody></table>` : "<p>No vendor servers tracked yet.</p>"}
+${vendorRows ? `<div class="scroll"><table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></tr></thead><tbody>${vendorRows}</tbody></table></div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
-${recent.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table>` : "<p>No state changes yet.</p>"}
-${breakingSection(visible)}`;
+${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
+${breakingSection(visible)}
+<details class="policy"><summary>Provenance and neutrality</summary>
+<p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p></details>`;
 
   const html = layout(
     {
+      bodyClass: "overview",
+      inlineInstall: true,
+      extraCss: OVERVIEW_CSS,
       title: overviewSeoTitle(n),
       description: overviewSeoDescription(n),
       canonical: "/status",

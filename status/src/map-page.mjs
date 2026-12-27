@@ -10,21 +10,16 @@ function displayName(server) {
   return server.title && String(server.title).trim() ? String(server.title).trim() : server.name;
 }
 
-const ADD_SERVER_URL = `${REPO_URL}/issues/new?title=${encodeURIComponent("[Add MCP Server] ")}&body=${encodeURIComponent(
+export const ADD_SERVER_URL = `${REPO_URL}/issues/new?title=${encodeURIComponent("[Add MCP Server] ")}&body=${encodeURIComponent(
   ["Server name:", "Registry or endpoint URL:", "Category:", "", "Please add this remote MCP server to NodeWright status monitoring."].join("\n"),
 )}`;
 
 const MAP_CSS = `
 body.map{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;--size:min(38px,13vw)}
 .map [hidden],.map>.box{display:none!important}
-.map a{color:var(--mint)}
+body:where(.map) a{color:var(--mint)}
 .map .muted,.map footer{color:var(--soft);border-color:var(--line)}
-.map .view-tabs{margin:0;align-items:center}
 .view-tabs::after{content:"Select a category to zoom in or a server for details";margin-left:auto;color:var(--soft);font-size:13px}
-.map .view-tabs{gap:20px;border-bottom:1px solid var(--line);padding-bottom:0}
-.map .view-tabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);padding:6px 0 8px;margin-bottom:-1px;font-size:13px}
-.map .view-tabs [aria-current]{color:#eef3fa;background:none;border-bottom-color:var(--mint)}
-.map .view-tabs a:hover{background:none;color:#eef3fa}
 .map-bar{position:sticky;top:0;z-index:3;background:#090d14f7;padding:14px 0;border-bottom:1px solid var(--line)}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .row+.row{margin-top:12px}
@@ -33,7 +28,7 @@ body.map{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--li
 .map input{cursor:text;min-width:0}
 #map-q{flex:0 1 26rem}
 .map .btn{background:var(--mint);color:#06231d;font-weight:650;border-radius:6px}
-.map button:hover,.map .btn:hover,.map .view-tabs a:hover{border-color:var(--mint);color:var(--mint);background:#16342f}
+.map button:hover,.map .btn:hover{border-color:var(--mint);color:var(--mint);background:#16342f}
 .map :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
 .map .pill,.map .tog{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 2px 7px;font-size:13px;color:var(--soft)}
 .map .pill+.pill,.map .tog{margin-left:6px}
