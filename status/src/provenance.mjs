@@ -56,7 +56,9 @@ async function loadCurrentRemoteKeys(serverNames, lookup, repoByServer = new Map
       const official = entry?._meta?.["io.modelcontextprotocol.registry/official"];
       // Repository metadata from the same live registry record, so an owner
       // change is visible before the next daily sync updates D1.
-      if (server && typeof server === "object" && "repository" in server) {
+      // A successfully fetched registry record is authoritative: an omitted
+      // repository means the publisher removed it.
+      if (server && typeof server === "object") {
         const liveRepo = typeof server.repository?.url === "string" ? server.repository.url : null;
         repoByServer.set(name, { known: true, url: liveRepo });
       }

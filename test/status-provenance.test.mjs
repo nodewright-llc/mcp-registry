@@ -20,7 +20,14 @@ const FIXTURE_REGISTRY_REMOTES = {
 };
 async function fixtureRegistryLookup(name) {
   const remotes = FIXTURE_REGISTRY_REMOTES[name];
-  return remotes ? { remotes } : null;
+  if (!remotes) return null;
+  const repos = {
+    "com.stripe/mcp": "https://github.com/stripe/agent-toolkit",
+    "io.github.alice/spoof": "https://github.com/mallory/spoof",
+    "io.github.bob/opted-out": "https://github.com/bob/opted-out",
+    "io.github.carol/partial-oo": "https://github.com/carol/partial-oo",
+  };
+  return { server: { remotes, ...(repos[name] ? { repository: { url: repos[name] } } : {}) } };
 }
 
 async function req(db, path, { method = "GET", cache = null, registryLookup = fixtureRegistryLookup } = {}) {
@@ -215,7 +222,7 @@ test("provenance omits retired remotes that the registry no longer lists", { ski
     VALUES (6, 'com.stripe/mcp', 'https://mcp.stripe.com/v2', 'streamable-http', 'mcp.stripe.com', 'up', '${recent}', '${recent}', '${recent}', 200, 100, 'oauth', '${now}', '2025-03-26', 30, 'sha256:new999', '${recent}');
   `);
   const registryLookup = async (name) => {
-    if (name === "com.stripe/mcp") return { remotes: [{ url: "https://mcp.stripe.com/v2" }] };
+    if (name === "com.stripe/mcp") return { server: { remotes: [{ url: "https://mcp.stripe.com/v2" }], repository: { url: "https://github.com/stripe/agent-toolkit" } } };
     return { remotes: [] };
   };
   const res = await handleStatusRequest(
@@ -243,7 +250,7 @@ test("provenance omits retired remotes that the registry no longer lists", { ski
 test("provenance rethrows unexpected tool_changes errors but tolerates a missing table", { skip }, async () => {
   const d = createFakeD1(sqlite);
   seedFixture(d);
-  const registryLookup = async () => ({ remotes: [{ url: "https://mcp.stripe.com" }] });
+  const registryLookup = async () => ({ server: { remotes: [{ url: "https://mcp.stripe.com" }], repository: { url: "https://github.com/stripe/agent-toolkit" } } });
   const broken = {
     prepare(sql) {
       if (/FROM tool_changes/.test(sql)) {
