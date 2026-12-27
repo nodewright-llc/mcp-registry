@@ -11,6 +11,11 @@ Run it straight from npm, or use the local path if you cloned this repo:
 ```bash
 npx @nodewright/mcp-lock init
 npx @nodewright/mcp-lock check
+```
+
+Only after you have reviewed a reported change, refresh the lockfile on purpose:
+
+```bash
 npx @nodewright/mcp-lock update
 ```
 
