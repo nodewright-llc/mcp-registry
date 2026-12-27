@@ -14,7 +14,7 @@ import {
   normalizeApiBase,
 } from "./api.mjs";
 import { compareLockfile, formatCheckReport, selectLiveEndpoint } from "./diff.mjs";
-import { discoverFromConfigs, redactUrl, validatePublicRemoteUrl } from "./discover.mjs";
+import { discoverFromConfigs, redactUrl, sanitizeServerIdentifier, validatePublicRemoteUrl } from "./discover.mjs";
 import {
   DEFAULT_LOCKFILE,
   LockfileError,
@@ -23,29 +23,6 @@ import {
   writeLockfile,
 } from "./lockfile.mjs";
 
-
-// --server takes a registry name or slug. If a URL (or anything carrying
-// credentials or a query string) is passed, reject it before it is sent to the
-// API or echoed back, and never repeat the raw value.
-export function sanitizeServerIdentifier(raw) {
-  const value = String(raw ?? "").trim();
-  if (!value) return { ok: false, display: "<empty>", reason: "server identifier is empty" };
-  const urlShaped = /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
-  if (urlShaped) {
-    const check = validatePublicRemoteUrl(value);
-    if (!check.ok) return { ok: false, display: redactUrl(value), reason: check.reason };
-    return { ok: false, display: redactUrl(value), reason: "looks like a URL; pass it with --url instead" };
-  }
-  if (/[@?#]/.test(value) || /\s/.test(value)) {
-    return {
-      ok: false,
-      display: "<redacted>",
-      reason: "server identifier must not contain credentials, query strings, fragments, or whitespace",
-    };
-  }
-  if (value.length > 512) return { ok: false, display: "<redacted>", reason: "server identifier is too long" };
-  return { ok: true, value };
-}
 
 function hasCurrentEndpoint(record) {
   if (typeof record?.remote_url === "string" && record.remote_url.trim()) return true;

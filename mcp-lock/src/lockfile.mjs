@@ -1,8 +1,7 @@
 // Deterministic mcp-lock.json serializer and strict validator.
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { validatePublicRemoteUrl } from "./discover.mjs";
-import { sanitizeServerIdentifier } from "./cli.mjs";
+import { sanitizeServerIdentifier, validatePublicRemoteUrl } from "./discover.mjs";
 
 export const LOCKFILE_VERSION = 1;
 export const DEFAULT_LOCKFILE = "mcp-lock.json";
