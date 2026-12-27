@@ -2126,6 +2126,7 @@ test("guarded update writes remote state and tool hash together", { skip }, asyn
   assert.doesNotMatch(UPDATE_REMOTES_SQL, /list_hash/);
   assert.doesNotMatch(UPDATE_REMOTES_SQL, /tools_json/);
   assert.match(UPDATE_REMOTES_SQL, /last_checked_at IS NULL OR last_checked_at </);
+  assert.match(UPDATE_REMOTES_SQL, /next_check_at = \?/);
   assert.match(UPDATE_TOOL_STATE_SQL, /list_hash = \?/);
   assert.match(UPDATE_TOOL_STATE_SQL, /tools_json = \?/);
   assert.match(UPDATE_TOOL_STATE_SQL, /last_checked_at = \?/);
@@ -2296,4 +2297,78 @@ test("two runs at the same timestamp claim a due remote only once", { skip }, as
   const row = remotesOf(d, "same/x")[0];
   assert.equal(row.consecutive_successes, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+});
+
+test("an expired lease fences out the earlier run even if it finishes first", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "fence/x", slug: "fence--x", remotes: ["https://fence.example.com/mcp"] });
+  d.raw
+    .prepare("UPDATE remotes SET state = 'down', consecutive_failures = 3, consecutive_successes = 0, list_hash = ?, tools_json = ? WHERE id = 1")
+    .run("aa".repeat(32), "[{\"name\":\"alpha\"}]");
+  const aStart = Date.parse("2026-12-12T00:00:00Z");
+  const bStart = Date.parse("2026-12-12T00:06:00Z");
+  let releaseA;
+  let releaseB;
+  const gateA = new Promise((resolve) => {
+    releaseA = resolve;
+  });
+  const gateB = new Promise((resolve) => {
+    releaseB = resolve;
+  });
+  const runA = runProbeCycle(d, {
+    now: () => aStart,
+    rng,
+    probe: async (targets) => {
+      await gateA;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 5,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: toolSnap("beta", "bb".repeat(32)),
+        })),
+      };
+    },
+  });
+  const runB = runProbeCycle(d, {
+    now: () => bStart,
+    rng,
+    probe: async (targets) => {
+      await gateB;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 6,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: toolSnap("alpha", "aa".repeat(32)),
+        })),
+      };
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  releaseA();
+  const summaryA = await runA;
+  releaseB();
+  const summaryB = await runB;
+  assert.equal(summaryA.updatesWritten, 0);
+  assert.equal(summaryB.updatesWritten, 1);
+  const row = remotesOf(d, "fence/x")[0];
+  assert.equal(row.list_hash, "aa".repeat(32));
+  assert.equal(row.state, "down");
+  assert.equal(row.consecutive_successes, 1);
+  assert.equal(row.consecutive_failures, 0);
+  assert.equal(row.last_checked_at, iso(bStart));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT checked_at FROM checks").get().checked_at, iso(bStart));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(aStart)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE list_hash = ?").get("bb".repeat(32)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
 });

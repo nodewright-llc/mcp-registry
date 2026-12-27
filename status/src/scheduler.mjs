@@ -153,7 +153,7 @@ export const LEASE_MS = 5 * 60 * 1000;
 export const CLAIM_REMOTE_SQL = `UPDATE remotes SET next_check_at = ?
 WHERE id = ? AND (next_check_at IS NULL OR next_check_at <= ?)`;
 
-const STALE_GUARD_SQL = "id = ? AND (last_checked_at IS NULL OR last_checked_at < ?)";
+const STALE_GUARD_SQL = "id = ? AND (last_checked_at IS NULL OR last_checked_at < ?) AND next_check_at = ?";
 
 // One remote, guarded by this run's start timestamp. Tool-list JSON stays out
 // of the legacy statement so a pre-0002 schema still updates status.
@@ -350,7 +350,7 @@ async function commitStatusBatch(db, { updates, checks, watchReady, runRow }) {
   const updateIndexes = [];
   for (const update of updates) {
     updateIndexes.push(statements.length);
-    statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(...statusBindValues(update), update.id, update.run_started_at));
+    statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(...statusBindValues(update), update.id, update.run_started_at, update.lease_until));
     const check = checkById.get(update.id);
     if (check) {
       statements.push(
@@ -477,18 +477,19 @@ export async function runProbeCycle(db, options = {}) {
     if (kind === "rate_limited") counts.rateLimited++;
     if (!result) {
       // probeRemotes returned fewer results than asked (should not happen).
-      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt, counter_kind: "keep" });
+      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt, lease_until: leaseUntil, counter_kind: "keep" });
       return;
     }
     if (breaker.tripped && kind === "fail" && !inFailureStreak(remote)) {
       // Our own problem, most likely: do not start a failure streak. Remotes
       // already in a streak are not deferred, or a few dead hosts would be
       // re-queued every 5-10 minutes and never reach "down".
-      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt, counter_kind: "keep" });
+      updates.push({ ...deferredUpdate(remote, { now: finishedMs, rng }), run_started_at: runStartedAt, lease_until: leaseUntil, counter_kind: "keep" });
       return;
     }
     const { update, check } = applyOutcome(remote, result, { now: startedMs, rng });
     update.run_started_at = runStartedAt;
+    update.lease_until = leaseUntil;
     update.counter_kind = kind;
     if (watchReady) {
       update.tools_checked_at =
@@ -514,6 +515,7 @@ export async function runProbeCycle(db, options = {}) {
       ...pickMutable(remote),
       next_check_at: new Date(finishedMs + OPTOUT_RECHECK_MS).toISOString(),
       run_started_at: runStartedAt,
+      lease_until: leaseUntil,
       counter_kind: "keep",
     });
   }
