@@ -2453,8 +2453,11 @@ test("an expired lease fences out the earlier run even if it finishes first", { 
 });
 
 async function readArchiveBody(body) {
+  if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
+    throw new TypeError("Provided readable stream must have a known length");
+  }
   if (body && typeof body.getReader === "function") {
-    return new Uint8Array(await new Response(body).arrayBuffer());
+    throw new TypeError("Provided readable stream must have a known length");
   }
   if (body instanceof Uint8Array) return body;
   if (body instanceof ArrayBuffer) return new Uint8Array(body);
@@ -2605,6 +2608,54 @@ test("R2 archive writes gzipped NDJSON, prunes only after success, and keeps che
   await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: skip });
   assert.equal(skip.puts.includes(recentKey), false);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ?").get(`${recentDay}T00:00:00.000Z`).n, 1);
+});
+
+test("R2 prune keeps a whole UTC day together across consecutive 03:17 runs", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "bd/x", slug: "bd--x", remotes: ["https://bd.example.com/mcp"] });
+  const insert = d.raw.prepare(
+    "INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'open', 200, 40, 1)",
+  );
+  insert.run("2026-11-12T01:00:00.000Z");
+  insert.run("2026-11-12T05:00:00.000Z");
+  const bucket = mockArchiveBucket();
+  const key = "checks/2026/11/2026-11-12.ndjson.gz";
+  await runDaily(d, { now: () => Date.parse("2026-12-12T03:17:00.000Z"), fetchPage: async () => ({ servers: [] }), archiveBucket: bucket });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ? AND checked_at < ?").get("2026-11-12T00:00:00.000Z", "2026-11-13T00:00:00.000Z").n, 2);
+  assert.equal(bucket.store.get(key).customMetadata.row_count, "2");
+  const firstBytes = bucket.store.get(key).bytes;
+  await runDaily(d, { now: () => Date.parse("2026-12-13T03:17:00.000Z"), fetchPage: async () => ({ servers: [] }), archiveBucket: bucket });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ? AND checked_at < ?").get("2026-11-12T00:00:00.000Z", "2026-11-13T00:00:00.000Z").n, 0);
+  assert.equal(bucket.store.get(key).customMetadata.row_count, "2");
+  const lines = gunzipSync(bucket.store.get(key).bytes).toString("utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].checked_at, "2026-11-12T01:00:00.000Z");
+  assert.equal(lines[1].checked_at, "2026-11-12T05:00:00.000Z");
+  assert.deepEqual(bucket.store.get(key).bytes, firstBytes);
+});
+
+test("already archived days do not starve later uploads past the 7-day cap", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "cap/x", slug: "cap--x", remotes: ["https://cap-day.example.com/mcp"] });
+  const insert = d.raw.prepare(
+    "INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'open', 200, 40, 1)",
+  );
+  const days = [];
+  for (let i = 2; i <= 11; i++) {
+    const day = `2026-12-${String(i).padStart(2, "0")}`;
+    days.push(day);
+    insert.run(`${day}T04:00:00.000Z`);
+  }
+  const bucket = mockArchiveBucket();
+  const runAt = Date.parse("2026-12-12T03:17:00.000Z");
+  await runDaily(d, { now: () => runAt, fetchPage: async () => ({ servers: [] }), archiveBucket: bucket });
+  assert.deepEqual(bucket.puts, days.slice(0, 7).map((day) => `checks/2026/12/${day}.ndjson.gz`));
+  for (const day of days.slice(0, 7)) assert.ok(bucket.store.has(`checks/2026/12/${day}.ndjson.gz`), day);
+  for (const day of days.slice(7)) assert.equal(bucket.store.has(`checks/2026/12/${day}.ndjson.gz`), false, day);
+  bucket.puts.length = 0;
+  await runDaily(d, { now: () => runAt, fetchPage: async () => ({ servers: [] }), archiveBucket: bucket });
+  assert.deepEqual(bucket.puts, days.slice(7).map((day) => `checks/2026/12/${day}.ndjson.gz`));
+  for (const day of days) assert.ok(bucket.store.has(`checks/2026/12/${day}.ndjson.gz`), day);
 });
 
 test("a failed status batch does not advance remotes.state without a state_transitions row", { skip }, async () => {

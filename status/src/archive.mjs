@@ -6,7 +6,8 @@
 // returns { bound: false }. Callers then prune by age as usual.
 // If the bucket is bound, a day is listed in `archived` only after a verified
 // object exists (head size and row_count match D1, or put() returned a result).
-// Failed days stay in D1. At most ARCHIVE_MAX_DAYS_PER_RUN days per daily run.
+// Failed days stay in D1. Already-archived days do not count toward the
+// ARCHIVE_MAX_DAYS_PER_RUN upload cap.
 
 const DAY_MS = 24 * 3600_000;
 export const ARCHIVE_PAGE_SIZE = 1500;
@@ -48,82 +49,105 @@ export function archiveHeadMatches(headRes, rowCount) {
   return !!headRes && Number(headRes.size) > 0 && Number(headRes.customMetadata?.row_count) === rowCount;
 }
 
-function ndjsonStream(db, start, end) {
-  let cursorAt = null;
-  let cursorId = null;
-  let finished = false;
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    async pull(controller) {
-      if (finished) {
-        controller.close();
-        return;
-      }
-      const page = cursorAt
-        ? await db
-            .prepare(
-              `SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash
-               FROM checks
-               WHERE checked_at >= ?1 AND checked_at < ?2
-                 AND (checked_at > ?3 OR (checked_at = ?3 AND remote_id > ?4))
-               ORDER BY checked_at, remote_id
-               LIMIT ?5`,
-            )
-            .bind(start, end, cursorAt, cursorId, ARCHIVE_PAGE_SIZE)
-            .all()
-        : await db
-            .prepare(
-              `SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash
-               FROM checks
-               WHERE checked_at >= ?1 AND checked_at < ?2
-               ORDER BY checked_at, remote_id
-               LIMIT ?3`,
-            )
-            .bind(start, end, ARCHIVE_PAGE_SIZE)
-            .all();
-      const results = page.results ?? [];
-      if (!results.length) {
-        finished = true;
-        controller.close();
-        return;
-      }
-      const last = results[results.length - 1];
-      cursorAt = last.checked_at;
-      cursorId = last.remote_id;
-      controller.enqueue(encoder.encode(`${results.map(ndjsonLine).join("\n")}\n`));
-      if (results.length < ARCHIVE_PAGE_SIZE) {
-        finished = true;
-        controller.close();
-      }
-    },
-  });
+async function readPage(db, start, end, cursorAt, cursorId) {
+  if (cursorAt) {
+    const { results = [] } = await db
+      .prepare(
+        `SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash
+         FROM checks
+         WHERE checked_at >= ?1 AND checked_at < ?2
+           AND (checked_at, remote_id) > (?3, ?4)
+         ORDER BY checked_at, remote_id
+         LIMIT ?5`,
+      )
+      .bind(start, end, cursorAt, cursorId, ARCHIVE_PAGE_SIZE)
+      .all();
+    return results;
+  }
+  const { results = [] } = await db
+    .prepare(
+      `SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash
+       FROM checks
+       WHERE checked_at >= ?1 AND checked_at < ?2
+       ORDER BY checked_at, remote_id
+       LIMIT ?3`,
+    )
+    .bind(start, end, ARCHIVE_PAGE_SIZE)
+    .all();
+  return results;
 }
 
-async function archiveDay(db, bucket, day) {
+// Paginate NDJSON into gzip and collect a known-length Uint8Array. workerd
+// rejects a CompressionStream body on R2 put() because it has no known length.
+async function gzipDay(db, start, end) {
+  const gzip = new CompressionStream("gzip");
+  const writer = gzip.writable.getWriter();
+  const reader = gzip.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  const drain = (async () => {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  })();
+  const encoder = new TextEncoder();
+  let cursorAt = null;
+  let cursorId = null;
+  while (true) {
+    const results = await readPage(db, start, end, cursorAt, cursorId);
+    if (!results.length) break;
+    const last = results[results.length - 1];
+    cursorAt = last.checked_at;
+    cursorId = last.remote_id;
+    await writer.write(encoder.encode(`${results.map(ndjsonLine).join("\n")}\n`));
+    if (results.length < ARCHIVE_PAGE_SIZE) break;
+  }
+  await writer.close();
+  await drain;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function inspectDay(db, bucket, day) {
   const key = archiveKey(day);
   const { start, end } = dayBounds(day);
   const rowCount = await countDay(db, start, end);
-  if (rowCount <= 0) return key;
+  if (rowCount <= 0) return { key, rowCount, start, end, archived: true, uploaded: false };
   if (typeof bucket.head === "function") {
     const existing = await bucket.head(key);
-    if (archiveHeadMatches(existing, rowCount)) return key;
-  }
-  const gzipped = ndjsonStream(db, start, end).pipeThrough(new CompressionStream("gzip"));
-  const putRes = await bucket.put(key, gzipped, {
-    httpMetadata: { contentType: "application/gzip" },
-    customMetadata: { row_count: String(rowCount), day },
-  });
-  if (!putRes) throw new Error(`R2 put returned no result for ${key}`);
-  if (typeof bucket.head === "function") {
-    const stored = await bucket.head(key);
-    if (!archiveHeadMatches(stored, rowCount)) {
-      throw new Error(`R2 archive verification failed for ${key}`);
+    if (archiveHeadMatches(existing, rowCount)) {
+      return { key, rowCount, start, end, archived: true, uploaded: false };
     }
   }
-  return key;
+  return { key, rowCount, start, end, archived: false, uploaded: false };
 }
 
-// Archive up to ARCHIVE_MAX_DAYS_PER_RUN completed UTC days, oldest first.
+async function uploadDay(db, bucket, day, info) {
+  const gzipBytes = await gzipDay(db, info.start, info.end);
+  const putRes = await bucket.put(info.key, gzipBytes, {
+    httpMetadata: { contentType: "application/x-ndjson", contentEncoding: "gzip" },
+    customMetadata: { row_count: String(info.rowCount), day },
+  });
+  if (!putRes) throw new Error(`R2 put returned no result for ${info.key}`);
+  if (typeof bucket.head === "function") {
+    const stored = await bucket.head(info.key);
+    if (!archiveHeadMatches(stored, info.rowCount)) {
+      throw new Error(`R2 archive verification failed for ${info.key}`);
+    }
+  }
+  return { ...info, archived: true, uploaded: true };
+}
+
+// Check every completed UTC day. Already-valid archives do not count toward
+// the upload cap. After ARCHIVE_MAX_DAYS_PER_RUN puts, later missing days wait.
 export async function archiveCompletedChecks(db, bucket, nowMs) {
   if (!bucket) return { bound: false, archived: [], failed: [], keys: [] };
   const today = new Date(nowMs).toISOString().slice(0, 10);
@@ -131,19 +155,28 @@ export async function archiveCompletedChecks(db, bucket, nowMs) {
     .prepare(
       `SELECT DISTINCT substr(checked_at, 1, 10) AS day
        FROM checks WHERE checked_at < ?1
-       ORDER BY day
-       LIMIT ?2`,
+       ORDER BY day`,
     )
-    .bind(`${today}T00:00:00.000Z`, ARCHIVE_MAX_DAYS_PER_RUN)
+    .bind(`${today}T00:00:00.000Z`)
     .all();
   const archived = [];
   const failed = [];
   const keys = [];
+  let uploads = 0;
   for (const row of results) {
     const day = row.day;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
     try {
-      keys.push(await archiveDay(db, bucket, day));
+      const info = await inspectDay(db, bucket, day);
+      if (info.archived) {
+        keys.push(info.key);
+        archived.push(day);
+        continue;
+      }
+      if (uploads >= ARCHIVE_MAX_DAYS_PER_RUN) continue;
+      const stored = await uploadDay(db, bucket, day, info);
+      uploads++;
+      keys.push(stored.key);
       archived.push(day);
     } catch (err) {
       failed.push(day);

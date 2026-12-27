@@ -1,6 +1,11 @@
 // Whether migrations 0002 / 0003 are present. The status Worker must keep
 // checking and keep serving feeds when a migration has not been applied yet.
 
+function missingSchema(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such table|no such column/i.test(msg);
+}
+
 export async function permanentTelemetryReady(db) {
   try {
     const row = await db
@@ -12,8 +17,9 @@ export async function permanentTelemetryReady(db) {
       .first();
     const daily = typeof row?.daily_sql === "string" && /\bauth_fail\b/.test(row.daily_sql) && /\bp95_latency_ms\b/.test(row.daily_sql);
     return { rollup: daily, transitions: !!row?.transitions_table };
-  } catch {
-    return { rollup: false, transitions: false };
+  } catch (err) {
+    if (missingSchema(err)) return { rollup: false, transitions: false };
+    throw err;
   }
 }
 

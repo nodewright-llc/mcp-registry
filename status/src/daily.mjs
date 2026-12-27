@@ -103,7 +103,9 @@ const rfc3339 = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 // Statements for the rollup of the last `days` complete UTC days (re-running
 // is harmless: INSERT OR REPLACE), the prune, and the indexable recompute.
 export function pruneChecksStatement(db, nowMs, archivedDays = null) {
-  const cutoff = new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString();
+  // Prune only complete UTC days strictly before this midnight boundary so a
+  // 03:17 run cannot delete 01:00Z and leave 05:00Z of the same day.
+  const cutoff = new Date(dayStart(nowMs) - CHECKS_RETENTION_DAYS * DAY_MS).toISOString();
   if (Array.isArray(archivedDays)) {
     // ARCHIVE_BUCKET is bound: prune a day only after that day's R2 object is verified.
     return db
