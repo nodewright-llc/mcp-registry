@@ -213,8 +213,10 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
   if (auth.timedOut) return { checked: true, valid: false, broken: false, timedOut: true };
   if (auth.skipped) return { checked: true, valid: false, broken: false };
   if (auth.fetched && !auth.missing) {
-    if (auth.invalid || !validateAuthServer(auth.json)) return { checked: true, valid: false, broken: true };
-    return { checked: true, valid: true, broken: false };
+    if (auth.invalid || !validateAuthServer(auth.json)) {
+      return { checked: true, valid: false, broken: true, authServer: auth.json ?? null };
+    }
+    return { checked: true, valid: true, broken: false, authServer: auth.json };
   }
   if (servers.length > 0) return { checked: true, valid: false, broken: true };
   return { checked: true, valid: false, broken: false };

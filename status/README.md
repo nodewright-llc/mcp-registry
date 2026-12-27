@@ -23,6 +23,7 @@ the setup steps, for a redeploy or your own copy.
 | `src/cron.mjs` | Cron dispatch: `0-6,8-16,18-21,23-36,38-51,53-59 * * * *` probes, `7,22,37,52 * * * *` discovery slices, `17 3 * * *` daily job |
 | `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, 12-way fan-out, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
 | `src/oauth.mjs` | OAuth discovery metadata check after 401/403 (at most 2 GETs) |
+| `src/trust-signals.mjs` | Passive in-memory trust-signal rules. Shadow mode writes D1 only |
 | `src/failure.mjs` | Plain failure reasons and 7 d / 30 d uptime percentages |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
 | `src/daily.mjs` | Daily rollup (SQL window functions), pruning (including 3 snapshots per remote), indexable recompute, registry metadata sync; discovery slices |
@@ -35,6 +36,7 @@ the setup steps, for a redeploy or your own copy.
 | `migrations/0001_init.sql` | D1 schema: `servers`, `remotes`, `checks`, `daily`, `runs`, `optouts`, `meta`, `slug_aliases` |
 | `migrations/0002_tool_changes.sql` | Tool-list hashes, change events, correction log |
 | `migrations/0003_permanent_telemetry.sql` | Daily failure counters, p95 latency, permanent `state_transitions` |
+| `migrations/0004_trust_signals.sql` | Shadow `security_events` plus `remotes.security_flags_json` / `security_checked_at` |
 | `tracked.json` | The curated list of tracked servers (reviewed in PRs) |
 | `testing/fake-d1.mjs` | Test-only D1 look-alike over `node:sqlite` |
 | `../scripts/seed-tracked.mjs` | Builds `tracked.json` from the registry (read-only) and `seed.sql` from it |
@@ -201,8 +203,9 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.
 7. **Usage**: Workers Paid has no daily request cap. Apply
-   `0002_tool_changes.sql` and `0003_permanent_telemetry.sql` with the other
-   migrations before relying on stored tool changes or permanent telemetry.
+   `0002_tool_changes.sql`, `0003_permanent_telemetry.sql`, and
+   `0004_trust_signals.sql` with the other migrations before relying on stored
+   tool changes, permanent telemetry, or shadow trust signals.
    Ryan-only, changes the live database:
    ```sh
    npx wrangler d1 migrations apply nodewright-mcp-status --remote

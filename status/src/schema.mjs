@@ -1,4 +1,4 @@
-// Whether migrations 0002 / 0003 are present. The status Worker must keep
+// Whether migrations 0002 / 0003 / 0004 are present. The status Worker must keep
 // checking and keep serving feeds when a migration has not been applied yet.
 
 function missingSchema(err) {
@@ -20,6 +20,22 @@ export async function permanentTelemetryReady(db) {
   } catch (err) {
     if (missingSchema(err)) return { rollup: false, transitions: false };
     throw err;
+  }
+}
+
+export async function trustSignalsReady(db) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT
+           (SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'remotes') AS remotes_sql,
+           (SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'security_events') AS events_table`,
+      )
+      .first();
+    const remotes = typeof row?.remotes_sql === "string" && /\bsecurity_flags_json\b/.test(row.remotes_sql);
+    return remotes && !!row?.events_table;
+  } catch {
+    return false;
   }
 }
 

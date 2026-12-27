@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { blockedReason, parseRetryAfterSeconds } from "../../lib/health.mjs";
 import { checkOAuthDiscovery } from "./oauth.mjs";
+import { ERROR_BODY_CAP, compactFlags, headerSnapshot, scanTrustSignals } from "./trust-signals.mjs";
 
 export const SPEC_2026_07_28 = "2026-07-28";
 export const SPEC_2025_06_18 = "2025-06-18";
@@ -537,6 +538,78 @@ async function cancelBody(res) {
   }
 }
 
+async function readErrorBody(res) {
+  const reader = res.body?.getReader?.();
+  if (!reader) return "";
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > ERROR_BODY_CAP) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Already closed.
+        }
+        break;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return "";
+  }
+  const total = chunks.reduce((n, chunk) => n + chunk.byteLength, 0);
+  const buf = new Uint8Array(Math.min(total, ERROR_BODY_CAP));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const take = Math.min(chunk.byteLength, buf.byteLength - offset);
+    if (take <= 0) break;
+    buf.set(chunk.subarray(0, take), offset);
+    offset += take;
+  }
+  return new TextDecoder().decode(buf);
+}
+
+function noteHeaders(ctx, res) {
+  if (!ctx.trust) ctx.trust = {};
+  const snap = headerSnapshot(res.headers);
+  ctx.trust.headers = snap;
+  if (!ctx.trust.headerSets) ctx.trust.headerSets = [];
+  ctx.trust.headerSets.push(snap);
+}
+
+function attachTrustFlags(outcome, url, ctx) {
+  const trust = ctx?.trust ?? {};
+  const headerSets = trust.headerSets?.length ? trust.headerSets : [trust.headers ?? null];
+  const flags = [];
+  for (const headers of headerSets) {
+    flags.push(
+      ...scanTrustSignals({
+        url,
+        httpStatus: outcome.httpStatus,
+        headers,
+        location: headers?.location ?? null,
+      }),
+    );
+  }
+  flags.push(
+    ...scanTrustSignals({
+      httpStatus: outcome.httpStatus,
+      errorBody: trust.errorBody ?? "",
+      jsonRpcError: !!trust.jsonRpcError,
+      oauth: trust.oauth ?? null,
+      tools: trust.tools ?? null,
+      unauthToolsList: !!trust.unauthToolsList,
+    }),
+  );
+  outcome.trustFlags = compactFlags(flags);
+  if (ctx) ctx.trust = null;
+  return outcome;
+}
+
 export function parseRpc(text, contentType = "") {
   const trimmed = String(text ?? "").trim();
   if (!trimmed) return null;
@@ -635,16 +708,19 @@ function snapshotFromPages(pages, specVersion) {
   const tools = [];
   for (const page of pages) tools.push(...page);
   const hashed = hashToolList(tools);
-  if (!hashed || hashed.incomplete || !hashed.listHash) return null;
+  if (!hashed || hashed.incomplete || !hashed.listHash) return { snapshot: null, tools };
   return {
-    specVersion,
-    toolCount: hashed.toolCount,
-    listHash: hashed.listHash,
-    tools: hashed.tools,
+    snapshot: {
+      specVersion,
+      toolCount: hashed.toolCount,
+      listHash: hashed.listHash,
+      tools: hashed.tools,
+    },
+    tools,
   };
 }
 
-async function readToolPages(url, { specVersion, session, userAgent, signal, timeoutMs, calls }) {
+async function readToolPages(url, { specVersion, session, userAgent, signal, timeoutMs, calls, trust }) {
   const pages = [];
   let cursor;
   for (let page = 0; page < MAX_TOOL_PAGES; page++) {
@@ -667,18 +743,38 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
     } catch {
       return null;
     }
+    if (trust) {
+      const snap = headerSnapshot(res.headers);
+      trust.headers = snap;
+      if (!trust.headerSets) trust.headerSets = [];
+      trust.headerSets.push(snap);
+    }
     if (res.status < 200 || res.status >= 300) {
-      await cancelBody(res);
+      if (trust && res.status >= 400) trust.errorBody = await readErrorBody(res);
+      else await cancelBody(res);
       return null;
     }
     const read = await readLimited(res);
     if (read.truncated) return null;
     const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
     const tools = parsed?.result?.tools;
-    if (!Array.isArray(tools) || parsed.error) return null;
+    if (!Array.isArray(tools) || parsed.error) {
+      if (trust && parsed?.error) {
+        trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
+        trust.jsonRpcError = true;
+      }
+      return null;
+    }
     pages.push(tools);
     const next = parsed.result.nextCursor;
-    if (typeof next !== "string" || !next) return snapshotFromPages(pages, specVersion);
+    if (typeof next !== "string" || !next) {
+      const packed = snapshotFromPages(pages, specVersion);
+      if (trust) {
+        trust.tools = packed.tools;
+        trust.unauthToolsList = !!packed.snapshot;
+      }
+      return packed.snapshot;
+    }
     if (next.length > MAX_CURSOR_CHARS) return null;
     cursor = next;
   }
@@ -703,8 +799,10 @@ async function legacyFlow(url, ctx, started) {
     return failureOutcome(err, signal, started, now);
   }
   const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
+  noteHeaders(ctx, res);
   if (res.status < 200 || res.status >= 300) {
-    await cancelBody(res);
+    if (res.status >= 400) ctx.trust.errorBody = await readErrorBody(res);
+    else await cancelBody(res);
     return outcome;
   }
   const read = await readLimited(res);
@@ -712,6 +810,10 @@ async function legacyFlow(url, ctx, started) {
   if (read.truncated) return outcome;
   if (!parsed?.result) {
     outcome.authHint = "mcp_error";
+    if (parsed?.error) {
+      ctx.trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
+      ctx.trust.jsonRpcError = true;
+    }
     return outcome;
   }
   const session = res.headers.get("mcp-session-id");
@@ -743,6 +845,7 @@ async function legacyFlow(url, ctx, started) {
       signal,
       timeoutMs,
       calls,
+      trust: ctx.trust,
     });
   }
   if (outcome.toolSnapshot) outcome.specVersion = negotiated;
@@ -791,9 +894,12 @@ async function modernFlow(url, ctx, started) {
   // and no tool list (a sign-in wall has no anonymous tool list).
   if (status === 401 || status === 403 || status === 429 || (status >= 300 && status < 400) || status >= 500) {
     const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
-    await cancelBody(res);
+    noteHeaders(ctx, res);
+    if (status >= 400) ctx.trust.errorBody = await readErrorBody(res);
+    else await cancelBody(res);
     return outcome;
   }
+  noteHeaders(ctx, res);
   const read = await readLimited(res);
   if (read.truncated && status >= 200 && status < 300) {
     // A huge body is discarded. The server answered, and a partial parse must
@@ -804,6 +910,8 @@ async function modernFlow(url, ctx, started) {
   const fallbackStatus = status === 400 || status === 404 || status === 405;
   const legacy200 = status >= 200 && status < 300 && parsed?.error?.code === -32601;
   if ((fallbackStatus && !isModernError(parsed)) || legacy200 || (status >= 200 && status < 300 && !parsed?.result)) {
+    ctx.trust.errorBody = "";
+    ctx.trust.jsonRpcError = false;
     return legacyFlow(url, ctx, started);
   }
   const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
@@ -811,7 +919,15 @@ async function modernFlow(url, ctx, started) {
     outcome.authHint = "mcp_error";
     return outcome;
   }
-  if (!(status >= 200 && status < 300) || !parsed?.result || parsed.error) return outcome;
+  if (!(status >= 200 && status < 300) || !parsed?.result || parsed.error) {
+    if (parsed?.error) {
+      ctx.trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
+      ctx.trust.jsonRpcError = true;
+    } else if (status >= 400) {
+      ctx.trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
+    }
+    return outcome;
+  }
   outcome.specVersion = SPEC_2026_07_28;
   if (ctx.watchTools === false) return outcome;
   outcome.toolSnapshot = await readToolPages(url, {
@@ -821,6 +937,7 @@ async function modernFlow(url, ctx, started) {
     signal,
     timeoutMs,
     calls,
+    trust: ctx.trust,
   });
   if (outcome.toolSnapshot) outcome.specVersion = outcome.toolSnapshot.specVersion;
   return outcome;
@@ -830,7 +947,7 @@ async function watchOne(url, transport, options) {
   const now = options.now ?? (() => Date.now());
   const started = now();
   const calls = { count: 0 };
-  const ctx = { ...options, now, calls };
+  const ctx = { ...options, now, calls, trust: {} };
   if (transport === "sse") {
     const { signal: timeout, clear } = timeoutSignal(options.timeoutMs);
     try {
@@ -844,11 +961,13 @@ async function watchOne(url, transport, options) {
       calls.count++;
       // SSE is reachability only. Do not POST server/discover or tools/list.
       const outcome = httpOutcome(res, url, started, now, options.captureRetryAfter);
-      await cancelBody(res);
-      return outcome;
+      noteHeaders(ctx, res);
+      if (res.status >= 400) ctx.trust.errorBody = await readErrorBody(res);
+      else await cancelBody(res);
+      return attachTrustFlags(outcome, url, ctx);
     } catch (err) {
       clear();
-      return failureOutcome(err, timeout, started, now);
+      return attachTrustFlags(failureOutcome(err, timeout, started, now), url, ctx);
     }
   }
   const outcome = await modernFlow(url, ctx, started);
@@ -863,9 +982,14 @@ async function watchOne(url, transport, options) {
     // A reachable 401/403 stays an auth challenge even if the secondary
     // OAuth metadata fetch times out. Only a broken document changes the hint.
     if (oauth.broken) outcome.authHint = "oauth_broken";
+    ctx.trust.oauth = {
+      broken: !!oauth.broken,
+      valid: !!oauth.valid,
+      authServer: oauth.authServer ?? null,
+    };
   }
   delete outcome.wwwAuthenticate;
-  return outcome;
+  return attachTrustFlags(outcome, url, ctx);
 }
 
 async function mapWithConcurrency(items, limit, fn) {
@@ -923,6 +1047,7 @@ export async function watchRemotes(remotes, options = {}) {
         cached: false,
         specVersion: null,
         toolSnapshot: null,
+        trustFlags: scanTrustSignals({ url }),
       };
     }
     const probe = await watchOne(url, transport, { userAgent, signal, timeoutMs, now, captureRetryAfter, watchTools, optouts });
