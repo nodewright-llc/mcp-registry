@@ -214,8 +214,8 @@ test("non-indexable server pages say noindex,follow; indexable ones index,follow
 
 test("server page has a clean title, meta description, canonical and JSON-LD", () => {
   const html = page({ title: "Stripe", official: 1, vendor_keys: ",stripe,", publisher: "stripe.com" });
-  assert.match(html, /<title>Stripe MCP server status: up \(sign-in required\) \| NodeWright<\/title>/);
-  assert.match(html, /<meta name="description" content="Live status, uptime and latency for the Stripe remote MCP server \(mcp\.example\.com\)\. Checked every 10 minutes\. One-click install for Cursor, VS Code and Claude\.">/);
+  assert.match(html, /<title>Stripe MCP Server Status: Is It Down\? \| NodeWright<\/title>/);
+  assert.match(html, /<meta name="description" content="Stripe MCP server is up \(sign-in required\), checked 6 min ago\. Live uptime, latency, and one-click install for Cursor, VS Code, and Claude\.">/);
   assert.match(html, new RegExp(`<link rel="canonical" href="${ORIGIN}/status/com-example--mcp">`));
   const blocks = [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
   const app = blocks.find((b) => b["@type"] === "SoftwareApplication");
@@ -415,5 +415,5 @@ test("titles don't repeat 'MCP server' when the registry title already ends with
   assert.equal(headingName({ title: "PayPal remote MCP server", name: "x/y" }), "PayPal");
   assert.equal(headingName({ title: "Sitemcp", name: "x/y" }), "Sitemcp", "only a whole word");
   assert.equal(headingName({ title: "MCP", name: "x/y" }), "MCP", "never empty");
-  assert.match(page({ title: "Figma MCP Server" }), /<title>Figma MCP server status: /);
+  assert.match(page({ title: "Figma MCP Server" }), /<title>Figma MCP Server Status: Is It Down\? \| NodeWright<\/title>/);
 });

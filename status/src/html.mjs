@@ -3,7 +3,7 @@
 // jsonLd(), which also escapes "<" so registry text can't close the <script>.
 
 import { communityInstall } from "../../remote/community-install.mjs";
-import { ABOUT_URL, GLAMA_URL, ORIGIN, REPO_URL } from "./config.mjs";
+import { ABOUT_URL, GLAMA_URL, OG_IMAGE, ORIGIN, REPO_URL } from "./config.mjs";
 
 const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" };
 
@@ -102,6 +102,12 @@ export function layout(head, body) {
 <meta property="og:description" content="${attr(head.description)}">
 <meta property="og:url" content="${attr(canonical)}">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="NodeWright">
+<meta property="og:image" content="${attr(OG_IMAGE)}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${attr(head.title)}">
+<meta name="twitter:description" content="${attr(head.description)}">
+<meta name="twitter:image" content="${attr(OG_IMAGE)}">
 <style>${CSS}</style>
 ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 </head>

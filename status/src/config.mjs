@@ -7,6 +7,8 @@
 export const ORIGIN = "https://mcp.nodewright.com";
 export const MCP_ENDPOINT = `${ORIGIN}/mcp`;
 export const ABOUT_URL = `${ORIGIN}/status/about`;
+// Verified 200 image/png, 1200x630. https://nodewright.com/opengraph-image is 404.
+export const OG_IMAGE = "https://nodewright.com/og/nodewright-og.png";
 export const STATUS_USER_AGENT = `NodeWright-MCP-Status/1.0 (+${ABOUT_URL})`;
 export const REPO_URL = "https://github.com/nodewright-llc/mcp-registry";
 export const GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.nodewright-llc/mcp-registry";

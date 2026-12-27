@@ -57,7 +57,7 @@ test("the landing page keeps the install strip, disclaimer, and Glama link", asy
   const html = landingHtml({ endpoint: HOSTED_MCP_URL, version: "0.0.0" });
   const installAt = html.indexOf('aria-label="Install NodeWright"');
   const h1At = html.indexOf("<h1>");
-  const tryAt = html.indexOf('href="/status">See which servers are up');
+  const tryAt = html.indexOf('href="https://mcp.nodewright.com/status">Live MCP server status');
   assert.ok(h1At !== -1 && tryAt > h1At && installAt > tryAt);
   assert.ok(installAt < html.indexOf("<h2>"));
   assert.ok(html.includes(`href="${CURSOR.replaceAll("&", "&amp;")}"`));
