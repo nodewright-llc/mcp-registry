@@ -61,16 +61,20 @@ a{color:#0b57d0}h1{font-size:1.6rem;margin:.5rem 0}h2{font-size:1.2rem;margin-to
 table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid #e3e3e3;vertical-align:top}
 code{font:.85rem ui-monospace,Menlo,Consolas,monospace;background:#f4f4f4;padding:.1rem .3rem;border-radius:3px;word-break:break-all}
 pre{background:#f4f4f4;padding:.6rem;overflow-x:auto;font-size:.8rem}
-.s{display:inline-block;padding:.05rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600}
-.s-up{background:#e3f6e8;color:#0d5c24}.s-degraded{background:#fff4d6;color:#6b4b00}.s-down{background:#fde5e5;color:#8a1c1c}.s-unknown,.s-blocked{background:#eee;color:#444}
-.box{border:1px solid #d6d6d6;border-radius:8px;padding:.8rem 1rem;margin:1.2rem 0}
+footer{margin-top:3rem;border-top:1px solid #ddd;padding-top:1rem;font-size:.8rem;color:#555}
+.view-tabs{display:flex;align-items:center;gap:20px;border-bottom:1px solid var(--line)}
+.view-tabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);padding:6px 0 8px;margin-bottom:-1px;font-size:13px;text-decoration:none}
+.view-tabs a[aria-current]{color:#eef3fa;border-bottom-color:var(--mint)}
+.view-tabs a:hover{background:none;color:#eef3fa}
+`;
+
+const LEGACY_CSS = `.box{border:1px solid #d6d6d6;border-radius:8px;padding:.8rem 1rem;margin:1.2rem 0}
 .btn{display:inline-block;margin:.2rem .4rem .2rem 0;padding:.35rem .8rem;border-radius:6px;background:#0b57d0;color:#fff;text-decoration:none;font-size:.9rem}
 .muted{color:#555;font-size:.9rem}.tiles{display:flex;flex-wrap:wrap;gap:.6rem}.tile{border:1px solid #ddd;border-radius:8px;padding:.5rem .9rem;min-width:7rem}
-.tile b{display:block;font-size:1.4rem}nav.crumbs{font-size:.9rem}footer{margin-top:3rem;border-top:1px solid #ddd;padding-top:1rem;font-size:.8rem;color:#555}
-.view-tabs{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0 1rem}
-.view-tabs a{display:inline-block;padding:.3rem .75rem;border:1px solid #d0d0d0;border-radius:999px;text-decoration:none;color:inherit;font-size:.9rem}
-.view-tabs a[aria-current=page]{background:#0b57d0;border-color:#0b57d0;color:#fff}
-@media (prefers-color-scheme:dark){body{background:#121212;color:#e8e8e8}a{color:#8ab4f8}code,pre{background:#222}th,td{border-color:#333}.box,.tile{border-color:#333}.muted,footer{color:#aaa}.view-tabs a{border-color:#444}.view-tabs a[aria-current=page]{background:#8ab4f8;border-color:#8ab4f8;color:#111}}`;
+.tile b{display:block;font-size:1.4rem}nav.crumbs{font-size:.9rem}
+@media (prefers-color-scheme:dark){body{background:#121212;color:#e8e8e8}a{color:#8ab4f8}code,pre{background:#222}th,td{border-color:#333}.box,.tile{border-color:#333}.muted,footer{color:#aaa}}
+.s{display:inline-block;padding:.05rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600}
+.s-up{background:#e3f6e8;color:#0d5c24}.s-degraded{background:#fff4d6;color:#6b4b00}.s-down{background:#fde5e5;color:#8a1c1c}.s-unknown,.s-blocked{background:#eee;color:#444}`;
 
 export const DISCLAIMER = [
   "Status reflects automated checks from Cloudflare's network and may be wrong.",
@@ -78,14 +82,21 @@ export const DISCLAIMER = [
   "The MCP Registry is a preview service with no SLA.",
 ];
 
-// head: { title, description, canonical (path), indexable, jsonLd: [], bodyClass, extraCss }
-function communityInstallStrip() {
+// head: { title, description, canonical (path), indexable, jsonLd: [], bodyClass, extraCss, inlineInstall }
+export function communityInstallStrip(details = "") {
   const links = communityInstall();
+  const commands = `<p style="margin:.4rem 0"><a class="btn" href="${safeHref(links.cursor)}">Add to Cursor</a><a class="btn" href="${safeHref(links.vscode)}">Install in VS Code</a></p>
+<p class="muted" style="margin:.2rem 0">Claude Code: <code>${esc(links.claudeCode)}</code></p>
+<p class="muted" style="margin:0 0 .2rem">Config: <code>${esc(links.json)}</code></p>`;
+  if (details) {
+    return `<nav aria-label="Install NodeWright"><details id="install"><summary>Install NodeWright</summary>
+${commands}
+${details}
+</details></nav>`;
+  }
   return `<nav class="box" aria-label="Install NodeWright">
 <p style="margin:.2rem 0 0"><strong>Install NodeWright</strong></p>
-<p style="margin:.4rem 0"><a class="btn" href="${safeHref(links.cursor)}">Add to Cursor</a><a class="btn" href="${safeHref(links.vscode)}">Install in VS Code</a></p>
-<p class="muted" style="margin:.2rem 0">Claude Code: <code>${esc(links.claudeCode)}</code></p>
-<p class="muted" style="margin:0 0 .2rem">Config: <code>${esc(links.json)}</code></p>
+${commands}
 </nav>`;
 }
 
@@ -111,12 +122,12 @@ export function layout(head, body) {
 <meta name="twitter:title" content="${attr(head.title)}">
 <meta name="twitter:description" content="${attr(head.description)}">
 <meta name="twitter:image" content="${attr(OG_IMAGE)}">
-<style>${CSS}</style>
+<style>${CSS}${head.bodyClass === "overview" ? "" : LEGACY_CSS}</style>
 ${head.extraCss ? `<style>${head.extraCss}</style>` : ""}
 ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 </head>
 <body${head.bodyClass ? ` class="${attr(head.bodyClass)}"` : ""}>
-${communityInstallStrip()}
+${head.inlineInstall ? "" : communityInstallStrip()}
 ${body}
 <footer>
 <p>${DISCLAIMER.map(esc).join(" ")}</p>

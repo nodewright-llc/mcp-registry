@@ -418,3 +418,17 @@ test("titles don't repeat 'MCP server' when the registry title already ends with
   assert.equal(headingName({ title: "MCP", name: "x/y" }), "MCP", "never empty");
   assert.match(page({ title: "Figma MCP Server" }), /<title>Figma MCP Server Status: Is It Down\? \| NodeWright<\/title>/);
 });
+
+test("overview keeps one install disclosure, flat tabs and dotted table states", () => {
+  const html = renderOverview({ servers: [server({ state: "degraded" })], nowMs: NOW }).html;
+  assert.match(html, /<body class="overview">/);
+  for (const label of ['aria-label="Install NodeWright"', "Add to Cursor", "Install in VS Code", "claude mcp add"]) {
+    assert.equal(html.split(label).length - 1, 1, label);
+  }
+  assert.match(html, /<details id="install">[\s\S]*Add custom connector[\s\S]*mcp-remote/);
+  assert.match(html, /<td><span class="s s-degraded">Degraded<\/span><td>/);
+  assert.match(html, /\.overview \.s::before\{[^}]*width:8px;height:8px/);
+  assert.doesNotMatch(html, /(?:\.view-tabs|\.s\b)[^{}]*\{[^}]*border-radius:(?:9999?px|1rem)/);
+  assert.match(html, /\.overview th\{[^}]*white-space:nowrap/);
+  assert.match(html, /\.view-tabs a:hover\{background:none/);
+});
