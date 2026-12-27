@@ -304,6 +304,7 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
   if (path === "/status/about") {
     return html(renderAbout({ publicKey: publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) }).html, 300);
   }
+  if (path === "/status/sitemap.xml") return redirect("/sitemap-status.xml");
   if (path === "/status/feeds/public-key.txt") {
     const publicKey = publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY);
     const body = publicKey ? `${publicKey}\n` : "unsigned\n";

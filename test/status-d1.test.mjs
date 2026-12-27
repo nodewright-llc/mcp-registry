@@ -1159,7 +1159,7 @@ test("GET /status renders the overview with counts, vendors and install box", { 
   assert.match(type, /text\/html/);
   assert.equal(res.headers.get("cache-control"), "public, max-age=300");
   assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
-  assert.match(body, /<title>Live MCP server status: 4 remote MCP servers/);
+  assert.match(body, /<title>MCP Server Status: Live Uptime for 4 Remote Servers \| NodeWright<\/title>/);
   assert.match(body, /href="\/status\/vendor\/stripe"/);
   assert.match(body, /Add to Cursor/);
   assert.match(body, /content="index,follow"/);
@@ -1181,7 +1181,7 @@ test("GET /status renders the overview with counts, vendors and install box", { 
 test("GET /status/<slug> renders an indexable server page with uptime", { skip }, async () => {
   const { status: code, body } = await get(siteDb(), "/status/com-stripe--mcp");
   assert.equal(code, 200);
-  assert.match(body, /<title>Stripe MCP server status: up \(sign-in required\) \| NodeWright<\/title>/);
+  assert.match(body, /<title>Stripe MCP Server Status: Is It Down\? \| NodeWright<\/title>/);
   assert.match(body, /content="index,follow"/);
   assert.match(body, /100%/);
   assert.match(body, /150 ms/);

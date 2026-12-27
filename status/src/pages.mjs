@@ -21,6 +21,49 @@ export function headingName(server) {
   return short || name;
 }
 
+const SEO_TITLE_MAX = 65;
+const SEO_DESCRIPTION_MAX = 160;
+
+function fitTitle(name, suffixes) {
+  for (const suffix of suffixes) {
+    const title = `${name}${suffix}`;
+    if (title.length <= SEO_TITLE_MAX) return title;
+  }
+  const suffix = suffixes[suffixes.length - 1];
+  const budget = Math.max(1, SEO_TITLE_MAX - suffix.length);
+  return `${String(name).slice(0, budget).trimEnd()}${suffix}`;
+}
+
+// Click-worthy detail titles for "<name> status" queries. Live state stays in
+// the meta description so the title does not change on every check.
+export function serverSeoTitle(name) {
+  return fitTitle(name, [
+    " MCP Server Status: Is It Down? | NodeWright",
+    " MCP Status: Is It Down? | NodeWright",
+    " MCP Status | NodeWright",
+  ]);
+}
+
+export function overviewSeoTitle(count) {
+  const base = `MCP Server Status: Live Uptime for ${count} Remote Servers`;
+  const branded = `${base} | NodeWright`;
+  return branded.length <= SEO_TITLE_MAX ? branded : base;
+}
+
+export function serverSeoDescription(name, statusSummary, freshness) {
+  const build = (label) =>
+    `${label} MCP server is ${statusSummary}, checked ${freshness}. Live uptime, latency, and one-click install for Cursor, VS Code, and Claude.`;
+  const full = build(name);
+  if (full.length <= SEO_DESCRIPTION_MAX) return full;
+  const clipped = String(name).slice(0, Math.max(1, name.length - (full.length - SEO_DESCRIPTION_MAX))).trimEnd();
+  const shortened = build(clipped);
+  return shortened.length <= SEO_DESCRIPTION_MAX ? shortened : shortened.slice(0, SEO_DESCRIPTION_MAX);
+}
+
+export function overviewSeoDescription(count) {
+  return `Live uptime, latency, and tool-change tracking for ${count} remote MCP servers. Checked from Cloudflare. One-click install for Cursor, VS Code, and Claude.`;
+}
+
 export function vendorLabel(key) {
   return String(key).charAt(0).toUpperCase() + String(key).slice(1);
 }
@@ -115,7 +158,6 @@ export function renderServerPage(data) {
   const heading = headingName(server);
   const path = `/status/${server.slug}`;
   const vendors = vendorKeysOf(server);
-  const firstHost = remotes[0]?.host ?? "";
   const interval = TIER_LABEL[server.tier] ?? TIER_LABEL[3];
   const authHint = remotes.find((r) => r.effective === "up")?.last_auth_hint ?? remotes[0]?.last_auth_hint;
   const label = upLabel(state, authHint);
@@ -218,8 +260,8 @@ ${relatedHtml}`;
 
   const html = layout(
     {
-      title: `${heading} MCP server status: ${label.toLowerCase()} | NodeWright`,
-      description: `Live status, uptime and latency for the ${heading} remote MCP server (${firstHost}). Checked every ${interval}. One-click install for Cursor, VS Code and Claude.`,
+      title: serverSeoTitle(heading),
+      description: serverSeoDescription(heading, label.toLowerCase(), relativeTime(lastChecked, nowMs)),
       canonical: path,
       indexable,
       jsonLd: [app, breadcrumbLd(crumbs)],
@@ -290,8 +332,8 @@ ${breakingSection(visible)}`;
 
   const html = layout(
     {
-      title: `Live MCP server status: ${n} remote MCP servers checked as often as every 10 min`,
-      description: `Live status, uptime and latency for ${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network. One-click install for Cursor, VS Code and Claude.`,
+      title: overviewSeoTitle(n),
+      description: overviewSeoDescription(n),
       canonical: "/status",
       indexable: true,
       jsonLd: [
