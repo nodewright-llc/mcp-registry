@@ -100,7 +100,7 @@ export function readLockfile(filePath) {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    throw new LockfileError(`Invalid JSON in lockfile ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new LockfileError(`Invalid JSON in lockfile ${filePath}.`);
   }
   return validateLockfile(parsed, filePath);
 }

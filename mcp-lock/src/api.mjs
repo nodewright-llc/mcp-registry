@@ -102,8 +102,8 @@ export async function fetchProvenanceBatch(apiBase, serverIds, { fetchImpl } = {
     const endpoint = `${base}/status/api/provenance.json?servers=${encodeURIComponent(chunk.join(","))}`;
     const res = await fetchJson(endpoint, fetchImpl);
     if (!res.ok) {
-      const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-      throw new ApiError(`Provenance API batch error: ${msg}`, { status: res.status });
+      const code = typeof res.data?.error === "string" && /^[a-z0-9_]{1,40}$/.test(res.data.error) ? res.data.error : "api_error";
+      throw new ApiError(`Provenance API batch error (HTTP ${res.status}, ${code}).`, { status: res.status });
     }
     for (const s of res.data?.servers ?? []) {
       if (s?.id) matched.set(s.id.toLowerCase(), s);
