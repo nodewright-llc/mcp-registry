@@ -23,9 +23,9 @@ import {
   SYNC_MAX_PAGES,
   TOOL_SNAPSHOTS_PER_REMOTE,
 } from "./config.mjs";
-import { archiveCompletedChecks } from "./archive.mjs";
+import { archiveCompletedChecks, archiveCompletedSecurityEvents } from "./archive.mjs";
 import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
-import { permanentTelemetryReady, toolWatchReady } from "./schema.mjs";
+import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
 
@@ -40,6 +40,12 @@ const OPTED_OUT_REMOTE = `remote_id IN (
 const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_TRANSITIONS_SQL = `DELETE FROM state_transitions WHERE ${OPTED_OUT_REMOTE}`;
+const PURGE_OPTED_OUT_SECURITY_SQL = `DELETE FROM security_events WHERE ${OPTED_OUT_REMOTE}`;
+const CLEAR_OPTED_OUT_SECURITY_SQL = `UPDATE remotes SET security_flags_json = NULL, security_checked_at = NULL
+WHERE id IN (
+  SELECT r.id FROM remotes r
+  WHERE ${OPTOUT_HOST_SQL("r.host")}
+) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
 WHERE id IN (
   SELECT r.id FROM remotes r
@@ -115,7 +121,7 @@ export function pruneChecksStatement(db, nowMs, archivedDays = null) {
   return db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(cutoff);
 }
 
-export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, telemetry = true, archivedDays = null, pruneChecks = true } = {}) {
+export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, telemetry = true, trustSignals = false, archivedDays = null, pruneChecks = true } = {}) {
   const today = dayStart(nowMs);
   const statements = [];
   const rollupSql = telemetry ? ROLLUP_SQL : ROLLUP_SQL_LEGACY;
@@ -545,6 +551,21 @@ export async function runDiscoverySlice(db, options = {}) {
   }
 }
 
+async function pruneSecurityEvents(db, bucket, nowMs) {
+  const cutoff = new Date(dayStart(nowMs) - CHECKS_RETENTION_DAYS * DAY_MS).toISOString();
+  if (!bucket) {
+    await db.prepare("DELETE FROM security_events WHERE seen_at < ?1").bind(cutoff).run();
+    return;
+  }
+  const archive = await archiveCompletedSecurityEvents(db, bucket, nowMs);
+  if (archive.archived.length) {
+    await db
+      .prepare("DELETE FROM security_events WHERE seen_at < ?1 AND substr(seen_at, 1, 10) IN (SELECT value FROM json_each(?2))")
+      .bind(cutoff, JSON.stringify(archive.archived))
+      .run();
+  }
+}
+
 export async function runDaily(db, options = {}) {
   const nowMs = (options.now ?? (() => Date.now()))();
   let sync = null;
@@ -559,6 +580,7 @@ export async function runDaily(db, options = {}) {
   // purges commit before R2 archival so an archive timeout cannot starve them.
   const ready = await toolWatchReady(db);
   const telemetry = await permanentTelemetryReady(db);
+  const trustSignals = await trustSignalsReady(db);
   const statements = [
     ...(sync?.statements ?? []),
     ...maintenanceStatements(db, nowMs, {
@@ -568,6 +590,15 @@ export async function runDaily(db, options = {}) {
     }),
   ];
   await db.batch(statements);
+  let shadowCleanupOk = !trustSignals;
+  if (trustSignals) {
+    try {
+      await db.batch([db.prepare(PURGE_OPTED_OUT_SECURITY_SQL), db.prepare(CLEAR_OPTED_OUT_SECURITY_SQL)]);
+      shadowCleanupOk = true;
+    } catch (err) {
+      console.error("mcp-status: shadow security cleanup failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
   let archive = { bound: false, archived: [], failed: [], keys: [] };
   try {
     archive = await archiveCompletedChecks(db, options.archiveBucket ?? null, nowMs);
@@ -576,6 +607,13 @@ export async function runDaily(db, options = {}) {
     if (options.archiveBucket) archive = { bound: true, archived: [], failed: ["*"], keys: [] };
   }
   await pruneChecksStatement(db, nowMs, archive.bound ? archive.archived : null).run();
+  if (trustSignals && shadowCleanupOk) {
+    try {
+      await pruneSecurityEvents(db, options.archiveBucket ?? null, nowMs);
+    } catch (err) {
+      console.error("mcp-status: security archive failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
   await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },

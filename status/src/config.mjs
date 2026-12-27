@@ -100,6 +100,11 @@ export const INDEX_MIN_DESCRIPTION_CHARS = 40;
 export const INDEX_MIN_HISTORY_MS = 24 * HOUR;
 export const MAX_INDEXABLE = 1000;
 
+// Shadow mode: write D1 security_events and remotes.security_* only.
+// Public /status HTML, JSON, feeds, badges, and /mcp tools stay unchanged
+// while this is false.
+export const SECURITY_SIGNALS_PUBLIC = false;
+
 export const CACHE_TTL = {
   page: 300,
   vendor: 600,

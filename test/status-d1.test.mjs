@@ -90,8 +90,12 @@ const unreachable = () => {
 test("migrations create every table and index", { skip }, () => {
   const d = db();
   const names = d.raw.prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => `${r.type}:${r.name}`);
-  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "table:state_transitions", "index:remotes_due", "index:remotes_server", "index:runs_started", "index:idx_checks_checked_at", "index:idx_state_transitions_remote_time", "index:idx_state_transitions_time"]) {
+  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "table:state_transitions", "table:security_events", "index:remotes_due", "index:remotes_server", "index:runs_started", "index:idx_checks_checked_at", "index:idx_state_transitions_remote_time", "index:idx_state_transitions_time", "index:idx_security_events_server_seen", "index:idx_security_events_seen"]) {
     assert.ok(names.includes(want), want);
+  }
+  const remoteCols = d.raw.prepare("PRAGMA table_info(remotes)").all().map((c) => c.name);
+  for (const col of ["security_flags_json", "security_checked_at"]) {
+    assert.ok(remoteCols.includes(col), col);
   }
   const dailyCols = d.raw.prepare("PRAGMA table_info(daily)").all().map((c) => c.name);
   for (const col of ["auth_fail", "timeout", "http_5xx", "other_fail", "p95_latency_ms"]) {

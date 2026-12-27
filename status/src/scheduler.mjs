@@ -8,8 +8,9 @@
 
 import { blockedReason, probeRemotes } from "../../lib/health.mjs";
 import { failureReason } from "./failure.mjs";
-import { permanentTelemetryReady, toolWatchReady } from "./schema.mjs";
+import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
+import { compactFlags, flagsJson, scanSilentDescDrift } from "./trust-signals.mjs";
 import {
   BREAKER_FAILURE_RATIO,
   BREAKER_MIN_SAMPLE,
@@ -228,6 +229,15 @@ WHERE EXISTS (
     AND state = json_extract(value, '$.to_state')
 )`;
 
+export const UPDATE_TRUST_SQL = `UPDATE remotes SET security_flags_json = ?, security_checked_at = ?
+WHERE id = ? AND last_checked_at = ?`;
+
+export const INSERT_SECURITY_EVENTS_SQL = `INSERT INTO security_events (remote_id, server_name, seen_at, rule_id, severity, list_hash)
+SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.seen_at'),
+       json_extract(value, '$.rule_id'), json_extract(value, '$.severity'), json_extract(value, '$.list_hash')
+FROM json_each(?)
+WHERE EXISTS (SELECT 1 FROM remotes WHERE id = ? AND last_checked_at = ?)`;
+
 export const INSERT_CHANGES_SQL = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count, fields_json)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.seen_at'),
        json_extract(value, '$.spec_version'), json_extract(value, '$.change_type'), json_extract(value, '$.tool_name'),
@@ -306,6 +316,16 @@ function groupToolWrites(toolStates, snapshots, toolChanges) {
   return [...map.values()];
 }
 
+function previousRuleIds(remote) {
+  if (!remote?.security_checked_at) return null;
+  try {
+    const parsed = JSON.parse(remote.security_flags_json || "[]");
+    return new Set((Array.isArray(parsed) ? parsed : []).map((row) => row?.rule_id).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
 function statusBindValues(update) {
   const kind = update.counter_kind ?? "keep";
   return [
@@ -335,15 +355,16 @@ async function claimRemotes(db, remotes, leaseUntil, runStartedAt) {
   return remotes.filter((_, i) => (results[i]?.meta?.changes ?? 0) === 1);
 }
 
-async function reloadClaimed(db, remotes, watchReady) {
+async function reloadClaimed(db, remotes, watchReady, trustReady = false) {
   if (!remotes.length) return remotes;
   const ids = JSON.stringify(remotes.map((remote) => remote.id));
   const toolCols = watchReady ? ", list_hash, tools_json, tools_checked_at" : "";
+  const trustCols = trustReady ? ", security_flags_json, security_checked_at" : "";
   const { results = [] } = await db
     .prepare(
       `SELECT id, state, consecutive_failures, consecutive_successes, consecutive_unexpected,
               first_failure_at, first_checked_at, last_checked_at, last_ok_at, last_state_change_at,
-              last_http_status, last_latency_ms, last_auth_hint, recent_latencies, next_check_at, backoff_until${toolCols}
+              last_http_status, last_latency_ms, last_auth_hint, recent_latencies, next_check_at, backoff_until${toolCols}${trustCols}
        FROM remotes WHERE id IN (SELECT value FROM json_each(?1))`,
     )
     .bind(ids)
@@ -389,6 +410,22 @@ async function commitStatusBatch(db, { updates, checks, watchReady, runRow, tran
 
 // Batch 2: tool hash/JSON and history rows commit together, and only while
 // this run still owns last_checked_at.
+async function writeTrustSignals(db, rows, runStartedAt) {
+  for (const row of rows) {
+    const statements = [
+      db.prepare(UPDATE_TRUST_SQL).bind(row.flags_json, row.checked_at, row.id, runStartedAt),
+    ];
+    if (row.events.length) {
+      statements.push(db.prepare(INSERT_SECURITY_EVENTS_SQL).bind(JSON.stringify(row.events), row.id, runStartedAt));
+    }
+    try {
+      await db.batch(statements);
+    } catch (err) {
+      console.error("mcp-status: trust-signal write failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
+}
+
 async function writeToolFeeds(db, servers, runStartedAt, readTimes = []) {
   const readById = new Map(readTimes.map((row) => [row.id, row.tools_checked_at]));
   for (const server of servers) {
@@ -437,6 +474,7 @@ export async function runProbeCycle(db, options = {}) {
   const canaries = options.canaries ?? [];
   const watchReady = (await toolWatchReady(db)).watch;
   const transitionsReady = (await permanentTelemetryReady(db)).transitions;
+  const trustReady = await trustSignalsReady(db);
   const startedMs = now();
   const startedAt = new Date(startedMs).toISOString();
   const runStartedAt = startedAt;
@@ -453,7 +491,7 @@ export async function runProbeCycle(db, options = {}) {
   // remote. A crashed Worker drops the lease after LEASE_MS.
   const claimed = await claimRemotes(db, selected.batch, leaseUntil, runStartedAt);
   const claimedOptOut = await claimRemotes(db, selected.optedOut, leaseUntil, runStartedAt);
-  const batch = await reloadClaimed(db, claimed, watchReady);
+  const batch = await reloadClaimed(db, claimed, watchReady, trustReady);
   const optedOut = claimedOptOut;
 
   const probeOptions = {
@@ -489,6 +527,7 @@ export async function runProbeCycle(db, options = {}) {
   const snapshots = [];
   const toolChanges = [];
   const toolReads = [];
+  const trustRows = [];
   const counts = { probed: 0, ok: 0, failed: 0, rateLimited: 0 };
   const finishedMs = now();
   batch.forEach((remote, i) => {
@@ -534,6 +573,7 @@ export async function runProbeCycle(db, options = {}) {
         check && result.toolSnapshot?.listHash ? check.checked_at : (remote.tools_checked_at ?? null);
     }
     updates.push(update);
+    let plannedChanges = [];
     if (watchReady && check && result.toolSnapshot) {
       check.spec_version = result.toolSnapshot.specVersion ?? null;
       check.tool_count = result.toolSnapshot.toolCount ?? null;
@@ -544,7 +584,27 @@ export async function runProbeCycle(db, options = {}) {
         toolStates.push(planned.state);
         if (planned.snapshot) snapshots.push(planned.snapshot);
         toolChanges.push(...planned.changes);
+        plannedChanges = planned.changes;
       }
+    }
+    if (trustReady && check && Array.isArray(result.trustFlags)) {
+      const flags = compactFlags([...result.trustFlags, ...scanSilentDescDrift(plannedChanges)]);
+      const previous = previousRuleIds(remote);
+      const fresh = previous == null ? flags : flags.filter((flag) => !previous.has(flag.rule_id));
+      trustRows.push({
+        id: remote.id,
+        server_name: remote.server_name,
+        checked_at: check.checked_at,
+        flags_json: flagsJson(flags),
+        events: fresh.map((flag) => ({
+          remote_id: remote.id,
+          server_name: remote.server_name,
+          seen_at: check.checked_at,
+          rule_id: flag.rule_id,
+          severity: flag.severity,
+          list_hash: result.toolSnapshot?.listHash ?? remote.list_hash ?? null,
+        })),
+      });
     }
     if (check) checks.push(check);
   });
@@ -586,6 +646,7 @@ export async function runProbeCycle(db, options = {}) {
   const freshSnapshots = snapshots.filter((row) => applied.has(row.remote_id));
   const freshChanges = toolChanges.filter((row) => applied.has(row.remote_id));
   const freshReads = toolReads.filter((row) => applied.has(row.id));
+  const freshTrust = trustRows.filter((row) => applied.has(row.id));
 
   if (watchReady) {
     const servers = groupToolWrites(freshToolStates, freshSnapshots, freshChanges);
@@ -594,6 +655,7 @@ export async function runProbeCycle(db, options = {}) {
     }
     await writeToolFeeds(db, servers, runStartedAt, freshReads);
   }
+  if (trustReady && freshTrust.length) await writeTrustSignals(db, freshTrust, runStartedAt);
 
   return {
     selected: batch.length,

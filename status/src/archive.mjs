@@ -185,3 +185,142 @@ export async function archiveCompletedChecks(db, bucket, nowMs) {
   }
   return { bound: true, archived, failed, keys };
 }
+
+export function securityArchiveKey(day) {
+  const [year, month] = String(day).split("-");
+  return `security/${year}/${month}/${day}.ndjson.gz`;
+}
+
+function securityNdjsonLine(row) {
+  return JSON.stringify({
+    remote_id: row.remote_id,
+    server_name: row.server_name,
+    seen_at: row.seen_at,
+    rule_id: row.rule_id,
+    severity: row.severity,
+    list_hash: row.list_hash ?? null,
+  });
+}
+
+async function countSecurityDay(db, start, end) {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM security_events WHERE seen_at >= ?1 AND seen_at < ?2")
+    .bind(start, end)
+    .first();
+  return Number(row?.n) || 0;
+}
+
+async function gzipSecurityDay(db, start, end) {
+  const gzip = new CompressionStream("gzip");
+  const writer = gzip.writable.getWriter();
+  const reader = gzip.readable.getReader();
+  const chunks = [];
+  let total = 0;
+  const drain = (async () => {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  })();
+  const encoder = new TextEncoder();
+  let cursorAt = null;
+  let cursorId = 0;
+  while (true) {
+    const { results = [] } = cursorAt
+      ? await db
+          .prepare(
+            `SELECT id, remote_id, server_name, seen_at, rule_id, severity, list_hash
+             FROM security_events
+             WHERE seen_at >= ?1 AND seen_at < ?2
+               AND (seen_at, id) > (?3, ?4)
+             ORDER BY seen_at, id
+             LIMIT ?5`,
+          )
+          .bind(start, end, cursorAt, cursorId, ARCHIVE_PAGE_SIZE)
+          .all()
+      : await db
+          .prepare(
+            `SELECT id, remote_id, server_name, seen_at, rule_id, severity, list_hash
+             FROM security_events
+             WHERE seen_at >= ?1 AND seen_at < ?2
+             ORDER BY seen_at, id
+             LIMIT ?3`,
+          )
+          .bind(start, end, ARCHIVE_PAGE_SIZE)
+          .all();
+    if (!results.length) break;
+    const last = results[results.length - 1];
+    cursorAt = last.seen_at;
+    cursorId = last.id;
+    await writer.write(encoder.encode(`${results.map(securityNdjsonLine).join("\n")}\n`));
+    if (results.length < ARCHIVE_PAGE_SIZE) break;
+  }
+  await writer.close();
+  await drain;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+export async function archiveCompletedSecurityEvents(db, bucket, nowMs) {
+  if (!bucket) return { bound: false, archived: [], failed: [], keys: [] };
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const { results = [] } = await db
+    .prepare(
+      `SELECT DISTINCT substr(seen_at, 1, 10) AS day
+       FROM security_events WHERE seen_at < ?1
+       ORDER BY day`,
+    )
+    .bind(`${today}T00:00:00.000Z`)
+    .all();
+  const archived = [];
+  const failed = [];
+  const keys = [];
+  let uploads = 0;
+  for (const row of results) {
+    const day = row.day;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const key = securityArchiveKey(day);
+    const { start, end } = dayBounds(day);
+    try {
+      const rowCount = await countSecurityDay(db, start, end);
+      if (rowCount <= 0) {
+        archived.push(day);
+        keys.push(key);
+        continue;
+      }
+      if (typeof bucket.head === "function") {
+        const existing = await bucket.head(key);
+        if (archiveHeadMatches(existing, rowCount)) {
+          keys.push(key);
+          archived.push(day);
+          continue;
+        }
+      }
+      if (uploads >= ARCHIVE_MAX_DAYS_PER_RUN) continue;
+      uploads++;
+      const gzipBytes = await gzipSecurityDay(db, start, end);
+      const putRes = await bucket.put(key, gzipBytes, {
+        httpMetadata: { contentType: "application/x-ndjson", contentEncoding: "gzip" },
+        customMetadata: { row_count: String(rowCount), day },
+      });
+      if (!putRes) throw new Error(`R2 put returned no result for ${key}`);
+      if (typeof bucket.head === "function") {
+        const stored = await bucket.head(key);
+        if (!archiveHeadMatches(stored, rowCount)) throw new Error(`R2 archive verification failed for ${key}`);
+      }
+      keys.push(key);
+      archived.push(day);
+    } catch (err) {
+      failed.push(day);
+      console.error("mcp-status: security archive failed for", day, err instanceof Error ? err.message : String(err));
+    }
+  }
+  return { bound: true, archived, failed, keys };
+}
