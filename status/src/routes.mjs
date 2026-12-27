@@ -33,6 +33,7 @@ import { buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
 import { MAP_JS, renderMap } from "./map-page.mjs";
 import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
 import { isValidSlug } from "./slug.mjs";
@@ -295,7 +296,7 @@ function parseFeedCursor(url) {
 
 // --- router ------------------------------------------------------------------------
 
-export async function route(request, env, { now = () => Date.now() } = {}) {
+export async function route(request, env, { now = () => Date.now(), registryLookup } = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
@@ -453,6 +454,17 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       }),
     });
   }
+  if (path === "/status/api/provenance.json") {
+    const parsed = parseProvenanceQuery(url);
+    if (parsed.error) {
+      return json(
+        { error: parsed.error, message: parsed.message, ...(parsed.max ? { max: parsed.max } : {}) },
+        { status: parsed.status, maxAge: 0 },
+      );
+    }
+    const result = await queryProvenance(db, parsed, nowMs, registryLookup ? { registryLookup } : undefined);
+    return json(result.body, { status: result.status, maxAge: result.maxAge ?? CACHE_TTL.api });
+  }
   let m = /^\/status\/api\/([a-z0-9-]+)\.json$/.exec(path);
   if (m) {
     if (!isValidSlug(m[1])) return json({ error: "not_found" }, { status: 404, maxAge: 60 });
@@ -559,6 +571,7 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   let cachePath = url.pathname;
   if (url.pathname.startsWith("/status/feeds/")) cachePath = `${url.pathname}${feedCacheSuffix(url, nowMs)}`;
   else if (url.pathname === "/status/api/summary.json") cachePath = `${url.pathname}${summaryCacheSuffix(url)}`;
+  else if (url.pathname === "/status/api/provenance.json") cachePath = `${url.pathname}${provenanceCacheSuffix(url)}`;
   const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cache && (method === "GET" || method === "HEAD");
   try {
@@ -581,4 +594,4 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   }
 }
 
-export { displayName };
+export { displayName, provenanceCacheSuffix };

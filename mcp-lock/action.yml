@@ -1,0 +1,40 @@
+name: "mcp-lock Check"
+description: "Verify pinned remote MCP server provenance against mcp.nodewright.com and fail CI on silent tool, auth, or repo-owner drift."
+inputs:
+  lockfile:
+    description: "Path to mcp-lock.json"
+    required: false
+    default: "mcp-lock.json"
+  api-url:
+    description: "Provenance API base URL"
+    required: false
+    default: "https://mcp.nodewright.com"
+  node-version:
+    description: "Node.js version to use (18+)"
+    required: false
+    default: "20"
+  json:
+    description: "Emit JSON report output (true or false)"
+    required: false
+    default: "false"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Run mcp-lock check
+      shell: bash
+      env:
+        MCP_LOCK_FILE: ${{ inputs.lockfile }}
+        MCP_LOCK_API: ${{ inputs.api-url }}
+        MCP_LOCK_JSON: ${{ inputs.json }}
+      run: |
+        args=("check" "--lockfile" "$MCP_LOCK_FILE" "--api" "$MCP_LOCK_API")
+        if [ "$MCP_LOCK_JSON" = "true" ]; then
+          args+=("--json")
+        fi
+        node "${{ github.action_path }}/bin/mcp-lock.mjs" "${args[@]}"
