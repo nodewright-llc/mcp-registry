@@ -4,6 +4,7 @@
 // columns (security_flags_json, security_checked_at) or security_events.
 
 import { ORIGIN } from "./config.mjs";
+import { safeHttpsUrl } from "./daily.mjs";
 import { UNTRUSTED_THIRD_PARTY_LABEL, repoOwnerMismatch } from "./core-bridge.mjs";
 import { OPTOUT_HOST_SQL, getOptouts } from "./db.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -42,7 +43,7 @@ export async function defaultRegistryLookup(serverName) {
   }
 }
 
-async function loadCurrentRemoteKeys(serverNames, lookup) {
+async function loadCurrentRemoteKeys(serverNames, lookup, repoByServer = new Map()) {
   const out = new Map();
   await Promise.all(
     serverNames.map(async (name) => {
@@ -53,6 +54,12 @@ async function loadCurrentRemoteKeys(serverNames, lookup) {
       }
       const server = entry && typeof entry === "object" && entry.server && typeof entry.server === "object" ? entry.server : entry;
       const official = entry?._meta?.["io.modelcontextprotocol.registry/official"];
+      // Repository metadata from the same live registry record, so an owner
+      // change is visible before the next daily sync updates D1.
+      if (server && typeof server === "object" && "repository" in server) {
+        const liveRepo = typeof server.repository?.url === "string" ? server.repository.url : null;
+        repoByServer.set(name, { known: true, url: liveRepo });
+      }
       const keys = new Set();
       if (official?.status === "deleted") {
         out.set(name, keys);
@@ -66,6 +73,12 @@ async function loadCurrentRemoteKeys(serverNames, lookup) {
     }),
   );
   return out;
+}
+
+function withLiveRepository(server, repoByServer) {
+  const live = repoByServer.get(server.name);
+  if (!live?.known) return server;
+  return { ...server, repository_url: safeHttpsUrl(live.url) };
 }
 
 function onlyCurrentRemotes(remotes, currentKeys) {
@@ -449,6 +462,7 @@ function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, 
 
 export async function queryProvenance(db, parsed, nowMs, { registryLookup = defaultRegistryLookup } = {}) {
   const generatedAt = new Date(nowMs).toISOString();
+  const repoByServer = new Map();
   const [optouts, watchState] = await Promise.all([getOptouts(db), toolWatchReady(db)]);
   const hasToolWatch = Boolean(watchState?.watch);
 
@@ -460,10 +474,10 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
     const [remotesMap, changesMap, currentKeys] = await Promise.all([
       loadRemotesForServers(db, [server.name], hasToolWatch),
       loadRecentChangesForServers(db, [server.name], optouts, hasToolWatch),
-      server.opted_out ? Promise.resolve(new Map()) : loadCurrentRemoteKeys([server.name], registryLookup),
+      server.opted_out ? Promise.resolve(new Map()) : loadCurrentRemoteKeys([server.name], registryLookup, repoByServer),
     ]);
     const record = serializeProvenance(
-      server,
+      withLiveRepository(server, repoByServer),
       server.opted_out ? [] : onlyCurrentRemotes(remotesMap.get(server.name) ?? [], currentKeys.get(server.name)),
       changesMap.get(server.name) ?? [],
       optouts,
@@ -504,7 +518,7 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
       }
       const [remotesMap, currentKeys] = await Promise.all([
         loadRemotesForServers(db, [candidate.server.name], hasToolWatch),
-        loadCurrentRemoteKeys([candidate.server.name], registryLookup),
+        loadCurrentRemoteKeys([candidate.server.name], registryLookup, repoByServer),
       ]);
       const current = onlyCurrentRemotes(remotesMap.get(candidate.server.name) ?? [], currentKeys.get(candidate.server.name));
       const matchedKey = remoteKey(candidate.matchedUrl);
@@ -523,7 +537,7 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
       ? new Map()
       : await loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch);
     const record = serializeProvenance(
-      found.server,
+      withLiveRepository(found.server, repoByServer),
       currentRemotes,
       changesMap.get(found.server.name) ?? [],
       optouts,
@@ -549,11 +563,11 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
   const [remotesMap, changesMap, currentKeys] = await Promise.all([
     loadRemotesForServers(db, names, hasToolWatch),
     loadRecentChangesForServers(db, names, optouts, hasToolWatch),
-    loadCurrentRemoteKeys(lookupNames, registryLookup),
+    loadCurrentRemoteKeys(lookupNames, registryLookup, repoByServer),
   ]);
   const records = matched.map((s) =>
     serializeProvenance(
-      s,
+      withLiveRepository(s, repoByServer),
       s.opted_out ? [] : onlyCurrentRemotes(remotesMap.get(s.name) ?? [], currentKeys.get(s.name)),
       changesMap.get(s.name) ?? [],
       optouts,

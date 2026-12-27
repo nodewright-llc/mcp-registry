@@ -1,6 +1,7 @@
 // Deterministic mcp-lock.json serializer and strict validator.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { validatePublicRemoteUrl } from "./discover.mjs";
 
 export const LOCKFILE_VERSION = 1;
 export const DEFAULT_LOCKFILE = "mcp-lock.json";
@@ -12,11 +13,21 @@ export class LockfileError extends Error {
   }
 }
 
+function safePinnedUrl(record) {
+  const url = record.remote_url ?? null;
+  if (url === null) return null;
+  const check = validatePublicRemoteUrl(url);
+  if (!check.ok) {
+    throw new LockfileError(`Refusing to pin server "${record.id}": its remote URL is not safe to store (${check.reason}).`);
+  }
+  return url;
+}
+
 export function toPinnedEntry(record) {
   return {
     id: record.id,
     slug: record.slug,
-    remote_url: record.remote_url ?? null,
+    remote_url: safePinnedUrl(record),
     repo_url: record.repo_url ?? null,
     official: Boolean(record.official),
     repo_owner_mismatch: Boolean(record.repo_owner_mismatch),
