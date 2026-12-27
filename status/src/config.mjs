@@ -64,7 +64,8 @@ export const OPTOUT_RECHECK_MS = 24 * HOUR;
 export const BREAKER_FAILURE_RATIO = 0.3;
 export const BREAKER_MIN_SAMPLE = 5;
 
-// Retention.
+// Retention. `daily` rollups and `tool_changes` are kept permanently.
+// DAILY_RETENTION_DAYS is the feed lookback cap, not a prune window.
 export const CHECKS_RETENTION_DAYS = 8;
 export const DAILY_RETENTION_DAYS = 90;
 export const RUNS_RETENTION_DAYS = 8;
@@ -85,7 +86,7 @@ export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 1000;
 export const DISCOVER_SPREAD_MS = 24 * HOUR;
 
 // Keep the newest tool-list snapshots per remote so a flapping list cannot
-// grow D1 without bound. Daily prune deletes older rows.
+// grow D1 without bound. Quiet remotes keep their remaining snapshots.
 export const TOOL_SNAPSHOTS_PER_REMOTE = 3;
 
 // /status/api/summary.json paging.

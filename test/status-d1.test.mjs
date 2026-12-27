@@ -9,12 +9,14 @@ import test from "node:test";
 
 import {
   CANDIDATE_POOL,
+  CHECKS_RETENTION_DAYS,
   DISCOVER_BACKFILL_MAX_PAGES,
   DISCOVER_RECENT_MAX_PAGES,
   DISCOVERY_MAX_NEW_SERVERS_PER_DAY,
   DISCOVERY_REMOTE_CAP,
   MAX_PROBES_PER_RUN,
   MAX_TRACKED_REMOTES,
+  RUNS_RETENTION_DAYS,
   STATUS_USER_AGENT,
   SUMMARY_MAX_PAGE_SIZE,
   SUMMARY_PAGE_SIZE,
@@ -22,7 +24,7 @@ import {
   TOOL_SNAPSHOTS_PER_REMOTE,
 } from "../status/src/config.mjs";
 import { DAILY_CRON, DISCOVERY_CRON, PROBE_CRON, scheduled } from "../status/src/cron.mjs";
-import { discoverServers, runDaily, runDiscoverySlice, syncRegistry } from "../status/src/daily.mjs";
+import { discoverServers, maintenanceStatements, runDaily, runDiscoverySlice, syncRegistry } from "../status/src/daily.mjs";
 import { isIndexable } from "../status/src/db.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { runProbeCycle } from "../status/src/scheduler.mjs";
@@ -484,8 +486,64 @@ test("daily rollup computes checks, ok and p50 per remote per day, and prunes ol
   const row = d.raw.prepare("SELECT * FROM daily WHERE day = '2026-12-11'").get();
   assert.deepEqual({ ...row }, { remote_id: 1, day: "2026-12-11", checks: 5, ok: 4, p50_latency_ms: 200 });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * HOUR)).n, 0);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM daily WHERE day = '2026-08-01'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM daily WHERE day = '2026-08-01'").get().n, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 0);
+});
+
+test("maintenance keeps daily, tool_changes and quiet snapshots past 90 days", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "keep/live", slug: "keep--live", remotes: ["https://keep-live.example.com/mcp"] });
+  addServer(d, { name: "keep/quiet", slug: "keep--quiet", remotes: ["https://keep-quiet.example.com/mcp"] });
+  addServer(d, { name: "hide/out", slug: "hide--out", remotes: ["https://hide-out.example.com/mcp"] });
+  const liveId = d.raw.prepare("SELECT id FROM remotes WHERE server_name = 'keep/live'").get().id;
+  const quietId = d.raw.prepare("SELECT id FROM remotes WHERE server_name = 'keep/quiet'").get().id;
+  const hideId = d.raw.prepare("SELECT id FROM remotes WHERE server_name = 'hide/out'").get().id;
+  const now = T0;
+  const oldMs = now - 120 * 24 * HOUR;
+  const oldIso = iso(oldMs);
+  const oldDay = oldIso.slice(0, 10);
+  d.raw.prepare("INSERT INTO daily (remote_id, day, checks, ok) VALUES (?, ?, 4, 4)").run(liveId, oldDay);
+  d.raw
+    .prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (?, ?, 'oauth', 401, 40, 1)")
+    .run(liveId, iso(now - (CHECKS_RETENTION_DAYS + 1) * 24 * HOUR));
+  d.raw
+    .prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (?, ?, 'oauth', 401, 40, 1)")
+    .run(liveId, iso(now - (CHECKS_RETENTION_DAYS - 1) * 24 * HOUR));
+  d.raw
+    .prepare("INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited) VALUES (?, ?, 0, 0, 0, 0, 0)")
+    .run(iso(now - (RUNS_RETENTION_DAYS + 1) * 24 * HOUR), iso(now - (RUNS_RETENTION_DAYS + 1) * 24 * HOUR));
+  d.raw
+    .prepare("INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited) VALUES (?, ?, 0, 0, 0, 0, 0)")
+    .run(iso(now - (RUNS_RETENTION_DAYS - 1) * 24 * HOUR), iso(now - (RUNS_RETENTION_DAYS - 1) * 24 * HOUR));
+  const insertChange = d.raw.prepare(
+    `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, list_hash, tool_count)
+     VALUES (?, ?, ?, '2026-07-28', 'added', 'alpha', ?, 'aa', 1)`,
+  );
+  insertChange.run(liveId, "keep/live", oldIso, "a".repeat(64));
+  insertChange.run(hideId, "hide/out", oldIso, "b".repeat(64));
+  const insertSnap = d.raw.prepare(
+    "INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json) VALUES (?, ?, ?, '2026-07-28', 1, ?, '[]')",
+  );
+  insertSnap.run(liveId, "keep/live", oldIso, "flap-old");
+  insertSnap.run(liveId, "keep/live", iso(oldMs + HOUR), "flap-mid");
+  insertSnap.run(liveId, "keep/live", iso(oldMs + 2 * HOUR), "flap-new");
+  insertSnap.run(liveId, "keep/live", iso(oldMs + 3 * HOUR), "flap-newest");
+  insertSnap.run(quietId, "keep/quiet", oldIso, "quiet-baseline");
+  insertSnap.run(hideId, "hide/out", oldIso, "opted-old");
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('hide-out.example.com', ?)").run(iso(now));
+  await d.batch(maintenanceStatements(d, now));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM daily WHERE day = ?").get(oldDay).n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes WHERE server_name = 'keep/live'").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes WHERE server_name = 'hide/out'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(now - CHECKS_RETENTION_DAYS * 24 * HOUR)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs WHERE started_at < ?").get(iso(now - RUNS_RETENTION_DAYS * 24 * HOUR)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 1);
+  const liveSnaps = d.raw.prepare("SELECT list_hash FROM tool_snapshots WHERE remote_id = ? ORDER BY checked_at DESC, id DESC").all(liveId).map((r) => r.list_hash);
+  assert.equal(TOOL_SNAPSHOTS_PER_REMOTE, 3);
+  assert.deepEqual(liveSnaps, ["flap-newest", "flap-new", "flap-mid"]);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM tool_snapshots WHERE remote_id = ?").get(quietId).list_hash, "quiet-baseline");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(hideId).n, 0);
 });
 
 test("the daily indexable recompute matches isIndexable()", { skip }, async () => {

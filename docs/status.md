@@ -92,8 +92,8 @@ live status in structured data.
 ## Data kept
 
 `checks` (raw results, plus the list hash, tool count and protocol version
-when a list was read) for 8 days, `daily` rollups for 90 days, `runs` for
-8 days, tool-list change events for 90 days, and the newest 3 tool-list
+when a list was read) for 8 days, `daily` rollups permanently, `runs` for
+8 days, tool-list change events permanently, and the newest 3 tool-list
 snapshots per remote. No cookies, no
 tracking scripts, no visitor counts, no raw IP addresses. Each tool has
 five SHA-256 hashes: name and title together, description, input schema,

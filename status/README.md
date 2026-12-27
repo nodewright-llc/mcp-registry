@@ -73,7 +73,7 @@ request cap. The batch of 80 checks uses that limit.
 | D1 bound parameters / query | 100 | One JSON parameter per write |
 | D1 rows written / month | 50,000,000 | One status update per checked remote. Tool snapshots and changes are a second batch |
 | D1 rows read / month | 25,000,000,000 | Pages cached; feeds cached 60 s |
-| D1 storage | 5 GB | Daily prune keeps 8 days of checks, 90 days of rollups, and the newest 3 tool snapshots per remote |
+| D1 storage | 5 GB | Daily prune keeps 8 days of checks and runs, keeps `daily` rollups and tool-list change events permanently, and keeps the newest 3 tool snapshots per remote |
 
 At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch and the
 every-minute probe cron are what let the directory cover the reachable public

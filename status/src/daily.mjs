@@ -10,7 +10,6 @@ import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registry
 import { registryStatus, tierFor } from "./classify.mjs";
 import {
   CHECKS_RETENTION_DAYS,
-  DAILY_RETENTION_DAYS,
   DISCOVER_BACKFILL_MAX_PAGES,
   DISCOVER_RECENT_MAX_PAGES,
   DISCOVER_SPREAD_MS,
@@ -86,14 +85,10 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
   }
   statements.push(
     db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString()),
-    db.prepare("DELETE FROM daily WHERE day < ?1").bind(isoDay(nowMs - DAILY_RETENTION_DAYS * DAY_MS)),
     db.prepare("DELETE FROM runs WHERE started_at < ?1").bind(new Date(nowMs - RUNS_RETENTION_DAYS * DAY_MS).toISOString()),
   );
   if (toolWatch) {
-    const old = new Date(nowMs - DAILY_RETENTION_DAYS * DAY_MS).toISOString();
     statements.push(
-      db.prepare("DELETE FROM tool_changes WHERE seen_at < ?1").bind(old),
-      db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(old),
       db.prepare(PRUNE_TOOL_SNAPSHOTS_SQL).bind(TOOL_SNAPSHOTS_PER_REMOTE),
       db.prepare(PURGE_OPTED_OUT_CHANGES_SQL),
       db.prepare(PURGE_OPTED_OUT_SNAPSHOTS_SQL),
