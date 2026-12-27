@@ -9,6 +9,7 @@ export {
   isTestOrTemplateName,
   officialVendorsOf,
   publisherOf,
+  repoOwnerMismatch,
   registryFetch,
   setPackageVersion,
   toListRelease,

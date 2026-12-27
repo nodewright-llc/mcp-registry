@@ -6,8 +6,8 @@
 // times, so <= 15 fetches).
 
 import { blockedReason } from "../../lib/health.mjs";
-import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, serverOf, toListRelease } from "./core-bridge.mjs";
-import { registryStatus, tierFor } from "./classify.mjs";
+import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, repoOwnerMismatch, serverOf, toListRelease } from "./core-bridge.mjs";
+import { registryStatus, tierFor, TIER2_MAX_AGE_DAYS } from "./classify.mjs";
 import {
   CHECKS_RETENTION_DAYS,
   DISCOVER_BACKFILL_MAX_PAGES,
@@ -206,8 +206,8 @@ SELECT json_extract(value, '$.name'), json_extract(value, '$.slug'), json_extrac
        json_extract(value, '$.meta_updated_at')
 FROM json_each(?1)`;
 
-export function vendorKeysText(name) {
-  const keys = officialVendorsOf(name);
+export function vendorKeysText(name, repositoryUrl) {
+  const keys = officialVendorsOf(name, repositoryUrl);
   return keys.length ? `,${keys.join(",")},` : "";
 }
 
@@ -215,12 +215,13 @@ export function vendorKeysText(name) {
 export function metadataOf(item) {
   const release = toListRelease(item);
   const publisher = publisherOf(release.name);
-  const vendorKeys = vendorKeysText(release.name);
+  const vendorKeys = vendorKeysText(release.name, serverOf(item).repository?.url);
   return {
     name: release.name,
     title: release.title,
     description: release.description,
     publisher: capText(publisher ? publisher.label : null),
+    ...(release.repoOwnerMatch === false && { repoOwnerMatch: false }),
     official: vendorKeys ? 1 : 0,
     vendor_keys: vendorKeys,
     version: release.version,
@@ -267,7 +268,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
   const [metaRows, serverRows, remoteRows, remoteCount] = await Promise.all([
     db.prepare("SELECT key, value FROM meta WHERE key IN ('sync_updated_since', 'sync_cursor')").all(),
-    db.prepare("SELECT name, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, removed_at, meta_updated_at FROM servers").all(),
+    db.prepare("SELECT name, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, removed_at, meta_updated_at, tier FROM servers").all(),
     db.prepare("SELECT server_name, url FROM remotes").all(),
     db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
   ]);
@@ -279,6 +280,8 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   let remotesLeft = MAX_TRACKED_REMOTES - (remoteCount?.n ?? 0);
 
   const updates = [];
+  const tierDemotions = [];
+  const tierRestorations = [];
   const newRemotes = [];
   let pages = 0;
   let done = false;
@@ -301,6 +304,21 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
           removed_at: removedAt,
           meta_updated_at: new Date(nowMs).toISOString(),
         });
+      }
+      // Tier 1 is the official monitoring tier. A server whose repository now
+      // belongs to a different GitHub owner is no longer official, so it
+      // loses tier 1 and takes the tier discovery would give it (2 or 3).
+      if (current.tier === 1 && m.repoOwnerMatch === false) {
+        const tier = tierFor(item, nowMs);
+        tierDemotions.push({ name, tier: tier === 2 ? 2 : 3 });
+      } else if (
+        current.tier !== 1 && m.official === 1 && !m.deleted && m.repoOwnerMatch !== false
+        && repoOwnerMismatch(name, current.repository_url)
+      ) {
+        // The stored repository belonged to a different owner and now matches
+        // again, so an official server gets tier 1 eligibility back. The
+        // capacity pass afterwards still enforces the tier 1 probe budget.
+        tierRestorations.push({ name, tier: 1 });
       }
       if (!m.deleted) {
         for (const r of m.remotes) {
@@ -326,6 +344,18 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
 
   const statements = [];
   if (updates.length) statements.push(db.prepare(UPDATE_META_SQL).bind(JSON.stringify(updates)));
+  if (tierDemotions.length) {
+    statements.push(
+      db.prepare(`UPDATE servers SET tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name') AND servers.tier = 1`)
+        .bind(JSON.stringify(tierDemotions)),
+    );
+  }
+  if (tierRestorations.length) {
+    statements.push(
+      db.prepare(`UPDATE servers SET tier = 1 FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name') AND servers.tier <> 1`)
+        .bind(JSON.stringify(tierRestorations)),
+    );
+  }
   // INSERT OR IGNORE: remotes already tracked (same server and URL) are untouched.
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
   statements.push(
@@ -566,6 +596,41 @@ async function pruneSecurityEvents(db, bucket, nowMs) {
   }
 }
 
+
+// The incremental sync only sees servers the registry reports as updated, so a
+// stored server whose repository owner differs from its namespace owner would
+// keep its official badge and tier 1 until its upstream metadata changes.
+// Re-check every stored row from its saved repository_url on each daily run.
+export async function reclassifyStoredOwnerMismatches(db, nowMs) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT s.name, s.repository_url, s.title, s.description, s.registry_updated_at, s.tier, s.official, s.vendor_keys,
+              EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = s.name) AS has_remotes
+       FROM servers s
+       WHERE s.name LIKE 'io.github.%' AND s.repository_url IS NOT NULL`,
+    )
+    .all();
+  const updates = [];
+  for (const row of results) {
+    if (!repoOwnerMismatch(row.name, row.repository_url)) continue;
+    let tier = row.tier;
+    if (tier === 1) {
+      const updated = Date.parse(row.registry_updated_at ?? "");
+      const fresh = Number.isFinite(updated) && nowMs - updated <= TIER2_MAX_AGE_DAYS * 24 * 3600_000;
+      const tier2 = row.has_remotes && fresh && row.repository_url && (row.title || row.description) && !isTestOrTemplateName(row.name);
+      tier = tier2 ? 2 : 3;
+    }
+    if (row.official !== 0 || row.vendor_keys !== "" || tier !== row.tier) updates.push({ name: row.name, tier });
+  }
+  if (updates.length) {
+    await db
+      .prepare(`UPDATE servers SET official = 0, vendor_keys = '', tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name')`)
+      .bind(JSON.stringify(updates))
+      .run();
+  }
+  return updates.length;
+}
+
 export async function runDaily(db, options = {}) {
   const nowMs = (options.now ?? (() => Date.now()))();
   let sync = null;
@@ -614,6 +679,7 @@ export async function runDaily(db, options = {}) {
       console.error("mcp-status: security archive failed:", err instanceof Error ? err.message : String(err));
     }
   }
+  await reclassifyStoredOwnerMismatches(db, nowMs);
   await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },

@@ -4,7 +4,7 @@
 // test/sample/demo/example/template name; 3 = other trackable remotes
 // (long-tail / newly discovered / unverified); otherwise null.
 
-import { isTestOrTemplateName, officialVendorsOf, toListRelease } from "./core-bridge.mjs";
+import { isTestOrTemplateName, toListRelease } from "./core-bridge.mjs";
 import { metadataOf } from "./daily.mjs";
 
 export const TIER2_MAX_AGE_DAYS = 180;
@@ -18,7 +18,7 @@ export function registryStatus(item) {
 export function tierFor(item, nowMs) {
   const m = metadataOf(item);
   if (!m.name || m.deleted || m.remotes.length === 0) return null;
-  if (officialVendorsOf(m.name).length > 0) return 1;
+  if (m.official) return 1;
   if (isTestOrTemplateName(m.name)) return null;
   const updated = Date.parse(m.registry_updated_at ?? "");
   const fresh = Number.isFinite(updated) && nowMs - updated <= TIER2_MAX_AGE_DAYS * 24 * 3600_000;
