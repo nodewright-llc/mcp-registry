@@ -75,7 +75,6 @@ body:where(.map) a{color:var(--mint)}
   @keyframes slide{from{transform:translateX(100%)}}
 }
 @media(max-width:760px){
-  body.map{padding:12px}
   .view-tabs::after{display:none}
   .map-bar{position:static}
   .map h1{width:100%}

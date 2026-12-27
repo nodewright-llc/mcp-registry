@@ -66,15 +66,9 @@ footer{margin-top:3rem;border-top:1px solid #ddd;padding-top:1rem;font-size:.8re
 .view-tabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);padding:6px 0 8px;margin-bottom:-1px;font-size:13px;text-decoration:none}
 .view-tabs a[aria-current]{color:#eef3fa;border-bottom-color:var(--mint)}
 .view-tabs a:hover{background:none;color:#eef3fa}
+.map .btn{display:inline-block;text-decoration:none}
+.map .muted{font-size:.9rem}
 `;
-
-const LEGACY_CSS = `.box{border:1px solid #d6d6d6;border-radius:8px;padding:.8rem 1rem;margin:1.2rem 0}
-.btn{display:inline-block;margin:.2rem .4rem .2rem 0;padding:.35rem .8rem;border-radius:6px;background:#0b57d0;color:#fff;text-decoration:none;font-size:.9rem}
-.muted{color:#555;font-size:.9rem}.tiles{display:flex;flex-wrap:wrap;gap:.6rem}.tile{border:1px solid #ddd;border-radius:8px;padding:.5rem .9rem;min-width:7rem}
-.tile b{display:block;font-size:1.4rem}nav.crumbs{font-size:.9rem}
-@media (prefers-color-scheme:dark){body{background:#121212;color:#e8e8e8}a{color:#8ab4f8}code,pre{background:#222}th,td{border-color:#333}.box,.tile{border-color:#333}.muted,footer{color:#aaa}}
-.s{display:inline-block;padding:.05rem .5rem;border-radius:1rem;font-size:.85rem;font-weight:600}
-.s-up{background:#e3f6e8;color:#0d5c24}.s-degraded{background:#fff4d6;color:#6b4b00}.s-down{background:#fde5e5;color:#8a1c1c}.s-unknown,.s-blocked{background:#eee;color:#444}`;
 
 export const DISCLAIMER = [
   "Status reflects automated checks from Cloudflare's network and may be wrong.",
@@ -122,7 +116,7 @@ export function layout(head, body) {
 <meta name="twitter:title" content="${attr(head.title)}">
 <meta name="twitter:description" content="${attr(head.description)}">
 <meta name="twitter:image" content="${attr(OG_IMAGE)}">
-<style>${CSS}${head.bodyClass === "overview" ? "" : LEGACY_CSS}</style>
+<style>${CSS}</style>
 ${head.extraCss ? `<style>${head.extraCss}</style>` : ""}
 ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 </head>
