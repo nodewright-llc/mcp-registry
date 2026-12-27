@@ -174,8 +174,8 @@ export async function archiveCompletedChecks(db, bucket, nowMs) {
         continue;
       }
       if (uploads >= ARCHIVE_MAX_DAYS_PER_RUN) continue;
-      const stored = await uploadDay(db, bucket, day, info);
       uploads++;
+      const stored = await uploadDay(db, bucket, day, info);
       keys.push(stored.key);
       archived.push(day);
     } catch (err) {

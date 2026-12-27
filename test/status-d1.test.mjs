@@ -2658,6 +2658,26 @@ test("already archived days do not starve later uploads past the 7-day cap", { s
   for (const day of days) assert.ok(bucket.store.has(`checks/2026/12/${day}.ndjson.gz`), day);
 });
 
+test("failed R2 uploads still count toward the 7-day cap", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "out/x", slug: "out--x", remotes: ["https://outage.example.com/mcp"] });
+  const insert = d.raw.prepare(
+    "INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'open', 200, 40, 1)",
+  );
+  for (let i = 2; i <= 11; i++) insert.run(`2026-12-${String(i).padStart(2, "0")}T04:00:00.000Z`);
+  const bucket = mockArchiveBucket({ fail: true });
+  const out = await runDaily(d, {
+    now: () => Date.parse("2026-12-12T03:17:00.000Z"),
+    fetchPage: async () => ({ servers: [] }),
+    archiveBucket: bucket,
+  });
+  assert.equal(bucket.puts.length, 7);
+  assert.equal(out.archive.failed, 7);
+  assert.equal(out.archive.archived, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 10);
+  assert.equal(bucket.store.size, 0);
+});
+
 test("a failed status batch does not advance remotes.state without a state_transitions row", { skip }, async () => {
   const d = db();
   addServer(d, { name: "atom/tr", slug: "atom--tr", remotes: ["https://atom-tr.example.com/mcp"] });
