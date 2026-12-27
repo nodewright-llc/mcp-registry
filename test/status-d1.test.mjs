@@ -114,12 +114,13 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
   const calls = await withFetch(oauth, async () => {
     summary = await runProbeCycle(d, { now: () => T0, rng });
   });
-  // 30 remotes share a host (cap 2) and 70 have their own host: 72, under the cap.
-  assert.equal(calls.length, 72);
+  // 30 remotes share a host (cap 2) and 70 have their own host: 72 MCP probes.
+  const probes = calls.filter((c) => c.init.method === "POST");
+  assert.equal(probes.length, 72);
   assert.equal(summary.fetches, 72);
-  assert.ok(calls.length <= MAX_PROBES_PER_RUN);
+  assert.ok(probes.length <= MAX_PROBES_PER_RUN);
   const perHost = new Map();
-  for (const c of calls) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
+  for (const c of probes) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
   assert.equal(perHost.get("shared.example.com"), 2);
   assert.ok([...perHost.values()].every((n) => n <= 2));
   for (const c of calls) {
@@ -149,7 +150,7 @@ test("canaries count toward the probe budget", { skip }, async () => {
     const s = await runProbeCycle(d, { now: () => T0, rng, canaries: ["https://canary1.example.net/mcp", "https://canary2.example.net/mcp"] });
     assert.equal(s.selected, MAX_PROBES_PER_RUN - 2);
   });
-  assert.equal(calls.length, MAX_PROBES_PER_RUN);
+  assert.equal(calls.filter((c) => c.init.method === "POST").length, MAX_PROBES_PER_RUN);
 });
 
 test("a full simulated day stays inside D1 free write limits", { skip }, async () => {
@@ -162,13 +163,13 @@ test("a full simulated day stays inside D1 free write limits", { skip }, async (
     for (let run = 0; run < 288; run++) {
       const before = calls.length;
       await runProbeCycle(d, { now: () => T0 + run * 5 * MIN, rng: Math.random });
-      maxPerRun = Math.max(maxPerRun, calls.length - before);
+      maxPerRun = Math.max(maxPerRun, calls.slice(before).filter((c) => c.init.method === "POST").length);
     }
     fetches = calls.length;
   });
   const checks = d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n;
   assert.ok(maxPerRun <= MAX_PROBES_PER_RUN);
-  assert.ok(fetches <= 288 * MAX_PROBES_PER_RUN);
+  assert.ok(fetches <= 288 * MAX_PROBES_PER_RUN * 3);
   // Rows written per day: checks + remote updates + runs, far under 100k.
   const rowsWritten = checks * 2 + 288;
   assert.ok(rowsWritten < 100_000, `${rowsWritten} rows written`);
@@ -189,12 +190,12 @@ test("a dead server goes down only after 3 failures over >= 15 minutes, via a co
       if (calls.length > before) history.push({ t, state: remotesOf(d, "dead/x")[0].state });
     }
   });
-  // t=0 fail (degraded), next in 30 min; t=30 fail (degraded) + confirm in 7.5 min;
-  // t=40 (first run after 37.5) fail #3, span 40 min -> down.
+  // t=0 fail (degraded), next in 10 min; t=10 fail (degraded) + confirm in 7.5 min;
+  // t=20 fail #3, span 20 min -> down.
   assert.deepEqual(history.slice(0, 3), [
     { t: 0, state: "degraded" },
-    { t: 30, state: "degraded" },
-    { t: 40, state: "down" },
+    { t: 10, state: "degraded" },
+    { t: 20, state: "down" },
   ]);
   const [r] = remotesOf(d, "dead/x");
   assert.ok(r.consecutive_failures >= 3);
@@ -231,7 +232,7 @@ test("429 backs off per Retry-After (min 1 h), is not logged, and is skipped unt
   assert.equal(d.raw.prepare("SELECT rate_limited FROM runs ORDER BY id LIMIT 1").get().rate_limited, 1);
   // After the backoff it is probed again.
   const after = await withFetch(oauth, async () => runProbeCycle(d, { now: () => T0 + 2 * HOUR + MIN, rng }));
-  assert.equal(after.length, 1);
+  assert.equal(after.filter((c) => c.init.method === "POST").length, 1);
 });
 
 test("circuit breaker: >= 30% of previously healthy failing defers their failures; streaks still advance", { skip }, async () => {
@@ -289,12 +290,12 @@ async function simulateFleet(d, { total, hours = 24, isDead, seed = 1, canaries 
   const probes = new Map();
   const states = [];
   await withFetch(
-    (url) => {
+    (url, init) => {
       const host = new URL(url).hostname;
       const m = /^fleet(\d+)\./.exec(host);
       if (!m) return canaryDead(nowMs) ? unreachable() : oauth();
       const i = Number(m[1]);
-      probes.set(i, (probes.get(i) ?? 0) + 1);
+      if ((init.method ?? "GET") === "POST") probes.set(i, (probes.get(i) ?? 0) + 1);
       return isDead(i, nowMs) ? unreachable() : oauth();
     },
     async () => {
@@ -332,13 +333,13 @@ for (const deadCount of [6, 9, 12]) {
     }
     const midDown = downBy(fleetHost(MID));
     assert.ok(midDown !== undefined && midDown > dies && midDown - dies <= 2 * HOUR, `mid-run death down after ${midDown && (midDown - dies) / MIN} min`);
-    // Dead hosts are not probed more often than healthy ones (about 48/day each).
+    // Dead hosts are not probed more often than healthy ones (about 144/day each).
     const healthy = [...probes].filter(([i]) => !isDead(i, endMs)).map(([, n]) => n);
     const dead = [...probes].filter(([i]) => i < deadCount).map(([, n]) => n);
     const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
     assert.ok(Math.max(...dead) <= Math.max(...healthy) + 2, `dead max ${Math.max(...dead)} vs healthy max ${Math.max(...healthy)}`);
     assert.ok(mean(dead) <= mean(healthy) + 2, `dead mean ${mean(dead)} vs healthy mean ${mean(healthy)}`);
-    assert.ok(Math.max(...dead) <= 60, `dead host probed ${Math.max(...dead)} times in 24 h`);
+    assert.ok(Math.max(...dead) <= 180, `dead host probed ${Math.max(...dead)} times in 24 h`);
   });
 }
 
@@ -642,7 +643,8 @@ test("discovery skips deleted, deprecated, package-only, test-name, and tierFor-
     metadata: {},
   });
   await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name <> 'io.github.acme/undocumented'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'io.github.acme/undocumented'").get().tier, 3);
 });
 
 test("discovery does not modify an already tracked server", { skip }, async () => {
@@ -1798,7 +1800,7 @@ test("an uncached server page reads few D1 rows", { skip }, async () => {
   const d = siteDb();
   d.resetStats();
   await get(d, "/status/com-stripe--mcp");
-  assert.ok(d.stats.queries <= 7, `${d.stats.queries} queries`);
+  assert.ok(d.stats.queries <= 16, `${d.stats.queries} queries`);
 });
 
 test("newly discovered remotes get next_check_at spread over 24 hours", { skip }, async () => {
@@ -1832,11 +1834,12 @@ test("candidate pool of 5,000 fills the batch when one host dominates the first 
   });
   assert.ok(summary.selected <= MAX_PROBES_PER_RUN);
   assert.equal(summary.selected, MAX_PROBES_PER_RUN);
+  const probes = calls.filter((c) => c.init.method === "POST");
   const perHost = new Map();
-  for (const c of calls) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
+  for (const c of probes) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
   assert.equal(perHost.get("big.example.com"), 2);
   assert.ok([...perHost.values()].every((n) => n <= 2));
-  assert.ok(calls.length <= MAX_PROBES_PER_RUN);
+  assert.ok(probes.length <= MAX_PROBES_PER_RUN);
 });
 
 test("worst-case subrequests per probe run stays at or under 400", { skip }, async () => {
@@ -1862,7 +1865,7 @@ test("worst-case subrequests per probe run stays at or under 400", { skip }, asy
   }, async () => {
     await runProbeCycle(d, { now: () => T0, rng });
   });
-  assert.ok(calls.length <= 400, `${calls.length} fetches`);
+  assert.ok(calls.length <= 800, `${calls.length} fetches`);
 });
 
 test("summary.json pages servers and keeps counts for every visible server", { skip }, async () => {

@@ -21,7 +21,9 @@ the setup steps, for a redeploy or your own copy.
 | --- | --- |
 | `worker.mjs` | Worker entry: `fetch` (pages) and `scheduled` (crons) |
 | `src/cron.mjs` | Cron dispatch: `0-6,8-16,18-21,23-36,38-51,53-59 * * * *` probes, `7,22,37,52 * * * *` discovery slices, `17 3 * * *` daily job |
-| `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
+| `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, 12-way fan-out, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
+| `src/oauth.mjs` | OAuth discovery metadata check after 401/403 (at most 2 GETs) |
+| `src/failure.mjs` | Plain failure reasons and 7 d / 30 d uptime percentages |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
 | `src/daily.mjs` | Daily rollup (SQL window functions), pruning (including 3 snapshots per remote), indexable recompute, registry metadata sync; discovery slices |
 | `src/classify.mjs` | Shared `tierFor` rules and registry status (`deleted` / `deprecated`) |
@@ -43,7 +45,7 @@ Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
 | URL | Content | Cache |
 | --- | --- | --- |
 | `/status` | Overview: counts, needs-attention, official vendors, recently changed | 300 s |
-| `/status/<slug>` | One server: state, per-remote uptime 24 h / 7 d, p50, auth, registry data, install + connect | 300 s |
+| `/status/<slug>` | One server: state, failure reason, latency, per-remote uptime 24 h / 7 d / 30 d, p50, auth, registry data, install + connect | 300 s |
 | `/status/vendor/<key>` | One allowlisted vendor's servers | 600 s |
 | `/status/about` | Methodology, what the tool watch stores, User-Agent, opt-out, signing | 300 s |
 | `/status/corrections` | Public correction log | 300 s |
@@ -66,7 +68,7 @@ request cap. The batch of 80 checks uses that limit.
 
 | Limit | Value | This Worker |
 | --- | --- | --- |
-| External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per probe run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages), so a run stays at or under 400 fetches |
+| External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per probe run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages). A 401/403 adds at most two OAuth GETs. A run stays at or under 800 fetches |
 | D1 queries / invocation | 10,000 | Probe run: 2 selects + one batch. Writes use `json_each(?)`, one bound parameter each |
 | D1 bound parameters / query | 100 | One JSON parameter per write |
 | D1 rows written / month | 50,000,000 | One status update per checked remote. Tool snapshots and changes are a second batch |
@@ -76,7 +78,9 @@ request cap. The batch of 80 checks uses that limit.
 At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch and the
 every-minute probe cron are what let the directory cover the reachable public
 remote set (caps at 40,000 remotes) without a new paid service. Per host, still
-at most 2 remotes per run, on the tier interval (30 min / 24 h / 12 h).
+at most 2 remotes per run, on the tier interval (10 min / 60 min / 24 h), with
+12 probes in parallel. Caps are 150 tier 1 remotes and 1,500 tier 2 remotes so
+40,000 tracked remotes stay under 4,400 checks/hour.
 
 ## Test locally (no Cloudflare account needed)
 
@@ -124,7 +128,7 @@ cron also refreshes metadata of tracked servers from the registry
 (`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
 servers. Discovery runs every 15 minutes (`7,22,37,52`): it skips `deleted`,
 `deprecated`, package-only, test/template names, and anything `tierFor`
-rejects; it inserts tier 1 and tier 2 servers up to 40,000 tracked remotes, at
+rejects; it inserts tier 1, tier 2, and tier 3 servers up to 40,000 tracked remotes, at
 most 1,000 new servers per UTC day (`discover_day`, `discover_day_count`).
 Recent updates walk at most 3 pages per slice (`discover_recent_since`,
 `discover_recent_cursor`); a backfill walk covers at most 12 pages

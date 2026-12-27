@@ -23,7 +23,7 @@ The same links are on [mcp.nodewright.com](https://mcp.nodewright.com). Other cl
 
 ## Live MCP server status
 
-The Live MCP Server Status & Directory is at https://mcp.nodewright.com/status. It checks whether the remote endpoints of tracked servers from the official MCP Registry answer, as often as every 30 minutes for vendors' own servers, and each page has one-click installs. The scheduled checker also reads each server's tool list (never `tools/call`) and publishes a signed JSON feed and an Atom feed of tool-name changes. Hashes and names only; descriptions are not in the feed. Methodology and opt-out: [docs/status.md](docs/status.md). How to verify a feed: [docs/feed-signing.md](docs/feed-signing.md). To check one server on demand, use the [`check_server_health`](#live-health-checks-with-check_server_health) tool, which still does not read response bodies.
+The Live MCP Server Status & Directory is at https://mcp.nodewright.com/status. It checks whether the remote endpoints of tracked servers from the official MCP Registry answer, as often as every 10 minutes for vendors' own servers, and each page has one-click installs. The scheduled checker also reads each server's tool list (never `tools/call`) and publishes a signed JSON feed and an Atom feed of tool-name changes. Hashes and names only; descriptions are not in the feed. Methodology and opt-out: [docs/status.md](docs/status.md). How to verify a feed: [docs/feed-signing.md](docs/feed-signing.md). To check one server on demand, use the [`check_server_health`](#live-health-checks-with-check_server_health) tool, which still does not read response bodies.
 
 ## Quick start
 

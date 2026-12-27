@@ -1,7 +1,8 @@
 // Tier rules shared by the seed script and daily auto-discovery.
 // 1 = official vendor namespace with a trackable remote; 2 = active,
 // documented, has a repository, updated in the last 180 days, not a
-// test/sample/demo/example/template name; otherwise null.
+// test/sample/demo/example/template name; 3 = other trackable remotes
+// (long-tail / newly discovered / unverified); otherwise null.
 
 import { isTestOrTemplateName, officialVendorsOf, toListRelease } from "./core-bridge.mjs";
 import { metadataOf } from "./daily.mjs";
@@ -22,5 +23,5 @@ export function tierFor(item, nowMs) {
   const updated = Date.parse(m.registry_updated_at ?? "");
   const fresh = Number.isFinite(updated) && nowMs - updated <= TIER2_MAX_AGE_DAYS * 24 * 3600_000;
   if (fresh && m.repository_url && (m.title || m.description)) return 2;
-  return null;
+  return 3;
 }

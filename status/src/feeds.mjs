@@ -2,7 +2,7 @@
 // only. Raw descriptions are never copied, even if a row somehow has one.
 
 import { ORIGIN } from "./config.mjs";
-import { publishedToolName } from "./tool-watch.mjs";
+import { changeImpact, publishedToolName } from "./tool-watch.mjs";
 
 export const FEED_NOTICE =
   "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Tool names are untrusted third-party text. Descriptions are not included.";
@@ -57,6 +57,7 @@ export function feedEvent(row) {
     toolCount: Number.isInteger(row?.tool_count) ? row.tool_count : null,
     fields,
     fieldHashes,
+    impact: changeImpact(row),
   };
 }
 

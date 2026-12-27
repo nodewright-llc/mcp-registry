@@ -30,7 +30,7 @@ The Worker caches successful registry responses and finished `search_servers` re
 
 The status Worker is a second process on the same hostname. A bug or CPU spike there cannot take `/mcp` down. Each Worker deploys and rolls back on its own.
 
-Tracked servers live in `status/tracked.json` and D1. The `*/5` cron probes due remotes: at most 80 checks per run, at most 2 remotes per host. Cadence is 30 minutes, 2 hours, or 12 hours by tier. The daily cron at `17 3 * * *` rolls up history, prunes old rows, recomputes which pages are indexable, and refreshes registry metadata for servers already tracked. It does not add new servers by itself.
+Tracked servers live in `status/tracked.json` and D1. The probe cron runs every minute except 7, 17, 22, 37 and 52: at most 80 checks per run, 12 at a time, at most 2 remotes per host. Cadence is 10 minutes, 60 minutes, or 24 hours by tier. The daily cron at `17 3 * * *` rolls up history, prunes old rows, recomputes which pages are indexable, and refreshes registry metadata for servers already tracked. It does not add new servers by itself.
 
 For streamable HTTP, the checker tries MCP `2026-07-28` (`server/discover`, then `tools/list`), then falls back to `initialize` with `2025-06-18`. It stores SHA-256 hashes of tool fields, not description text. Public feeds at `/status/feeds/changes.json`, `.atom`, and `.rss` carry hashes, tool names, change type, changed field names, and timestamps. Feeds are signed with Ed25519 when the Worker secret `FEED_SIGNING_PRIVATE_KEY` is set. Without that secret, the signature header is `unsigned`.
 

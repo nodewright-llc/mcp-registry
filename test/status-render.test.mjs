@@ -215,7 +215,7 @@ test("non-indexable server pages say noindex,follow; indexable ones index,follow
 test("server page has a clean title, meta description, canonical and JSON-LD", () => {
   const html = page({ title: "Stripe", official: 1, vendor_keys: ",stripe,", publisher: "stripe.com" });
   assert.match(html, /<title>Stripe MCP server status: up \(sign-in required\) \| NodeWright<\/title>/);
-  assert.match(html, /<meta name="description" content="Live status, uptime and latency for the Stripe remote MCP server \(mcp\.example\.com\)\. Checked every 30 minutes\. One-click install for Cursor, VS Code and Claude\.">/);
+  assert.match(html, /<meta name="description" content="Live status, uptime and latency for the Stripe remote MCP server \(mcp\.example\.com\)\. Checked every 10 minutes\. One-click install for Cursor, VS Code and Claude\.">/);
   assert.match(html, new RegExp(`<link rel="canonical" href="${ORIGIN}/status/com-example--mcp">`));
   const blocks = [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
   const app = blocks.find((b) => b["@type"] === "SoftwareApplication");
@@ -272,9 +272,10 @@ test("about and overview name provenance, not install counts, and the safety lim
   }
   assert.match(about, /No paid placement or paid ranking, ever/);
   assert.match(about, /registry-verified publisher namespaces/);
-  assert.match(about, /every 30 minutes/);
+  assert.match(about, /every 10 minutes/);
+  assert.match(about, /every 60 minutes/);
   assert.match(about, /every 24 hours/);
-  assert.match(about, /every 12 hours/);
+  assert.doesNotMatch(about, /every 30 minutes/);
   assert.doesNotMatch(about, /every 2 to 12 hours/);
 });
 

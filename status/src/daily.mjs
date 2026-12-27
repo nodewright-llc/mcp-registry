@@ -18,6 +18,8 @@ import {
   DISCOVERY_REMOTE_CAP,
   INDEX_MIN_HISTORY_MS,
   MAX_TRACKED_REMOTES,
+  TIER1_REMOTE_CAP,
+  TIER2_REMOTE_CAP,
   RUNS_RETENTION_DAYS,
   SYNC_MAX_PAGES,
   TOOL_SNAPSHOTS_PER_REMOTE,
@@ -100,6 +102,37 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
   }
   statements.push(db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()));
   return statements;
+}
+
+// Keep stored tiers inside the hourly probe budget. Excess tier 1 servers
+// move to tier 2, then excess tier 2 servers move to tier 3.
+export async function demoteExcessTiers(db) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT s.name, s.tier, COUNT(r.id) AS remotes
+       FROM servers s JOIN remotes r ON r.server_name = s.name
+       WHERE s.removed_at IS NULL
+       GROUP BY s.name, s.tier
+       ORDER BY s.tier, s.name`,
+    )
+    .all();
+  const kept = { 1: 0, 2: 0 };
+  const updates = [];
+  for (const row of results) {
+    let tier = row.tier;
+    const n = Number(row.remotes) || 0;
+    if (tier === 1 && kept[1] + n > TIER1_REMOTE_CAP) tier = 2;
+    if (tier === 2 && kept[2] + n > TIER2_REMOTE_CAP) tier = 3;
+    if (tier === 1 || tier === 2) kept[tier] += n;
+    if (tier !== row.tier) updates.push({ name: row.name, tier });
+  }
+  if (updates.length) {
+    await db
+      .prepare(`UPDATE servers SET tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name')`)
+      .bind(JSON.stringify(updates))
+      .run();
+  }
+  return updates.length;
 }
 
 export const UPDATE_META_SQL = `UPDATE servers SET
@@ -312,19 +345,20 @@ function discoverySkip(item, nowMs) {
   const m = metadataOf(item);
   if (m.remotes.length === 0) return true;
   const tier = tierFor(item, nowMs);
-  return tier !== 1 && tier !== 2;
+  return tier !== 1 && tier !== 2 && tier !== 3;
 }
 
 // Two capped registry walks that insert newly seen servers. Unknown servers
 // stay skipped by syncRegistry; this is the only path that adds them.
 export async function discoverServers(db, nowMs, { fetchPage } = {}) {
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
-  const [metaRows, serverRows, aliasRows, remoteRows, remoteCount] = await Promise.all([
+  const [metaRows, serverRows, aliasRows, remoteRows, remoteCount, tierCounts] = await Promise.all([
     db.prepare(`SELECT key, value FROM meta WHERE key IN (${DISCOVER_META_KEYS.map((_, i) => `?${i + 1}`).join(", ")})`).bind(...DISCOVER_META_KEYS).all(),
     db.prepare("SELECT name, slug FROM servers").all(),
     db.prepare("SELECT old_slug FROM slug_aliases").all(),
     db.prepare("SELECT url FROM remotes").all(),
     db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
+    db.prepare("SELECT s.tier AS tier, COUNT(*) AS n FROM remotes r JOIN servers s ON s.name = r.server_name GROUP BY s.tier").all(),
   ]);
   const meta = Object.fromEntries((metaRows.results ?? []).map((r) => [r.key, r.value]));
   const trackedNames = new Set((serverRows.results ?? []).map((r) => r.name));
@@ -334,6 +368,8 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
   ]);
   const trackedUrls = new Set((remoteRows.results ?? []).map((r) => remoteDedupKey(r.url)));
   let remoteTotal = remoteCount?.n ?? 0;
+  const tierRemotes = { 1: 0, 2: 0, 3: 0 };
+  for (const row of tierCounts.results ?? []) tierRemotes[row.tier] = Number(row.n) || 0;
   const today = isoDay(nowMs);
   const alreadyToday = meta.discover_day === today ? Number(meta.discover_day_count) || 0 : 0;
 
@@ -369,18 +405,26 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
     if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY) break;
     if (remoteTotal >= MAX_TRACKED_REMOTES) break;
     if (c.tier === 2 && remoteTotal >= DISCOVERY_REMOTE_CAP) continue;
-    const remotes = [];
+    const pending = [];
     for (const r of c.remotes) {
       const key = remoteDedupKey(r.url);
       if (trackedUrls.has(key)) continue;
-      if (remoteTotal + remotes.length >= MAX_TRACKED_REMOTES) break;
-      if (c.tier === 2 && remoteTotal + remotes.length >= DISCOVERY_REMOTE_CAP) break;
-      remotes.push(r);
+      if (remoteTotal + pending.length >= MAX_TRACKED_REMOTES) break;
+      pending.push(r);
       trackedUrls.add(key);
+    }
+    let tier = c.tier;
+    if (tier === 1 && tierRemotes[1] + pending.length > TIER1_REMOTE_CAP) tier = 2;
+    if (tier === 2 && tierRemotes[2] + pending.length > TIER2_REMOTE_CAP) tier = 3;
+    const remotes = [];
+    for (const r of pending) {
+      if (tier === 2 && remoteTotal + remotes.length >= DISCOVERY_REMOTE_CAP) break;
+      remotes.push(r);
     }
     if (remotes.length === 0) continue;
     remoteTotal += remotes.length;
-    admitted.push({ ...c, remotes });
+    tierRemotes[tier] = (tierRemotes[tier] ?? 0) + remotes.length;
+    admitted.push({ ...c, tier, remotes });
     newServers++;
   }
 
@@ -477,6 +521,7 @@ export async function runDaily(db, options = {}) {
   const ready = await toolWatchReady(db);
   const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
   await db.batch(statements);
+  await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
     syncError,

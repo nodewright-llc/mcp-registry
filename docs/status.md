@@ -10,7 +10,7 @@ endpoints of a curated set of MCP Registry servers answer.
   Registry, for servers in `status/tracked.json` and servers a discovery
   slice later discovers. Never arbitrary URLs. Discovery runs every 15
   minutes and skips `deleted`, `deprecated`, package-only, test/template
-  names, and servers `tierFor` rejects; it adds tier 1 and tier 2 servers up
+  names, and servers `tierFor` rejects; it adds tier 1, tier 2, and tier 3 servers up
   to 40,000 tracked remotes, at most 1,000 new servers per UTC day
   (`discover_day`, `discover_day_count`). Each slice walks at most 3 recent
   pages and 12 backfill pages. Newly discovered remotes get `next_check_at`
@@ -27,15 +27,23 @@ endpoints of a curated set of MCP Registry servers answer.
   `MCP-Protocol-Version` and `Mcp-Method` headers). If that is not a modern
   MCP response, it falls back to `initialize` with protocol `2025-06-18` and
   then `tools/list`. It never calls `tools/call`.
+- After a 401 or 403, the checker reads OAuth discovery metadata
+  (`/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server`, at most two GETs). Documents
+  must be JSON with public HTTPS endpoint URLs. No test account is used.
 - SSE endpoints get a GET for reachability only. Their bodies are not kept.
 - `check_server_health` is unchanged: one `initialize` (or SSE GET), body
   unread. The tool-list read is only the status checker.
 - User-Agent: `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`.
-- Cadence: Tier 1 (vendors' own namespaces) every 30 min, Tier 2 every 24 h,
-  Tier 3 every 12 h, ±10% jitter; at most 80 checks per run and 2 remotes per
-  host per run. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
+- Cadence: Tier 1 (vendors' own verified namespaces, at most 150 remotes)
+  every 10 min, Tier 2 (active known servers, at most 1,500 remotes) every
+  60 min, Tier 3 (long-tail, the remaining remotes up to 40,000) every 24 h,
+  ±10% jitter; at most 80 checks per run, 12 at a time, and 2 remotes per
+  host per run. At those caps the hourly load is about 3,998 checks, under
+  the 4,400 checks/hour probe budget. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
   share a minute with discovery or the daily job. A tool-list
-  read adds a few HTTP calls to that same host. The account is on Workers
+  read adds a few HTTP calls to that same host. An OAuth discovery read
+  adds at most two GETs after a 401 or 403. The account is on Workers
   Paid, which is why a run can do 80 checks. Caps are 40,000 tracked remotes.
 
 ## What a check means
@@ -53,6 +61,10 @@ endpoints of a curated set of MCP Registry servers answer.
 - **Up**: answered (an auth challenge counts). Not a claim that tools work.
 - **Degraded**: 1-2 failures in a row, p50 over 3 s across recent checks, or 3
   unexpected answers in a row.
+- **Failure reason**: when the last check was not healthy, pages and
+  `/status/api/summary.json` show one of: SSL expired, HTTP 5xx, Broken OAuth
+  config, MCP handshake error, Timeout, DNS / dead domain. Healthy servers
+  have `failure_reason: null`.
 - **Not reachable** ("down"): ≥ 3 consecutive failures spanning ≥ 15 minutes,
   including a confirmation re-check 5-10 min after the 2nd failure.
 - **Up again**: 2 consecutive oks after degraded or down (1 from unknown).
@@ -102,6 +114,10 @@ pages say the owner asked not to be monitored.
 - One vantage point per run (whichever Cloudflare location runs the cron).
 - Workers Paid cadence: 80 probes on every minute except 7, 17, 22, 37 and 52, enough for
   the reachable public remote set at the tier intervals above.
+- `/status` pages and `/status/api/summary.json` include `uptime_7d` and
+  `uptime_30d` (0-100, or null when there is no history), `latency_ms`, and
+  whether a recent tool-list change was breaking (tool removed, renamed, or
+  a new required input on an existing tool).
 - `/status/api/summary.json` returns one page of servers (default 500, max
   1,000) plus aggregate counts.
 - Remote URLs that a tracked server drops from the registry stay tracked

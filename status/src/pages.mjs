@@ -2,10 +2,12 @@
 // No D1 access here, so escaping, SEO and wording rules are unit-tested.
 
 import { ABOUT_URL, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT, TIER_LABEL } from "./config.mjs";
+import { failureReason, uptimePercent } from "./failure.mjs";
 import { parseStoredTools } from "./feeds.mjs";
 import { attr, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { STATE_LABEL } from "./state.mjs";
+import { changeImpact } from "./tool-watch.mjs";
 
 export function displayName(server) {
   return server.title && String(server.title).trim() ? String(server.title).trim() : server.name;
@@ -47,7 +49,17 @@ function authText(hint) {
     case "timeout":
       return "Timed out";
     case "unreachable":
-      return "Not reachable";
+      return "Connection failed";
+    case "dns_error":
+      return "DNS / dead domain";
+    case "ssl_expired":
+      return "SSL expired";
+    case "ssl_error":
+      return "TLS / SSL error";
+    case "oauth_broken":
+      return "Broken OAuth config";
+    case "mcp_error":
+      return "MCP handshake error";
     case "blocked":
       return "Not probed (URL not allowed)";
     default:
@@ -138,11 +150,17 @@ ${installBox(server.name)}`,
   } else if (state === "degraded") {
     stateLine = `<p>Degraded: recent checks failed, were slow (p50 over 3 s), or the endpoint keeps answering with an unexpected HTTP status.</p>`;
   }
+  const reasons = remotes.map((r) => failureReason(r, r.effective)).filter(Boolean);
+  if (reasons.length) {
+    stateLine += `<p>Failure reason: ${esc(reasons[0])}.</p>`;
+  }
 
   const rows = remotes
     .map((r) => {
       const s = stats.get(r.id) ?? {};
-      return `<tr><td><code>${esc(r.url)}</code></td><td>${esc(r.transport)}</td><td>${stateBadge(r.effective, upLabel(r.effective, r.last_auth_hint))}</td><td>${esc(authText(r.last_auth_hint))}</td><td>${esc(r.last_http_status ?? "n/a")}</td><td>${s.p50 != null ? `${esc(s.p50)} ms` : "n/a"}</td><td>${esc(pct(s.ok24, s.checks24))}</td><td>${esc(pct(s.ok7, s.checks7))}</td><td>${esc(relativeTime(r.last_checked_at, nowMs))}</td></tr>`;
+      const up30 = uptimePercent(s.ok30, s.checks30);
+      const reason = failureReason(r, r.effective);
+      return `<tr><td><code>${esc(r.url)}</code></td><td>${esc(r.transport)}</td><td>${stateBadge(r.effective, upLabel(r.effective, r.last_auth_hint))}</td><td>${esc(authText(r.last_auth_hint))}</td><td>${esc(reason ?? "n/a")}</td><td>${esc(r.last_http_status ?? "n/a")}</td><td>${r.last_latency_ms != null ? `${esc(r.last_latency_ms)} ms` : "n/a"}</td><td>${s.p50 != null ? `${esc(s.p50)} ms` : "n/a"}</td><td>${esc(pct(s.ok24, s.checks24))}</td><td>${esc(pct(s.ok7, s.checks7))}</td><td>${up30 != null ? `${esc(up30)}%` : "n/a"}</td><td>${esc(relativeTime(r.last_checked_at, nowMs))}</td></tr>`;
     })
     .join("\n");
 
@@ -178,12 +196,12 @@ ${installBox(server.name)}`,
 ${stateLine}
 <p class="muted">“Up” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
 <h2>Remote endpoints</h2>
-<table><thead><tr><th>URL</th><th>Transport</th><th>Status</th><th>Auth</th><th>HTTP</th><th>p50 (24 h)</th><th>Uptime 24 h</th><th>Uptime 7 d</th><th>Checked</th></tr></thead>
+<table><thead><tr><th>URL</th><th>Transport</th><th>Status</th><th>Auth</th><th>Failure reason</th><th>HTTP</th><th>Latency</th><th>p50 (24 h)</th><th>Uptime 24 h</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Checked</th></tr></thead>
 <tbody>
-${rows || `<tr><td colspan="9">No remote endpoints are tracked.</td></tr>`}
+${rows || `<tr><td colspan="12">No remote endpoints are tracked.</td></tr>`}
 </tbody></table>
 ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sparkline(daily)}</p>` : ""}
-${toolWatchSection(server, remotes)}
+${toolWatchSection(server, remotes, data.toolChanges ?? [])}
 <h2>Registry data</h2>
 <p class="muted">Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is.</p>
 <table><tbody>
@@ -242,8 +260,9 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
       vendors.set(key, v);
     }
   }
+  const uptimeText = (value) => (value == null ? "n/a" : `${value}%`);
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td><td>${esc(relativeTime(s.lastChange, nowMs))}</td></tr>`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td><td>${esc(s.failureReason ?? "n/a")}</td><td>${esc(uptimeText(s.uptime7d))}</td><td>${esc(uptimeText(s.uptime30d))}</td><td>${s.breakingChange ? "Breaking" : ""}</td><td>${esc(relativeTime(s.lastChange, nowMs))}</td></tr>`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td></tr>`)
@@ -251,7 +270,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
   const body = `<h1>Live MCP server status</h1>
-<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 30 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
+<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
 <p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p>
 <div class="tiles">
 <div class="tile"><b>${counts.up}</b>Up</div>
@@ -262,15 +281,16 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 </div>
 ${installBox(null)}
 <h2>Needs attention</h2>
-${attention.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
+${attention.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
 ${vendorRows ? `<table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></tr></thead><tbody>${vendorRows}</tbody></table>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
-${recent.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table>` : "<p>No state changes yet.</p>"}`;
+${recent.length ? `<table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table>` : "<p>No state changes yet.</p>"}
+${breakingSection(visible)}`;
 
   const html = layout(
     {
-      title: `Live MCP server status: ${n} remote MCP servers checked as often as every 30 min`,
+      title: `Live MCP server status: ${n} remote MCP servers checked as often as every 10 min`,
       description: `Live status, uptime and latency for ${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network. One-click install for Cursor, VS Code and Claude.`,
       canonical: "/status",
       indexable: true,
@@ -329,7 +349,16 @@ ${installBox(null)}`;
   return { html, indexable };
 }
 
-function toolWatchSection(server, remotes) {
+function breakingSection(servers) {
+  const rows = servers.filter((s) => s.breakingChange).slice(0, 25);
+  if (!rows.length) return "";
+  return `<h2>Breaking tool-list changes</h2>
+<table><thead><tr><th>Server</th><th>Status</th></tr></thead><tbody>${rows
+    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td></tr>`)
+    .join("")}</tbody></table>`;
+}
+
+function toolWatchSection(server, remotes, changes = []) {
   const watched = remotes.filter((r) => r.list_hash);
   if (!watched.length) {
     return `<h2>Tool list</h2>
@@ -348,8 +377,15 @@ function toolWatchSection(server, remotes) {
 <ul>${names}${more}</ul>`;
     })
     .join("\n");
+  const breaking = (changes ?? []).filter((row) => changeImpact(row) === "breaking").slice(0, 10);
+  const breakingHtml = breaking.length
+    ? `<p><b>Breaking changes</b></p><ul>${breaking
+        .map((row) => `<li>${esc(row.change_type)} <code>${esc(row.tool_name || "(tool list)")}</code> · ${esc(row.seen_at ?? "")}</li>`)
+        .join("")}</ul>`
+    : "";
   return `<h2>Tool list</h2>
-<p class="muted">What an anonymous client saw. Not a statement that the tools are safe. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a> · <a href="/status/feeds/changes.json">All changes</a></p>
+<p class="muted">What an anonymous client saw. Not a statement that the tools are safe. A breaking change is a removed tool, a renamed tool, or a new required input on an existing tool. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a> · <a href="/status/feeds/changes.json">All changes</a></p>
+${breakingHtml}
 ${blocks}`;
 }
 
@@ -367,6 +403,8 @@ export function renderAbout({ publicKey = null } = {}) {
 <p>We track remote MCP servers from the <a href="https://registry.modelcontextprotocol.io" rel="noopener">official MCP Registry</a>: vendors' own namespaces first, then other active servers with a public remote. We only contact the public <code>remotes[]</code> URLs that publishers list in the registry.</p>
 <p>Each check is unauthenticated. We never send credentials, never follow redirects, and never call <code>tools/call</code>. The timeout is 4 seconds per request. Response bodies are capped at 256 KiB; anything larger is discarded and is not treated as a tool-list change.</p>
 <p>For streamable HTTP, the checker speaks MCP <code>2026-07-28</code> first: a stateless <code>server/discover</code>, then <code>tools/list</code>, with the protocol version and client capabilities in <code>_meta</code> and the <code>MCP-Protocol-Version</code> and <code>Mcp-Method</code> headers. If that is not a modern MCP response, it falls back to <code>initialize</code> with protocol <code>2025-06-18</code> and then <code>tools/list</code>. Old SSE endpoints are checked with a GET for reachability only; their bodies are not kept.</p>
+<p>When a remote answers 401 or 403, the checker also reads OAuth discovery metadata: <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> (at most two GETs). It checks that each document is JSON and that advertised endpoints are public HTTPS URLs. No test account is used. A missing document is not treated as a broken config. Invalid JSON or a non-HTTPS endpoint is shown as <b>Broken OAuth config</b>.</p>
+<p>Failed checks map to a plain reason: SSL expired, HTTP 5xx, Broken OAuth config, MCP handshake error, Timeout, or DNS / dead domain. A healthy server has no failure reason.</p>
 <h2>What a tool-list read stores</h2>
 <p>When <code>tools/list</code> returns a complete list, we store:</p>
 <ul>
@@ -389,7 +427,7 @@ ${keyBlock}
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Vendors' own servers about every 30 minutes, other tracked servers every 24 hours, and any remaining tier 3 servers every 12 hours, at most 2 remotes per host per run, 80 checks per run. A tool-list read adds a few requests to that same host and does not shorten the interval. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
+<p>Tier 1 servers (vendors' own verified namespaces, at most 150 remotes) about every 10 minutes, tier 2 active servers (at most 1,500 remotes) every 60 minutes, and tier 3 long-tail servers every 24 hours, at most 2 remotes per host per run, 80 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>

@@ -2,8 +2,10 @@
 // number of queries (no per-server N+1). Rendered output is cached for 300 s.
 
 import { INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS, STALE_FACTOR, TIER_INTERVAL_MS } from "./config.mjs";
+import { failureReason, uptimePercent } from "./failure.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { isOptedOut } from "./scheduler.mjs";
+import { changeImpact } from "./tool-watch.mjs";
 
 const MAX_REMOTES_PER_PAGE = 20;
 
@@ -19,7 +21,7 @@ export async function listTracked(db, { descriptions = true } = {}) {
       `SELECT s.name, s.slug, s.title, ${description}, s.publisher, s.official, s.vendor_keys, s.tier,
               s.opted_out, s.indexable, s.registry_updated_at, s.meta_updated_at, s.version,
               r.id AS remote_id, r.url, r.transport, r.host, r.state, r.last_checked_at, r.backoff_until,
-              r.last_auth_hint, r.last_state_change_at, r.first_checked_at, r.last_latency_ms
+              r.last_auth_hint, r.last_http_status, r.last_state_change_at, r.first_checked_at, r.last_latency_ms
        FROM servers s LEFT JOIN remotes r ON r.server_name = s.name
        WHERE s.removed_at IS NULL
        ORDER BY s.tier, s.name, r.id`,
@@ -131,6 +133,126 @@ export async function listSummaryPage(db, nowMs, { page = 1, pageSize = 500 } = 
   return results;
 }
 
+// Health extras for one summary.json page: remotes of those names, 7 d checks,
+// 30 d daily rollups, last latency, and recent breaking tool changes.
+export async function summaryHealth(db, names, nowMs) {
+  const list = (Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name);
+  const out = new Map(list.map((name) => [name, { uptime_7d: null, uptime_30d: null, latency_ms: null, failure_reason: null, breaking_change: false }]));
+  if (list.length === 0) return out;
+  const nameJson = JSON.stringify(list);
+  const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const since30 = new Date(nowMs - 29 * 24 * 3600_000).toISOString().slice(0, 10);
+  const visibleRemote = `r.server_name IN (SELECT value FROM json_each(?1)) AND NOT (${OPTOUT_HOST_SQL("r.host")})`;
+  const [{ results: remotes = [] }, checks7, daily30, missingDaily] = await Promise.all([
+    db
+      .prepare(
+        `SELECT r.id, r.server_name, r.state, r.last_auth_hint, r.last_http_status, r.last_latency_ms
+         FROM remotes r WHERE ${visibleRemote}
+         ORDER BY r.server_name, r.id`,
+      )
+      .bind(nameJson)
+      .all(),
+    db
+      .prepare(
+        `SELECT r.server_name, COUNT(*) AS checks7, SUM(c.ok) AS ok7
+         FROM remotes r JOIN checks c ON c.remote_id = r.id
+         WHERE ${visibleRemote} AND c.checked_at >= ?2
+         GROUP BY r.server_name`,
+      )
+      .bind(nameJson, since7)
+      .all(),
+    db
+      .prepare(
+        `SELECT r.server_name, SUM(d.checks) AS checks30, SUM(d.ok) AS ok30
+         FROM remotes r JOIN daily d ON d.remote_id = r.id
+         WHERE ${visibleRemote} AND d.day >= ?2 AND d.day <= ?3
+         GROUP BY r.server_name`,
+      )
+      .bind(nameJson, since30, today)
+      .all(),
+    db
+      .prepare(
+        `SELECT r.server_name, COUNT(*) AS checks, SUM(c.ok) AS ok
+         FROM remotes r JOIN checks c ON c.remote_id = r.id
+         WHERE ${visibleRemote} AND c.checked_at >= ?2
+           AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.remote_id = c.remote_id AND d.day = substr(c.checked_at, 1, 10))
+         GROUP BY r.server_name`,
+      )
+      .bind(nameJson, `${since30}T00:00:00.000Z`)
+      .all(),
+  ]);
+  const byServer = new Map();
+  for (const remote of remotes) {
+    if (!byServer.has(remote.server_name)) byServer.set(remote.server_name, []);
+    byServer.get(remote.server_name).push(remote);
+  }
+  const roll7 = new Map((checks7.results ?? []).map((row) => [row.server_name, row]));
+  const roll30 = new Map((daily30.results ?? []).map((row) => [row.server_name, row]));
+  const rollMissing = new Map((missingDaily.results ?? []).map((row) => [row.server_name, row]));
+  const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
+  let changes = [];
+  try {
+    ({ results: changes = [] } = await db
+      .prepare(
+        `SELECT c.server_name, c.change_type, c.fields_json
+         FROM tool_changes c JOIN remotes r ON r.id = c.remote_id
+         WHERE c.seen_at >= ?1 AND c.server_name IN (SELECT value FROM json_each(?2))
+           AND NOT (${OPTOUT_HOST_SQL("r.host")})`,
+      )
+      .bind(since, nameJson)
+      .all());
+  } catch (err) {
+    console.error("mcp-status: breaking-change query failed:", err instanceof Error ? err.message : String(err));
+    changes = [];
+  }
+  const breaking = new Set();
+  for (const row of changes) {
+    if (changeImpact(row) === "breaking") breaking.add(row.server_name);
+  }
+  for (const name of list) {
+    const rows = byServer.get(name) ?? [];
+    const a = roll7.get(name) ?? {};
+    const d = roll30.get(name) ?? {};
+    const t = rollMissing.get(name) ?? {};
+    const representative = rows.find((remote) => failureReason(remote, remote.state)) ?? rows[0] ?? null;
+    out.set(name, {
+      uptime_7d: uptimePercent(a.ok7, a.checks7),
+      uptime_30d: uptimePercent((d.ok30 ?? 0) + (t.ok ?? 0), (d.checks30 ?? 0) + (t.checks ?? 0)),
+      latency_ms: typeof representative?.last_latency_ms === "number" ? representative.last_latency_ms : null,
+      failure_reason: representative ? failureReason(representative, representative.state) : null,
+      breaking_change: breaking.has(name),
+    });
+  }
+  return out;
+}
+
+// Server names with a breaking tool-list change in the last 7 days. One
+// indexed seen_at range, then impact is read from fields_json.
+export async function recentBreakingServers(db, nowMs) {
+  const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
+  try {
+    const { results = [] } = await db
+      .prepare(
+        `SELECT c.server_name, c.change_type, c.fields_json
+         FROM tool_changes c JOIN remotes r ON r.id = c.remote_id
+         JOIN servers s ON s.name = c.server_name
+         WHERE c.seen_at >= ?1 AND s.opted_out = 0 AND s.removed_at IS NULL
+           AND NOT (${OPTOUT_HOST_SQL("r.host")})`,
+      )
+      .bind(since)
+      .all();
+    const names = new Set();
+    for (const row of results) {
+      if (changeImpact(row) === "breaking") names.add(row.server_name);
+    }
+    return names;
+  } catch (err) {
+    console.error("mcp-status: breaking-change query failed:", err instanceof Error ? err.message : String(err));
+    return new Set();
+  }
+}
+
 // Groups listTracked rows into servers with a remotes[] array.
 export function groupServers(rows) {
   const map = new Map();
@@ -166,6 +288,7 @@ export function groupServers(rows) {
         last_checked_at: row.last_checked_at,
         backoff_until: row.backoff_until,
         last_auth_hint: row.last_auth_hint,
+        last_http_status: row.last_http_status,
         last_state_change_at: row.last_state_change_at,
         first_checked_at: row.first_checked_at,
         last_latency_ms: row.last_latency_ms,
@@ -193,39 +316,71 @@ export async function getRemotes(db, name) {
   return results;
 }
 
-// Uptime over 24 h and 7 d, plus 24 h p50 latency, for a few remotes. Two
-// queries regardless of how many remotes.
-export async function getRemoteStats(db, remoteIds, nowMs) {
-  const ids = remoteIds.slice(0, MAX_REMOTES_PER_PAGE);
-  const out = new Map(ids.map((id) => [id, { checks24: 0, ok24: 0, checks7: 0, ok7: 0, p50: null }]));
+// Uptime over 24 h and 7 d from `checks` (kept 8 days), 30 d from `daily`
+// (kept 90 days) plus today's checks, and 24 h p50 latency. Queries stay
+// bounded to the given remote ids; PRIMARY KEY (remote_id, checked_at) and
+// (remote_id, day) keep the lookups indexed.
+export async function getRemoteStats(db, remoteIds, nowMs, { limit = MAX_REMOTES_PER_PAGE } = {}) {
+  const ids = remoteIds.slice(0, limit);
+  const out = new Map(ids.map((id) => [id, { checks24: 0, ok24: 0, checks7: 0, ok7: 0, checks30: 0, ok30: 0, p50: null }]));
   if (ids.length === 0) return out;
   const since24 = new Date(nowMs - 24 * 3600_000).toISOString();
   const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
-  const placeholders = ids.map((_, i) => `?${i + 3}`).join(", ");
-  const latencyPlaceholders = ids.map((_, i) => `?${i + 2}`).join(", ");
-  const [{ results: agg = [] }, { results: lat = [] }] = await Promise.all([
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const since30 = new Date(nowMs - 29 * 24 * 3600_000).toISOString().slice(0, 10);
+  const idJson = JSON.stringify(ids);
+  const [{ results: agg = [] }, { results: lat = [] }, { results: days = [] }, { results: todayRows = [] }] = await Promise.all([
     db
       .prepare(
         `SELECT remote_id,
                 SUM(CASE WHEN checked_at >= ?1 THEN 1 ELSE 0 END) AS checks24,
                 SUM(CASE WHEN checked_at >= ?1 THEN ok ELSE 0 END) AS ok24,
                 COUNT(*) AS checks7, SUM(ok) AS ok7
-         FROM checks WHERE checked_at >= ?2 AND remote_id IN (${placeholders})
+         FROM checks WHERE checked_at >= ?2 AND remote_id IN (SELECT value FROM json_each(?3))
          GROUP BY remote_id`,
       )
-      .bind(since24, since7, ...ids)
+      .bind(since24, since7, idJson)
       .all(),
     db
       .prepare(
         `SELECT remote_id, latency_ms FROM checks
-         WHERE checked_at >= ?1 AND ok = 1 AND latency_ms IS NOT NULL AND remote_id IN (${latencyPlaceholders})`,
+         WHERE checked_at >= ?1 AND ok = 1 AND latency_ms IS NOT NULL
+           AND remote_id IN (SELECT value FROM json_each(?2))`,
       )
-      .bind(since24, ...ids)
+      .bind(since24, idJson)
+      .all(),
+    db
+      .prepare(
+        `SELECT remote_id, SUM(checks) AS checks30, SUM(ok) AS ok30 FROM daily
+         WHERE day >= ?1 AND day <= ?2 AND remote_id IN (SELECT value FROM json_each(?3))
+         GROUP BY remote_id`,
+      )
+      .bind(since30, today, idJson)
+      .all(),
+    db
+      .prepare(
+        `SELECT remote_id, COUNT(*) AS checks, SUM(ok) AS ok FROM checks c
+         WHERE checked_at >= ?1 AND remote_id IN (SELECT value FROM json_each(?2))
+           AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.remote_id = c.remote_id AND d.day = substr(c.checked_at, 1, 10))
+         GROUP BY remote_id`,
+      )
+      .bind(`${since30}T00:00:00.000Z`, idJson)
       .all(),
   ]);
   for (const row of agg) {
     const s = out.get(row.remote_id);
     if (s) Object.assign(s, { checks24: row.checks24 ?? 0, ok24: row.ok24 ?? 0, checks7: row.checks7 ?? 0, ok7: row.ok7 ?? 0 });
+  }
+  for (const row of days) {
+    const s = out.get(row.remote_id);
+    if (s) Object.assign(s, { checks30: row.checks30 ?? 0, ok30: row.ok30 ?? 0 });
+  }
+  for (const row of todayRows) {
+    const s = out.get(row.remote_id);
+    if (s) {
+      s.checks30 += row.checks ?? 0;
+      s.ok30 += row.ok ?? 0;
+    }
   }
   const byRemote = new Map();
   for (const row of lat) {

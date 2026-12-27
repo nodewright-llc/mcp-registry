@@ -337,8 +337,9 @@ test("a sign-in challenge stops after one request and does not read a tool list"
     () => new Response(null, { status: 401, headers: { "www-authenticate": "Bearer realm=\"mcp\"" } }),
     () => watchRemotes([{ url: URL, type: "streamable-http" }], { timeoutMs: 1000, captureRetryAfter: true }),
   );
-  assert.equal(calls.length, 1);
   assert.equal(calls[0].body.method, "server/discover");
+  assert.ok(calls.length <= 3, "MCP challenge plus at most two OAuth GETs");
+  assert.equal(calls.filter((c) => c.body).length, 1, "no tools/list after a sign-in challenge");
   assert.equal(results[0].authHint, "oauth");
   assert.equal(results[0].toolSnapshot, null);
 });
