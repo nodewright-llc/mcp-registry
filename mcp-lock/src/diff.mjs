@@ -5,7 +5,16 @@ import { normalizeUrl } from "./discover.mjs";
 function normUrl(v) {
   // When normalizeUrl rejects a URL (for example one with a query string), keep
   // the original case so case-only path or query changes are not masked.
-  return typeof v === "string" ? normalizeUrl(v) ?? v.trim().replace(/\/+$/, "") : null;
+  if (typeof v !== "string") return null;
+  const trimmed = v.trim();
+  try {
+    const parsed = new URL(trimmed);
+    // Host is case-insensitive; path, query, and trailing slash are kept exactly
+    // so a replacement such as /mcp -> /mcp/ is reported as endpoint drift.
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
 }
 
 export function selectLiveEndpoint(live, pinnedRemoteUrl) {

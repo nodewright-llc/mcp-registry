@@ -57,7 +57,7 @@ test("parseProvenanceQuery and provenanceCacheSuffix validate, reject credential
 
   assert.equal(
     provenanceCacheSuffix(new URL("https://mcp.nodewright.com/status/api/provenance.json?server=Com.Stripe/MCP&utm=1")),
-    "?server=com.stripe%2Fmcp",
+    "?server=Com.Stripe%2FMCP",
   );
   assert.equal(
     provenanceCacheSuffix(new URL("https://mcp.nodewright.com/status/api/provenance.json?servers=b,a,b")),

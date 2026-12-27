@@ -143,7 +143,7 @@ export function parseProvenanceQuery(url) {
     if (part.length > MAX_QUERY_LEN) {
       return { error: "invalid_servers", status: 400, message: "Server identifier exceeds maximum length." };
     }
-    const key = part.toLowerCase();
+    const key = part;
     if (!seen.has(key)) {
       seen.add(key);
       queries.push(part);
@@ -165,10 +165,10 @@ export function provenanceCacheSuffix(url) {
   const parsed = parseProvenanceQuery(url);
   if (parsed.error) return "";
   const params = new URLSearchParams();
-  if (parsed.mode === "server") params.set("server", parsed.query.toLowerCase());
+  if (parsed.mode === "server") params.set("server", parsed.query);
   else if (parsed.mode === "url") params.set("url", parsed.normalizedUrl);
   else if (parsed.mode === "servers") {
-    params.set("servers", [...parsed.queries].map((q) => q.toLowerCase()).sort().join(","));
+    params.set("servers", [...parsed.queries].sort().join(","));
   }
   const qs = params.toString();
   return qs ? `?${qs}` : "";
@@ -297,8 +297,9 @@ async function resolveServerByUrl(db, normalizedUrl) {
   const candidates = [];
   const seen = new Set();
   for (const row of results) {
-    if (normalizeRemoteUrl(row.matched_url) === normalizedUrl && !seen.has(row.name)) {
-      seen.add(row.name);
+    const candidateKey = `${row.name}\n${row.matched_url}`;
+    if (normalizeRemoteUrl(row.matched_url) === normalizedUrl && !seen.has(candidateKey)) {
+      seen.add(candidateKey);
       const { matched_url, matched_host, ...server } = row;
       candidates.push({ server, matchedUrl: matched_url, matchedHost: matched_host });
     }
