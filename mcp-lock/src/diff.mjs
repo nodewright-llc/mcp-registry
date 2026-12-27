@@ -1,6 +1,13 @@
 // Compare pinned mcp-lock.json entries against live provenance records.
 
-import { normalizeUrl } from "./discover.mjs";
+import { normalizeUrl, redactUrl, validatePublicRemoteUrl } from "./discover.mjs";
+
+// Endpoint URLs that come from the API are untrusted. Unsafe ones (credentials,
+// query tokens, sensitive path segments) are redacted before they reach CI logs.
+function safeDisplayUrl(v) {
+  if (typeof v !== "string" || !v) return v ?? null;
+  return validatePublicRemoteUrl(v).ok ? v : redactUrl(v);
+}
 
 function normUrl(v) {
   // When normalizeUrl rejects a URL (for example one with a query string), keep
@@ -136,9 +143,9 @@ export function compareServer(pinned, live) {
       field: "remote_url",
       code: "remote_url_changed",
       severity: "high",
-      pinned: pinned.remote_url ?? null,
-      live: endpoint.remote_url ?? null,
-      message: `Remote URL changed from ${pinned.remote_url ?? "none"} to ${endpoint.remote_url ?? "none"}.`,
+      pinned: safeDisplayUrl(pinned.remote_url),
+      live: safeDisplayUrl(endpoint.remote_url),
+      message: `Remote URL changed from ${safeDisplayUrl(pinned.remote_url) ?? "none"} to ${safeDisplayUrl(endpoint.remote_url) ?? "none"}.`,
     });
   }
 
