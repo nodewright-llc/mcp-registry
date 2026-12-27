@@ -1,0 +1,107 @@
+// HTTP client for the NodeWright MCP provenance API (/status/api/provenance.json).
+// Uses Node 18+ built-in fetch with zero external dependencies.
+
+export const DEFAULT_API_BASE = "https://mcp.nodewright.com";
+const REQUEST_TIMEOUT_MS = 15_000;
+const BATCH_SIZE = 50;
+
+export class ApiError extends Error {
+  constructor(message, { status = null } = {}) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function normalizeApiBase(raw) {
+  const value = (raw || DEFAULT_API_BASE).trim().replace(/\/+$/, "");
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new ApiError(`Invalid API base URL: ${raw}`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new ApiError(`API base URL must use http or https: ${raw}`);
+  }
+  return value;
+}
+
+async function fetchJson(url, fetchImpl = globalThis.fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(url, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "user-agent": "mcp-lock/0.1.0 (+https://mcp.nodewright.com/status)",
+      },
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      throw new ApiError(`Invalid JSON response from ${url} (HTTP ${res.status})`, { status: res.status });
+    }
+    return { status: res.status, ok: res.ok, data };
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err?.name === "AbortError") {
+      throw new ApiError(`Request timed out after ${REQUEST_TIMEOUT_MS}ms: ${url}`);
+    }
+    throw new ApiError(`Network error requesting ${url}: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchProvenanceByServer(apiBase, serverId, { fetchImpl } = {}) {
+  const base = normalizeApiBase(apiBase);
+  const endpoint = `${base}/status/api/provenance.json?server=${encodeURIComponent(serverId)}`;
+  const res = await fetchJson(endpoint, fetchImpl);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
+    throw new ApiError(`Provenance API error for server "${serverId}": ${msg}`, { status: res.status });
+  }
+  return res.data?.server ?? res.data?.servers?.[0] ?? null;
+}
+
+export async function fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl } = {}) {
+  const base = normalizeApiBase(apiBase);
+  const endpoint = `${base}/status/api/provenance.json?url=${encodeURIComponent(remoteUrl)}`;
+  const res = await fetchJson(endpoint, fetchImpl);
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
+    throw new ApiError(`Provenance API error for URL "${remoteUrl}": ${msg}`, { status: res.status });
+  }
+  return res.data?.server ?? res.data?.servers?.[0] ?? null;
+}
+
+export async function fetchProvenanceBatch(apiBase, serverIds, { fetchImpl } = {}) {
+  const base = normalizeApiBase(apiBase);
+  const matched = new Map();
+  const notFound = new Set();
+
+  for (let i = 0; i < serverIds.length; i += BATCH_SIZE) {
+    const chunk = serverIds.slice(i, i + BATCH_SIZE);
+    const endpoint = `${base}/status/api/provenance.json?servers=${encodeURIComponent(chunk.join(","))}`;
+    const res = await fetchJson(endpoint, fetchImpl);
+    if (!res.ok) {
+      const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
+      throw new ApiError(`Provenance API batch error: ${msg}`, { status: res.status });
+    }
+    for (const s of res.data?.servers ?? []) {
+      if (s?.id) matched.set(s.id.toLowerCase(), s);
+      if (s?.slug) matched.set(s.slug.toLowerCase(), s);
+    }
+    for (const nf of res.data?.not_found ?? []) {
+      notFound.add(nf);
+    }
+  }
+  return { matched, notFound: [...notFound] };
+}

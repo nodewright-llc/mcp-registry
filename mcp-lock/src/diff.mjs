@@ -1,0 +1,170 @@
+// Compare pinned mcp-lock.json entries against live provenance records.
+
+import { normalizeUrl } from "./discover.mjs";
+
+function normUrl(v) {
+  return typeof v === "string" ? normalizeUrl(v) ?? v.trim() : null;
+}
+
+export function compareServer(pinned, live) {
+  const drifts = [];
+
+  if (!live) {
+    drifts.push({
+      field: "server",
+      code: "server_not_found",
+      severity: "high",
+      pinned: pinned.id,
+      live: null,
+      message: `Server "${pinned.id}" was not found in the provenance API.`,
+    });
+    return { id: pinned.id, ok: false, drifts };
+  }
+
+  if (live.opted_out) {
+    drifts.push({
+      field: "opted_out",
+      code: "opted_out",
+      severity: "high",
+      pinned: false,
+      live: true,
+      message: `Server "${pinned.id}" opted out of monitoring and cannot be verified.`,
+    });
+    return { id: pinned.id, ok: false, drifts };
+  }
+
+  if (live.repo_owner_mismatch) {
+    drifts.push({
+      field: "repo_owner_mismatch",
+      code: "repo_owner_mismatch",
+      severity: "critical",
+      pinned: Boolean(pinned.repo_owner_mismatch),
+      live: true,
+      message: `Repository owner does not match the io.github namespace owner (repo: ${live.repo_url ?? "none"}).`,
+    });
+  }
+
+  if (Boolean(pinned.official) !== Boolean(live.official)) {
+    drifts.push({
+      field: "official",
+      code: pinned.official && !live.official ? "official_downgraded" : "official_changed",
+      severity: "high",
+      pinned: Boolean(pinned.official),
+      live: Boolean(live.official),
+      message: `Official status changed from ${Boolean(pinned.official)} to ${Boolean(live.official)}.`,
+    });
+  }
+
+  if ((pinned.repo_url ?? null) !== (live.repo_url ?? null)) {
+    drifts.push({
+      field: "repo_url",
+      code: "repo_url_changed",
+      severity: "high",
+      pinned: pinned.repo_url ?? null,
+      live: live.repo_url ?? null,
+      message: `Repository URL changed from ${pinned.repo_url ?? "none"} to ${live.repo_url ?? "none"}.`,
+    });
+  }
+
+  if (normUrl(pinned.remote_url) !== normUrl(live.remote_url)) {
+    drifts.push({
+      field: "remote_url",
+      code: "remote_url_changed",
+      severity: "high",
+      pinned: pinned.remote_url ?? null,
+      live: live.remote_url ?? null,
+      message: `Remote URL changed from ${pinned.remote_url ?? "none"} to ${live.remote_url ?? "none"}.`,
+    });
+  }
+
+  if ((pinned.schema_hash ?? null) !== (live.schema_hash ?? null)) {
+    drifts.push({
+      field: "schema_hash",
+      code: "schema_hash_changed",
+      severity: "high",
+      pinned: pinned.schema_hash ?? null,
+      live: live.schema_hash ?? null,
+      message: `Tool schema hash changed from ${pinned.schema_hash ?? "none"} to ${live.schema_hash ?? "none"}.`,
+    });
+  }
+
+  if ((pinned.tool_count ?? null) !== (live.tool_count ?? null)) {
+    drifts.push({
+      field: "tool_count",
+      code: "tool_count_changed",
+      severity: "medium",
+      pinned: pinned.tool_count ?? null,
+      live: live.tool_count ?? null,
+      message: `Tool count changed from ${pinned.tool_count ?? "unknown"} to ${live.tool_count ?? "unknown"}.`,
+    });
+  }
+
+  if ((pinned.auth_mode ?? null) !== (live.auth_mode ?? null)) {
+    drifts.push({
+      field: "auth_mode",
+      code: "auth_mode_changed",
+      severity: "high",
+      pinned: pinned.auth_mode ?? null,
+      live: live.auth_mode ?? null,
+      message: `Auth mode changed from ${pinned.auth_mode ?? "none"} to ${live.auth_mode ?? "none"}.`,
+    });
+  }
+
+  return {
+    id: pinned.id,
+    slug: pinned.slug,
+    ok: drifts.length === 0,
+    drifts,
+    recent_changes: Array.isArray(live.recent_changes) ? live.recent_changes.slice(0, 5) : [],
+  };
+}
+
+export function compareLockfile(lockfile, liveByKey) {
+  const keys = Object.keys(lockfile.servers).sort();
+  const results = [];
+  let passed = 0;
+  let drifted = 0;
+
+  for (const key of keys) {
+    const pinned = lockfile.servers[key];
+    const live =
+      liveByKey.get(pinned.id.toLowerCase()) ??
+      liveByKey.get(pinned.slug.toLowerCase()) ??
+      null;
+    const res = compareServer(pinned, live);
+    if (res.ok) passed++;
+    else drifted++;
+    results.push(res);
+  }
+
+  return {
+    ok: drifted === 0,
+    checked: results.length,
+    passed,
+    drifted,
+    results,
+  };
+}
+
+export function formatCheckReport(report) {
+  const lines = [];
+  for (const item of report.results) {
+    if (item.ok) {
+      lines.push(`OK    ${item.id}`);
+    } else {
+      lines.push(`DRIFT ${item.id}`);
+      for (const d of item.drifts) {
+        lines.push(`  [${d.severity.toUpperCase()}] ${d.message}`);
+      }
+    }
+  }
+  lines.push("");
+  if (report.ok) {
+    lines.push(`mcp-lock check passed: ${report.passed}/${report.checked} remote MCP server(s) match the lockfile.`);
+  } else {
+    lines.push(
+      `mcp-lock check failed: ${report.drifted} of ${report.checked} remote MCP server(s) drifted or failed verification. Run "mcp-lock update" after reviewing the changes.`,
+    );
+  }
+  return lines.join("\n");
+}

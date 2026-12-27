@@ -1,0 +1,435 @@
+// Read-only provenance and diff JSON API (/status/api/provenance.json).
+// Uses existing D1 tables (servers, remotes, optouts, slug_aliases, tool_changes)
+// with zero schema migrations. Never selects or exposes private security-signal
+// columns (security_flags_json, security_checked_at) or security_events.
+
+import { ORIGIN } from "./config.mjs";
+import { UNTRUSTED_THIRD_PARTY_LABEL, repoOwnerMismatch } from "./core-bridge.mjs";
+import { getOptouts } from "./db.mjs";
+import { isOptedOut } from "./scheduler.mjs";
+import { toolWatchReady } from "./schema.mjs";
+import { effectiveState, serverState } from "./state.mjs";
+import { changeImpact } from "./tool-watch.mjs";
+
+export const PROVENANCE_MAX_BATCH = 50;
+export const PROVENANCE_MAX_CHANGES = 20;
+const MAX_QUERY_LEN = 512;
+
+export function normalizeRemoteUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_QUERY_LEN) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.hash = "";
+    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
+
+export function parseProvenanceQuery(url) {
+  const serverRaw = url.searchParams.get("server");
+  const urlRaw = url.searchParams.get("url");
+  const serversRaw = url.searchParams.get("servers");
+
+  const provided = [serverRaw !== null, urlRaw !== null, serversRaw !== null].filter(Boolean).length;
+  if (provided === 0) {
+    return {
+      error: "missing_query",
+      status: 400,
+      message: "Provide ?server=<name-or-slug>, ?url=<remote-url>, or ?servers=<a,b,c>.",
+    };
+  }
+  if (provided > 1) {
+    return {
+      error: "ambiguous_query",
+      status: 400,
+      message: "Use only one of ?server=, ?url=, or ?servers= per request.",
+    };
+  }
+
+  if (serverRaw !== null) {
+    const q = serverRaw.trim();
+    if (!q || q.length > MAX_QUERY_LEN) {
+      return { error: "invalid_server", status: 400, message: "Provide a non-empty server name or slug." };
+    }
+    return { mode: "server", query: q };
+  }
+
+  if (urlRaw !== null) {
+    const normalizedUrl = normalizeRemoteUrl(urlRaw);
+    if (!normalizedUrl) {
+      return { error: "invalid_url", status: 400, message: "Provide a valid http or https remote URL." };
+    }
+    return { mode: "url", query: urlRaw.trim(), normalizedUrl };
+  }
+
+  const rawParts = serversRaw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (rawParts.length === 0) {
+    return { error: "invalid_servers", status: 400, message: "Provide at least one server name or slug in ?servers=." };
+  }
+  const seen = new Set();
+  const queries = [];
+  for (const part of rawParts) {
+    if (part.length > MAX_QUERY_LEN) {
+      return { error: "invalid_servers", status: 400, message: "Server identifier exceeds maximum length." };
+    }
+    const key = part.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      queries.push(part);
+    }
+  }
+  if (queries.length > PROVENANCE_MAX_BATCH) {
+    return {
+      error: "too_many_servers",
+      status: 400,
+      message: `Batch lookup accepts at most ${PROVENANCE_MAX_BATCH} unique servers.`,
+      max: PROVENANCE_MAX_BATCH,
+    };
+  }
+  return { mode: "servers", queries };
+}
+
+export function provenanceCacheSuffix(url) {
+  if (url.pathname !== "/status/api/provenance.json") return "";
+  const parsed = parseProvenanceQuery(url);
+  if (parsed.error) return "";
+  const params = new URLSearchParams();
+  if (parsed.mode === "server") params.set("server", parsed.query.toLowerCase());
+  else if (parsed.mode === "url") params.set("url", parsed.normalizedUrl);
+  else if (parsed.mode === "servers") {
+    params.set("servers", [...parsed.queries].map((q) => q.toLowerCase()).sort().join(","));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
+const SERVER_COLUMNS = `
+  name, slug, title, publisher, official, version, repository_url,
+  registry_updated_at, tier, opted_out
+`;
+
+function remoteColumnsSql(hasToolWatch) {
+  const base = `
+    id, server_name, url, transport, host, state,
+    last_checked_at, backoff_until, last_auth_hint, last_http_status,
+    last_state_change_at, last_latency_ms
+  `;
+  return hasToolWatch
+    ? `${base}, spec_version, tool_count, list_hash, tools_checked_at`
+    : base;
+}
+
+async function resolveServerByIdentifier(db, identifier) {
+  const lower = identifier.toLowerCase();
+  const row = await db
+    .prepare(
+      `SELECT ${SERVER_COLUMNS} FROM servers
+       WHERE removed_at IS NULL
+         AND (name = ?1 OR lower(name) = ?2 OR slug = ?2)
+       LIMIT 1`,
+    )
+    .bind(identifier, lower)
+    .first();
+  if (row) return row;
+
+  const aliased = await db
+    .prepare(
+      `SELECT s.name, s.slug, s.title, s.publisher, s.official, s.version, s.repository_url,
+              s.registry_updated_at, s.tier, s.opted_out
+       FROM slug_aliases a
+       JOIN servers s ON s.name = a.name
+       WHERE a.old_slug = ?1 AND s.removed_at IS NULL
+       LIMIT 1`,
+    )
+    .bind(lower)
+    .first();
+  return aliased ?? null;
+}
+
+async function resolveServersBatch(db, queries) {
+  const lowered = queries.map((q) => q.toLowerCase());
+  const loweredJson = JSON.stringify(lowered);
+  const [{ results: direct = [] }, { results: aliased = [] }] = await Promise.all([
+    db
+      .prepare(
+        `SELECT ${SERVER_COLUMNS} FROM servers
+         WHERE removed_at IS NULL
+           AND (
+             lower(name) IN (SELECT value FROM json_each(?1))
+             OR slug IN (SELECT value FROM json_each(?1))
+           )`,
+      )
+      .bind(loweredJson)
+      .all(),
+    db
+      .prepare(
+        `SELECT a.old_slug, s.name, s.slug, s.title, s.publisher, s.official, s.version, s.repository_url,
+                s.registry_updated_at, s.tier, s.opted_out
+         FROM slug_aliases a
+         JOIN servers s ON s.name = a.name
+         WHERE a.old_slug IN (SELECT value FROM json_each(?1)) AND s.removed_at IS NULL`,
+      )
+      .bind(loweredJson)
+      .all(),
+  ]);
+
+  const byKey = new Map();
+  for (const row of direct) {
+    byKey.set(row.name.toLowerCase(), row);
+    byKey.set(row.slug.toLowerCase(), row);
+  }
+  for (const row of aliased) {
+    const { old_slug, ...server } = row;
+    if (!byKey.has(old_slug.toLowerCase())) byKey.set(old_slug.toLowerCase(), server);
+  }
+
+  const matched = [];
+  const seenNames = new Set();
+  const notFound = [];
+  for (const q of queries) {
+    const found = byKey.get(q.toLowerCase());
+    if (!found) {
+      notFound.push(q);
+    } else if (!seenNames.has(found.name)) {
+      seenNames.add(found.name);
+      matched.push(found);
+    }
+  }
+  return { matched, notFound };
+}
+
+async function resolveServerByUrl(db, normalizedUrl) {
+  const host = new URL(normalizedUrl).hostname.toLowerCase();
+  const { results = [] } = await db
+    .prepare(
+      `SELECT s.name, s.slug, s.title, s.publisher, s.official, s.version, s.repository_url,
+              s.registry_updated_at, s.tier, s.opted_out, r.url AS matched_url
+       FROM remotes r
+       JOIN servers s ON s.name = r.server_name
+       WHERE lower(r.host) = ?1 AND s.removed_at IS NULL
+       ORDER BY s.tier, s.name, r.id`,
+    )
+    .bind(host)
+    .all();
+
+  for (const row of results) {
+    if (normalizeRemoteUrl(row.matched_url) === normalizedUrl) {
+      const { matched_url, ...server } = row;
+      return { server, matchedUrl: matched_url };
+    }
+  }
+  return null;
+}
+
+async function loadRemotesForServers(db, serverNames, hasToolWatch) {
+  const byServer = new Map(serverNames.map((n) => [n, []]));
+  if (serverNames.length === 0) return byServer;
+  const { results = [] } = await db
+    .prepare(
+      `SELECT ${remoteColumnsSql(hasToolWatch)}
+       FROM remotes
+       WHERE server_name IN (SELECT value FROM json_each(?1))
+       ORDER BY server_name, id`,
+    )
+    .bind(JSON.stringify(serverNames))
+    .all();
+  for (const r of results) {
+    const list = byServer.get(r.server_name);
+    if (list) list.push(r);
+  }
+  return byServer;
+}
+
+async function loadRecentChangesForServers(db, serverNames, optouts, hasToolWatch) {
+  const byServer = new Map(serverNames.map((n) => [n, []]));
+  if (!hasToolWatch || serverNames.length === 0) return byServer;
+  try {
+    const { results = [] } = await db
+      .prepare(
+        `SELECT c.server_name, c.seen_at, c.spec_version, c.change_type, c.tool_name,
+                c.tool_hash, c.previous_hash, c.list_hash, c.previous_list_hash,
+                c.tool_count, c.fields_json, r.host
+         FROM tool_changes c
+         JOIN remotes r ON r.id = c.remote_id
+         WHERE c.server_name IN (SELECT value FROM json_each(?1))
+         ORDER BY c.seen_at DESC, c.id DESC
+         LIMIT ?2`,
+      )
+      .bind(JSON.stringify(serverNames), Math.min(1000, serverNames.length * PROVENANCE_MAX_CHANGES))
+      .all();
+
+    for (const row of results) {
+      if (isOptedOut(row.host, optouts)) continue;
+      const list = byServer.get(row.server_name);
+      if (!list || list.length >= PROVENANCE_MAX_CHANGES) continue;
+      list.push({
+        seen_at: row.seen_at,
+        change_type: row.change_type,
+        tool_name: row.tool_name,
+        impact: changeImpact(row),
+        spec_version: row.spec_version ?? null,
+        tool_hash: row.tool_hash ?? null,
+        previous_hash: row.previous_hash ?? null,
+        list_hash: row.list_hash ?? null,
+        previous_list_hash: row.previous_list_hash ?? null,
+        tool_count: typeof row.tool_count === "number" ? row.tool_count : null,
+      });
+    }
+  } catch {
+    return byServer;
+  }
+  return byServer;
+}
+
+function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, preferredUrl = null) {
+  const all = rawRemotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
+  const visible = all.filter((r) => !isOptedOut(r.host, optouts));
+  const hostOptedOut = all.length > 0 && visible.length === 0;
+
+  if (server.opted_out || hostOptedOut) {
+    return {
+      id: server.name,
+      slug: server.slug,
+      name: server.name,
+      opted_out: true,
+      note: "The owner asked not to be monitored.",
+    };
+  }
+
+  const mismatch = repoOwnerMismatch(server.name, server.repository_url);
+  const status = serverState(visible.map((r) => r.effective));
+  const preferredNorm = preferredUrl ? normalizeRemoteUrl(preferredUrl) : null;
+  const primary =
+    (preferredNorm && visible.find((r) => normalizeRemoteUrl(r.url) === preferredNorm)) ||
+    visible.find((r) => r.list_hash) ||
+    visible.find((r) => r.effective === "up") ||
+    visible[0] ||
+    null;
+
+  const observedCandidates = visible
+    .flatMap((r) => [r.tools_checked_at, r.last_checked_at])
+    .filter((v) => typeof v === "string" && v.length > 0)
+    .sort();
+  const observedAt = primary?.tools_checked_at ?? primary?.last_checked_at ?? observedCandidates.pop() ?? null;
+
+  return {
+    id: server.name,
+    slug: server.slug,
+    name: server.name,
+    title: server.title ?? null,
+    publisher: server.publisher ?? null,
+    version: server.version ?? null,
+    remote_url: primary?.url ?? null,
+    repo_url: server.repository_url ?? null,
+    official: Boolean(server.official) && !mismatch,
+    repo_owner_mismatch: Boolean(mismatch),
+    tier: server.tier,
+    status,
+    auth_mode: primary?.last_auth_hint ?? null,
+    tool_count: typeof primary?.tool_count === "number" ? primary.tool_count : null,
+    schema_hash: primary?.list_hash ?? null,
+    spec_version: primary?.spec_version ?? null,
+    remotes: visible.map((r) => ({
+      url: r.url,
+      transport: r.transport,
+      status: r.effective,
+      auth_mode: r.last_auth_hint ?? null,
+      tool_count: typeof r.tool_count === "number" ? r.tool_count : null,
+      schema_hash: r.list_hash ?? null,
+      spec_version: r.spec_version ?? null,
+      tools_checked_at: r.tools_checked_at ?? null,
+      last_checked_at: r.last_checked_at ?? null,
+      last_state_change_at: r.last_state_change_at ?? null,
+    })),
+    recent_changes: recentChanges,
+    observed_at: observedAt,
+    status_url: `${ORIGIN}/status/${server.slug}`,
+  };
+}
+
+export async function queryProvenance(db, parsed, nowMs) {
+  const generatedAt = new Date(nowMs).toISOString();
+  const [optouts, watchState] = await Promise.all([getOptouts(db), toolWatchReady(db)]);
+  const hasToolWatch = Boolean(watchState?.watch);
+
+  if (parsed.mode === "server") {
+    const server = await resolveServerByIdentifier(db, parsed.query);
+    if (!server) {
+      return { status: 404, maxAge: 60, body: { error: "not_found", query: parsed.query } };
+    }
+    const [remotesMap, changesMap] = await Promise.all([
+      loadRemotesForServers(db, [server.name], hasToolWatch),
+      loadRecentChangesForServers(db, [server.name], optouts, hasToolWatch),
+    ]);
+    const record = serializeProvenance(
+      server,
+      remotesMap.get(server.name) ?? [],
+      changesMap.get(server.name) ?? [],
+      optouts,
+      nowMs,
+    );
+    return {
+      status: 200,
+      body: {
+        notice: UNTRUSTED_THIRD_PARTY_LABEL,
+        generated_at: generatedAt,
+        server: record,
+        servers: [record],
+        not_found: [],
+      },
+    };
+  }
+
+  if (parsed.mode === "url") {
+    const found = await resolveServerByUrl(db, parsed.normalizedUrl);
+    if (!found) {
+      return { status: 404, maxAge: 60, body: { error: "not_found", query: parsed.query } };
+    }
+    const [remotesMap, changesMap] = await Promise.all([
+      loadRemotesForServers(db, [found.server.name], hasToolWatch),
+      loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch),
+    ]);
+    const record = serializeProvenance(
+      found.server,
+      remotesMap.get(found.server.name) ?? [],
+      changesMap.get(found.server.name) ?? [],
+      optouts,
+      nowMs,
+      found.matchedUrl,
+    );
+    return {
+      status: 200,
+      body: {
+        notice: UNTRUSTED_THIRD_PARTY_LABEL,
+        generated_at: generatedAt,
+        server: record,
+        servers: [record],
+        not_found: [],
+      },
+    };
+  }
+
+  const { matched, notFound } = await resolveServersBatch(db, parsed.queries);
+  const names = matched.map((s) => s.name);
+  const [remotesMap, changesMap] = await Promise.all([
+    loadRemotesForServers(db, names, hasToolWatch),
+    loadRecentChangesForServers(db, names, optouts, hasToolWatch),
+  ]);
+  const records = matched.map((s) =>
+    serializeProvenance(s, remotesMap.get(s.name) ?? [], changesMap.get(s.name) ?? [], optouts, nowMs),
+  );
+  return {
+    status: 200,
+    body: {
+      notice: UNTRUSTED_THIRD_PARTY_LABEL,
+      generated_at: generatedAt,
+      servers: records,
+      not_found: notFound,
+    },
+  };
+}
