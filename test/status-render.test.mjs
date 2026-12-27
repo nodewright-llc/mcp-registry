@@ -10,7 +10,7 @@ import { isIndexable } from "../status/src/db.mjs";
 import { esc, jsonLd, layout, safeHref } from "../status/src/html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks, installableUrl } from "../status/src/install.mjs";
 import { renderAbout, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
-import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus } from "../status/src/routes.mjs";
+import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus, summaryCacheSuffix } from "../status/src/routes.mjs";
 
 const NOW = Date.parse("2026-12-12T12:00:00Z");
 const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
@@ -109,6 +109,13 @@ test("the feed cache key keeps only normalized paging fields", () => {
   assert.equal(feedCacheSuffix(new URL("https://mcp.nodewright.com/status/feeds/changes.rss?since=1999-01-01T00:00:01.000Z"), nowMs), "");
 });
 
+test("the summary cache key includes page and pageSize", () => {
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status/api/summary.json")), "?page=1&pageSize=500");
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status/api/summary.json?page=2&pageSize=10")), "?page=2&pageSize=10");
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status/api/summary.json?limit=10")), "?page=1&pageSize=10");
+  assert.equal(summaryCacheSuffix(new URL("https://mcp.nodewright.com/status")), "");
+});
+
 test("esc escapes every HTML-significant character", () => {
   assert.equal(esc(`<a href="x" onclick='y'>&\``), "&lt;a href=&quot;x&quot; onclick=&#39;y&#39;&gt;&amp;&#96;");
   assert.equal(esc(null), "");
@@ -190,6 +197,7 @@ test("indexable needs tier 1-2, a 40+ character description, 24 h of history, an
   assert.equal(isIndexable(server({ tier: 3 }), remotes, NOW), false, "tier 3");
   assert.equal(isIndexable(server({ description: "Too short." }), remotes, NOW), false, "thin description");
   assert.equal(isIndexable(server({ description: null }), remotes, NOW), false, "no description");
+  assert.equal(isIndexable(server({ description: null, description_len: 40 }), remotes, NOW), true, "description length without the text");
   assert.equal(isIndexable(ok, [remote({ first_checked_at: ago(23) })], NOW), false, "under 24 h of history");
   assert.equal(isIndexable(ok, [remote({ first_checked_at: null })], NOW), false, "never checked");
   assert.equal(isIndexable(server({ opted_out: 1 }), remotes, NOW), false, "opted out");
@@ -264,6 +272,10 @@ test("about and overview name provenance, not install counts, and the safety lim
   }
   assert.match(about, /No paid placement or paid ranking, ever/);
   assert.match(about, /registry-verified publisher namespaces/);
+  assert.match(about, /every 30 minutes/);
+  assert.match(about, /every 24 hours/);
+  assert.match(about, /every 12 hours/);
+  assert.doesNotMatch(about, /every 2 to 12 hours/);
 });
 
 test("every page carries the footer disclaimer", () => {

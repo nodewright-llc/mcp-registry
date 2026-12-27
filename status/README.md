@@ -20,10 +20,10 @@ the setup steps, for a redeploy or your own copy.
 | Path | What |
 | --- | --- |
 | `worker.mjs` | Worker entry: `fetch` (pages) and `scheduled` (crons) |
-| `src/cron.mjs` | Cron dispatch: `*/5 * * * *` probes, `17 3 * * *` daily job |
+| `src/cron.mjs` | Cron dispatch: `0-6,8-16,18-21,23-36,38-51,53-59 * * * *` probes, `7,22,37,52 * * * *` discovery slices, `17 3 * * *` daily job |
 | `src/scheduler.mjs` | Due query, ≤80 checks/run, ≤2 per host, opt-outs, circuit breaker, tool-list hashes, one batched D1 write |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
-| `src/daily.mjs` | Daily rollup (SQL window functions), pruning, indexable recompute, registry metadata sync, auto-discovery |
+| `src/daily.mjs` | Daily rollup (SQL window functions), pruning (including 3 snapshots per remote), indexable recompute, registry metadata sync; discovery slices |
 | `src/classify.mjs` | Shared `tierFor` rules and registry status (`deleted` / `deprecated`) |
 | `src/routes.mjs` | HTTP routes, canonical 301s, JSON API, sitemap, robots, badge, `caches.default` |
 | `src/pages.mjs`, `src/html.mjs` | Plain string templates; every value escaped; JSON-LD |
@@ -50,7 +50,7 @@ Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
 | `/status/feeds/changes.json`, `/status/feeds/changes.atom`, `/status/feeds/changes.rss` | Tool-change feeds (hashes and names only), Ed25519 signature headers. JSON is paged with `next` | 60 s |
 | `/status/feeds/servers/<slug>.json` | One server's tool-list history | 60 s |
 | `/privacy`, `/terms`, `/support` | Hosted-endpoint privacy, terms and support. Served by the `/mcp` Worker, linked from every status page | 1 h |
-| `/status/api/summary.json`, `/status/api/<slug>.json` | JSON, CORS `*`, untrusted-data notice | 300 s |
+| `/status/api/summary.json`, `/status/api/<slug>.json` | JSON, CORS `*`, untrusted-data notice. `summary.json` is paged (`?page=`, `?pageSize=` or `?limit=`, default 500, max 1,000) and includes `total`, `page`, `pageSize`, `nextPage` | 300 s |
 | `/status/badge/<slug>.svg` | Status badge | 300 s |
 | `/sitemap.xml` → `/sitemap-status.xml` | Indexable pages only, `lastmod` = last meaningful change | 1 h |
 | `/robots.txt` | Allows `/status`, disallows `/status/api/` and `/mcp`, crawl-delay for non-Google bots | 1 day |
@@ -66,15 +66,17 @@ request cap. The batch of 80 checks uses that limit.
 
 | Limit | Value | This Worker |
 | --- | --- | --- |
-| External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per `*/5` run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages), so a run stays in the low hundreds of fetches |
-| D1 queries / invocation | 50 | Probe run: 2 selects + one batch. Writes use `json_each(?)`, one bound parameter each |
+| External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per probe run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages), so a run stays at or under 400 fetches |
+| D1 queries / invocation | 10,000 | Probe run: 2 selects + one batch. Writes use `json_each(?)`, one bound parameter each |
 | D1 bound parameters / query | 100 | One JSON parameter per write |
-| D1 rows written / day | depends on the D1 plan | One status update per checked remote. Tool snapshots and changes are a second batch |
-| D1 rows read / day | 5,000,000 | Pages cached; feeds cached 60 s |
+| D1 rows written / month | 50,000,000 | One status update per checked remote. Tool snapshots and changes are a second batch |
+| D1 rows read / month | 25,000,000,000 | Pages cached; feeds cached 60 s |
+| D1 storage | 5 GB | Daily prune keeps 8 days of checks, 90 days of rollups, and the newest 3 tool snapshots per remote |
 
-At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch is what
-lets Tier 2 grow well past that without a new paid service. Per host, still at
-most 2 remotes per run, on the tier interval (30 min / 2 h / 12 h).
+At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch and the
+every-minute probe cron are what let the directory cover the reachable public
+remote set (caps at 40,000 remotes) without a new paid service. Per host, still
+at most 2 remotes per run, on the tier interval (30 min / 24 h / 12 h).
 
 ## Test locally (no Cloudflare account needed)
 
@@ -96,7 +98,8 @@ npx wrangler d1 migrations apply nodewright-mcp-status --local
 npx wrangler d1 execute nodewright-mcp-status --local --file=seed.sql
 npx wrangler dev --test-scheduled
 # another terminal:
-curl "http://localhost:8787/__scheduled?cron=*/5+*+*+*+*"              # one probe run (real probes!)
+curl "http://localhost:8787/__scheduled?cron=0-6,8-16,18-21,23-36,38-51,53-59+*+*+*+*"  # one probe run (real probes!)
+curl "http://localhost:8787/__scheduled?cron=7,22,37,52+*+*+*+*"      # one discovery slice
 curl "http://localhost:8787/__scheduled?cron=17+3+*+*+*"               # the daily job
 open http://localhost:8787/status
 ```
@@ -119,15 +122,17 @@ which is Ryan-only because it changes the live database). Re-applying is safe:
 metadata and tier are updated, slugs and check history are kept. The daily
 cron also refreshes metadata of tracked servers from the registry
 (`updated_since`, ≤ 5 pages a day) and adds newly listed remote URLs of tracked
-servers, then auto-discovers new ones: it skips `deleted`, `deprecated`,
-package-only, test/template names, and anything `tierFor` rejects; it inserts
-tier 1 servers up to 1,000 tracked remotes and tier 2 servers only while
-tracked remotes stay at or under 600, at most 25 new servers per UTC day
-(`discover_day`, `discover_day_count`). Recent updates walk at most 3 pages
-(`discover_recent_since`, `discover_recent_cursor`); a backfill walk covers
-at most 5 pages (`discover_backfill_cursor`) and restarts when the list ends.
+servers. Discovery runs every 15 minutes (`7,22,37,52`): it skips `deleted`,
+`deprecated`, package-only, test/template names, and anything `tierFor`
+rejects; it inserts tier 1 and tier 2 servers up to 40,000 tracked remotes, at
+most 1,000 new servers per UTC day (`discover_day`, `discover_day_count`).
+Recent updates walk at most 3 pages per slice (`discover_recent_since`,
+`discover_recent_cursor`); a backfill walk covers at most 12 pages
+(`discover_backfill_cursor`) and restarts when the list ends. Newly discovered
+remotes get `next_check_at` spread uniformly across the next 24 hours.
 `discover_last_run` is saved on a successful discovery run. Worst-case
-registry fetches for the daily run stay at or under 39.
+registry fetches for a discovery slice stay at or under 45. The daily job
+prunes `tool_snapshots` to the newest 3 rows per remote.
 
 ## Deploy
 
@@ -171,7 +176,7 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    - `workers_dev = false`: leave the `workers.dev` route off, so the Worker
      serves only on the routes below.
 
-   Then set the same two cron triggers and the routes below. Record the new
+   Then set the same three cron triggers and the routes below. Record the new
    version id and the previous version id (for rollback).
    The routes are `mcp.nodewright.com/status*`, `/sitemap.xml`,
    `/sitemap-status.xml` and `/robots.txt` in zone `nodewright.com`. Cloudflare
@@ -185,7 +190,7 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    curl -s -X POST https://mcp.nodewright.com/mcp -H 'content-type: application/json' \
      -H 'accept: application/json, text/event-stream' \
      -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -c 200   # /mcp unchanged
-   npx wrangler tail nodewright-mcp-status               # watch a cron run (every 5 min)
+   npx wrangler tail nodewright-mcp-status               # watch a cron run (skips :07, :17, :22, :37, :52)
    ```
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.

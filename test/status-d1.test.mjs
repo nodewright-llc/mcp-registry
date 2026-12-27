@@ -8,16 +8,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  CANDIDATE_POOL,
   DISCOVER_BACKFILL_MAX_PAGES,
   DISCOVER_RECENT_MAX_PAGES,
   DISCOVERY_MAX_NEW_SERVERS_PER_DAY,
   DISCOVERY_REMOTE_CAP,
   MAX_PROBES_PER_RUN,
+  MAX_TRACKED_REMOTES,
   STATUS_USER_AGENT,
+  SUMMARY_MAX_PAGE_SIZE,
+  SUMMARY_PAGE_SIZE,
   SYNC_MAX_PAGES,
+  TOOL_SNAPSHOTS_PER_REMOTE,
 } from "../status/src/config.mjs";
-import { DAILY_CRON, scheduled } from "../status/src/cron.mjs";
-import { discoverServers, runDaily, syncRegistry } from "../status/src/daily.mjs";
+import { DAILY_CRON, DISCOVERY_CRON, PROBE_CRON, scheduled } from "../status/src/cron.mjs";
+import { discoverServers, runDaily, runDiscoverySlice, syncRegistry } from "../status/src/daily.mjs";
 import { isIndexable } from "../status/src/db.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { runProbeCycle } from "../status/src/scheduler.mjs";
@@ -123,10 +128,10 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // Schema probe + 2 selects + 1 batch of 3 statements.
-  assert.ok(d.stats.queries <= 6, `${d.stats.queries} D1 queries`);
-  assert.equal(d.stats.batches, 1);
-  assert.ok(d.stats.maxParams <= 9);
+  // Schema probe + due/opt-out selects + claim batch + reload + Batch 1.
+  assert.ok(d.stats.queries <= 240, `${d.stats.queries} D1 queries`);
+  assert.equal(d.stats.batches, 2);
+  assert.ok(d.stats.maxParams <= 20);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
   const run = d.raw.prepare("SELECT * FROM runs").get();
   assert.equal(run.selected, 72);
@@ -430,7 +435,7 @@ test("a failed D1 write leaves every remote due and marks nothing down", { skip 
   console.error = (...args) => errors.push(args.join(" "));
   try {
     await withFetch(unreachable, async () => {
-      assert.equal(await scheduled({ cron: "*/5 * * * *" }, { STATUS_DB: broken }, { now: () => T0, rng }), null);
+      assert.equal(await scheduled({ cron: PROBE_CRON }, { STATUS_DB: broken }, { now: () => T0, rng }), null);
     });
   } finally {
     console.error = original;
@@ -441,15 +446,24 @@ test("a failed D1 write leaves every remote due and marks nothing down", { skip 
   assert.match(errors.join("\n"), /D1 is down/);
 });
 
-test("scheduled() dispatches the daily cron and the probe cron", { skip }, async () => {
+test("scheduled() dispatches the daily cron, discovery slice, and probe cron", { skip }, async () => {
   const d = db();
   addServer(d, { name: "s/x", slug: "s--x", remotes: ["https://s.example.com/mcp"] });
   await withFetch(oauth, async () => {
-    const probe = await scheduled({ cron: "*/5 * * * *" }, { STATUS_DB: d }, { now: () => T0, rng });
+    const probe = await scheduled({ cron: PROBE_CRON }, { STATUS_DB: d }, { now: () => T0, rng });
     assert.equal(probe.selected, 1);
+    const otherMinute = await scheduled({ cron: "0 * * * *" }, { STATUS_DB: d }, { now: () => T0 + MIN, rng });
+    assert.equal(otherMinute.selected, 0);
   });
   const daily = await scheduled({ cron: DAILY_CRON }, { STATUS_DB: d }, { now: () => T0 + 25 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
   assert.ok(daily.statements >= 5);
+  assert.equal(daily.discover, undefined);
+  const slice = await scheduled(
+    { cron: DISCOVERY_CRON },
+    { STATUS_DB: d },
+    { now: () => T0 + 25 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) },
+  );
+  assert.equal(slice.discover.pages, 2);
   assert.equal(await scheduled({ cron: DAILY_CRON }, {}), null, "no binding: no crash");
 });
 
@@ -582,33 +596,36 @@ test("discovery inserts an untracked tier 1 server with a unique slug and due re
     servers: [discoverItem("com.stripe/discover-one", { url: "https://discover-one.example.com/mcp" })],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   const row = d.raw.prepare("SELECT * FROM servers WHERE name = 'com.stripe/discover-one'").get();
   assert.equal(row.tier, 1);
   assert.equal(row.slug, "com-stripe--discover-one");
   const remotes = remotesOf(d, "com.stripe/discover-one");
   assert.equal(remotes.length, 1);
   assert.equal(remotes[0].url, "https://discover-one.example.com/mcp");
-  assert.equal(remotes[0].next_check_at, iso(T0));
+  const due = Date.parse(remotes[0].next_check_at);
+  assert.ok(due >= T0 && due <= T0 + 24 * HOUR);
 });
 
 test("discovery inserts tier 2 under DISCOVERY_REMOTE_CAP and skips once the cap is reached", { skip }, async () => {
   const d = db();
   addServer(d, { name: "cap/holder", slug: "cap--holder", remotes: [] });
   const insert = d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('cap/holder', ?, 'streamable-http', 'cap.example.com', ?)");
+  d.raw.exec("BEGIN");
   for (let i = 0; i < DISCOVERY_REMOTE_CAP - 1; i++) insert.run(`https://cap.example.com/mcp/${i}`, iso(T0));
+  d.raw.exec("COMMIT");
   const first = async () => ({
     servers: [discoverItem("io.github.acme/under-cap", { url: "https://under-cap.example.com/mcp" })],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: first });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: first });
   assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'io.github.acme/under-cap'").get().tier, 2);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, DISCOVERY_REMOTE_CAP);
   const second = async () => ({
     servers: [discoverItem("io.github.acme/over-cap", { url: "https://over-cap.example.com/mcp" })],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0 + 24 * 3600_000, fetchPage: second });
+  await runDiscoverySlice(d, { now: () => T0 + 24 * 3600_000, fetchPage: second });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'io.github.acme/over-cap'").get().n, 0);
 });
 
@@ -624,7 +641,7 @@ test("discovery skips deleted, deprecated, package-only, test-name, and tierFor-
     ],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, 0);
 });
 
@@ -659,7 +676,7 @@ test("discovery does not add a remote URL already tracked under another server",
     ],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/dup-only'").get().n, 0);
   assert.deepEqual(remotesOf(d, "com.stripe/dup-plus").map((r) => r.url), ["https://unique-plus.example.com/mcp"]);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE url = 'https://shared.example.com/mcp'").get().n, 1);
@@ -676,21 +693,21 @@ test("discovery slug collision with an existing slug or alias gets a -2 suffix",
     ],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.equal(d.raw.prepare("SELECT slug FROM servers WHERE name = 'io.github.foo/bar'").get().slug, "io-github-foo--bar-2");
   assert.equal(d.raw.prepare("SELECT slug FROM servers WHERE name = 'com.stripe/aliased'").get().slug, "com-stripe--aliased-2");
 });
 
-test("discovery inserts at most 25 new servers per day", { skip }, async () => {
+test("discovery inserts at most 1,000 new servers per day", { skip }, async () => {
   const d = db();
   const servers = Array.from({ length: DISCOVERY_MAX_NEW_SERVERS_PER_DAY + 5 }, (_, i) =>
-    discoverItem(`io.github.acme/cap-${String(i).padStart(2, "0")}`, { url: `https://day-cap-${i}.example.com/mcp` }),
+    discoverItem(`io.github.acme/cap-${String(i).padStart(4, "0")}`, { url: `https://day-cap-${i}.example.com/mcp` }),
   );
-  await runDaily(d, { now: () => T0, fetchPage: async () => ({ servers, metadata: {} }) });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: async () => ({ servers, metadata: {} }) });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY);
 });
 
-test("discovery recent pass resumes from its cursor; backfill restarts; page limits stay at 3 and 5", { skip }, async () => {
+test("discovery recent pass resumes from its cursor; backfill restarts; page limits stay at 3 and 12", { skip }, async () => {
   const d = db();
   let n = 0;
   const first = await discoverServers(d, T0, {
@@ -726,7 +743,7 @@ test("discovery recent pass resumes from its cursor; backfill restarts; page lim
   assert.equal(restart[1].cursor, undefined, "backfill restarts when nextCursor is absent");
 });
 
-test("worst-case registry fetch count across the daily run stays at or under 39", { skip }, async () => {
+test("worst-case registry fetch count for daily sync stays at or under 15", { skip }, async () => {
   const d = db();
   let pages = 0;
   const out = await runDaily(d, {
@@ -736,34 +753,49 @@ test("worst-case registry fetch count across the daily run stays at or under 39"
       return { servers: [], metadata: { nextCursor: `c${pages}` } };
     },
   });
-  assert.equal(pages, SYNC_MAX_PAGES + DISCOVER_RECENT_MAX_PAGES + DISCOVER_BACKFILL_MAX_PAGES);
-  assert.ok(pages * 3 <= 39, `${pages} pages * 3 retries`);
+  assert.equal(pages, SYNC_MAX_PAGES);
+  assert.ok(pages * 3 <= 15, `${pages} pages * 3 retries`);
   assert.equal(out.sync.pages, SYNC_MAX_PAGES);
-  assert.equal(out.discover.pages, DISCOVER_RECENT_MAX_PAGES + DISCOVER_BACKFILL_MAX_PAGES);
 });
 
-test("a discovery registry error does not stop rollup, prune, or sync", { skip }, async () => {
+test("discovery slice reads at most 3 recent + 12 backfill pages", { skip }, async () => {
+  const d = db();
+  let pages = 0;
+  const out = await runDiscoverySlice(d, {
+    now: () => T0,
+    fetchPage: async () => {
+      pages++;
+      return { servers: [], metadata: { nextCursor: `c${pages}` } };
+    },
+  });
+  assert.equal(pages, DISCOVER_RECENT_MAX_PAGES + DISCOVER_BACKFILL_MAX_PAGES);
+  assert.ok(pages <= 15);
+  assert.ok(pages * 3 <= 45, `${pages} pages * 3 retries`);
+  assert.equal(out.discover.recentPages, DISCOVER_RECENT_MAX_PAGES);
+  assert.equal(out.discover.backfillPages, DISCOVER_BACKFILL_MAX_PAGES);
+});
+
+test("a discovery registry error stays inside the discovery slice", { skip }, async () => {
   const d = db();
   addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Old", remotes: ["https://mcp.stripe.com"] });
   const day = Date.parse("2026-12-11T00:00:00Z");
   d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 120, 1)").run(iso(day + 3600_000));
   d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - 10 * 24 * 3600_000));
-  let n = 0;
-  const out = await runDaily(d, {
+  const daily = await runDaily(d, {
+    now: () => T0,
+    fetchPage: async () => ({
+      servers: [registryItem("com.stripe/mcp", { title: "Stripe", remotes: [{ type: "streamable-http", url: "https://mcp.stripe.com" }] })],
+      metadata: {},
+    }),
+  });
+  const slice = await runDiscoverySlice(d, {
     now: () => T0,
     fetchPage: async () => {
-      n++;
-      if (n === 1) {
-        return {
-          servers: [registryItem("com.stripe/mcp", { title: "Stripe", remotes: [{ type: "streamable-http", url: "https://mcp.stripe.com" }] })],
-          metadata: {},
-        };
-      }
       throw new Error("discovery 503");
     },
   });
-  assert.equal(out.sync.updated, 1);
-  assert.match(out.discoverError, /discovery 503/);
+  assert.equal(daily.sync.updated, 1);
+  assert.match(slice.discoverError, /discovery 503/);
   assert.equal(d.raw.prepare("SELECT title FROM servers WHERE name = 'com.stripe/mcp'").get().title, "Stripe");
   assert.equal(d.raw.prepare("SELECT checks FROM daily WHERE day = '2026-12-11'").get().checks, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * 3600_000)).n, 0);
@@ -789,15 +821,17 @@ test("discovery throws on a soft registry page and leaves cursors intact", { ski
 
 function fillRemotes(d, name, count, prefix) {
   const insert = d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, 'streamable-http', ?, ?)");
+  d.raw.exec("BEGIN");
   for (let i = 0; i < count; i++) insert.run(name, `https://${prefix}.example.com/mcp/${i}`, `${prefix}.example.com`, iso(T0));
+  d.raw.exec("COMMIT");
 }
 
-test("sync plus discovery stays at 1,000 remotes when sync fills the last slot", { skip }, async () => {
+test("sync plus discovery stays at 40,000 remotes when sync fills the last slot", { skip }, async () => {
   const d = db();
   addServer(d, { name: "held/cap", slug: "held--cap", remotes: ["https://held-cap.example.com/mcp"] });
-  fillRemotes(d, "held/cap", 997, "held-cap");
+  fillRemotes(d, "held/cap", MAX_TRACKED_REMOTES - 3, "held-cap");
   addServer(d, { name: "com.stripe/sync-slot", slug: "com-stripe--sync-slot", remotes: ["https://sync-slot.example.com/mcp"] });
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, 999);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, MAX_TRACKED_REMOTES - 1);
   const page = async () => ({
     servers: [
       registryItem("com.stripe/sync-slot", {
@@ -811,7 +845,8 @@ test("sync plus discovery stays at 1,000 remotes when sync fills the last slot",
     metadata: {},
   });
   await runDaily(d, { now: () => T0, fetchPage: page });
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, 1000);
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, MAX_TRACKED_REMOTES);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/after-sync'").get().n, 0);
 });
 
@@ -834,6 +869,7 @@ test("sync plus discovery stays at the tier-2 remote cap when sync fills the las
     metadata: {},
   });
   await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, DISCOVERY_REMOTE_CAP);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'io.github.acme/after-sync-t2'").get().n, 0);
 });
@@ -854,33 +890,36 @@ test("discovery does not re-add a remote URL that sync just inserted", { skip },
     metadata: {},
   });
   await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes WHERE url = 'https://fresh-sync.example.com/mcp'").get().n, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/clone'").get().n, 0);
 });
 
-test("a discovery batch failure leaves sync, rollup, prune, and the sync cursor committed", { skip }, async () => {
+test("a discovery batch failure leaves the daily sync, rollup, and prune committed", { skip }, async () => {
   const d = db();
   addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Old", remotes: ["https://mcp.stripe.com"] });
   const day = Date.parse("2026-12-11T00:00:00Z");
   d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 120, 1)").run(iso(day + 3600_000));
   d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - 10 * 24 * 3600_000));
-  const real = d.batch.bind(d);
-  let batches = 0;
-  d.batch = async (statements) => {
-    batches += 1;
-    if (batches === 2) throw new Error("discovery batch failed");
-    return real(statements);
-  };
-  const out = await runDaily(d, {
+  await runDaily(d, {
     now: () => T0,
     fetchPage: async () => ({
-      servers: [
-        registryItem("com.stripe/mcp", { title: "Stripe", remotes: [{ type: "streamable-http", url: "https://mcp.stripe.com" }] }),
-        discoverItem("com.stripe/uncommitted", { url: "https://uncommitted.example.com/mcp" }),
-      ],
+      servers: [registryItem("com.stripe/mcp", { title: "Stripe", remotes: [{ type: "streamable-http", url: "https://mcp.stripe.com" }] })],
       metadata: {},
     }),
   });
+  const real = d.batch.bind(d);
+  d.batch = async () => {
+    throw new Error("discovery batch failed");
+  };
+  const out = await runDiscoverySlice(d, {
+    now: () => T0,
+    fetchPage: async () => ({
+      servers: [discoverItem("com.stripe/uncommitted", { url: "https://uncommitted.example.com/mcp" })],
+      metadata: {},
+    }),
+  });
+  d.batch = real;
   assert.match(out.discoverError, /discovery batch failed/);
   assert.equal(d.raw.prepare("SELECT title FROM servers WHERE name = 'com.stripe/mcp'").get().title, "Stripe");
   assert.equal(d.raw.prepare("SELECT checks FROM daily WHERE day = '2026-12-11'").get().checks, 1);
@@ -889,16 +928,16 @@ test("a discovery batch failure leaves sync, rollup, prune, and the sync cursor 
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/uncommitted'").get().n, 0);
 });
 
-test("discovery admits at most 25 new servers across two runs on the same UTC day", { skip }, async () => {
+test("discovery admits at most 1,000 new servers across two slices on the same UTC day", { skip }, async () => {
   const d = db();
-  const first = Array.from({ length: 20 }, (_, i) =>
-    discoverItem(`io.github.acme/day-a-${String(i).padStart(2, "0")}`, { url: `https://day-a-${i}.example.com/mcp` }),
+  const first = Array.from({ length: 600 }, (_, i) =>
+    discoverItem(`io.github.acme/day-a-${String(i).padStart(3, "0")}`, { url: `https://day-a-${i}.example.com/mcp` }),
   );
-  const second = Array.from({ length: 20 }, (_, i) =>
-    discoverItem(`io.github.acme/day-b-${String(i).padStart(2, "0")}`, { url: `https://day-b-${i}.example.com/mcp` }),
+  const second = Array.from({ length: 600 }, (_, i) =>
+    discoverItem(`io.github.acme/day-b-${String(i).padStart(3, "0")}`, { url: `https://day-b-${i}.example.com/mcp` }),
   );
-  await runDaily(d, { now: () => T0, fetchPage: async () => ({ servers: first, metadata: {} }) });
-  await runDaily(d, { now: () => T0 + 3600_000, fetchPage: async () => ({ servers: second, metadata: {} }) });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: async () => ({ servers: first, metadata: {} }) });
+  await runDiscoverySlice(d, { now: () => T0 + 3600_000, fetchPage: async () => ({ servers: second, metadata: {} }) });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY);
   assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_day'").get().value, "2026-12-12");
   assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'discover_day_count'").get().value, String(DISCOVERY_MAX_NEW_SERVERS_PER_DAY));
@@ -912,7 +951,7 @@ test("discovery admits tier 1 servers before tier 2 when the daily cap binds", {
     ),
     discoverItem("com.stripe/priority", { url: "https://priority.example.com/mcp" }),
   ];
-  await runDaily(d, { now: () => T0, fetchPage: async () => ({ servers, metadata: {} }) });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: async () => ({ servers, metadata: {} }) });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY);
   assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'com.stripe/priority'").get().tier, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name LIKE 'io.github.acme/t2-%'").get().n, DISCOVERY_MAX_NEW_SERVERS_PER_DAY - 1);
@@ -931,7 +970,7 @@ test("discovery stores one remote when a server lists slash and non-slash varian
     ],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.equal(remotesOf(d, "com.stripe/both-slash").length, 1);
 });
 
@@ -949,7 +988,7 @@ test("next-day sync does not add a shared URL discovery already skipped", { skip
     ],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: page });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: page });
   assert.deepEqual(remotesOf(d, "com.stripe/shared-day").map((r) => r.url), ["https://unique-day.example.com/mcp"]);
   await runDaily(d, { now: () => T0 + 24 * 3600_000, fetchPage: page });
   assert.deepEqual(remotesOf(d, "com.stripe/shared-day").map((r) => r.url), ["https://unique-day.example.com/mcp"]);
@@ -962,7 +1001,7 @@ test("next-day sync does not add a slash variant of a discovered remote", { skip
     servers: [discoverItem("com.stripe/both-day", { url: "https://both.example.com/mcp" })],
     metadata: {},
   });
-  await runDaily(d, { now: () => T0, fetchPage: day1 });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: day1 });
   assert.deepEqual(remotesOf(d, "com.stripe/both-day").map((r) => r.url), ["https://both.example.com/mcp"]);
   const day2 = async () => ({
     servers: [discoverItem("com.stripe/both-day", { url: "https://both.example.com/mcp/" })],
@@ -1056,6 +1095,17 @@ test("GET /status renders the overview with counts, vendors and install box", { 
   assert.match(body, /content="index,follow"/);
   assert.doesNotMatch(body, /<script>alert/);
   assert.doesNotMatch(body, /Opted|Gone/, "opted-out and removed servers are not listed");
+  const blocks = [...body.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const list = blocks.find((b) => b["@type"] === "ItemList");
+  assert.ok(list, "overview JSON-LD ItemList is present");
+  assert.deepEqual(
+    list.itemListElement.map((item) => item.url),
+    [
+      "https://mcp.nodewright.com/status/com-stripe--agent",
+      "https://mcp.nodewright.com/status/com-stripe--mcp",
+      "https://mcp.nodewright.com/status/io-github-x--evil",
+    ],
+  );
 });
 
 test("GET /status/<slug> renders an indexable server page with uptime", { skip }, async () => {
@@ -1150,6 +1200,10 @@ test("JSON API: summary and per-server, with CORS and the untrusted notice", { s
   assert.match(data.notice, /UNTRUSTED THIRD-PARTY DATA/);
   assert.equal(data.servers.length, 4);
   assert.equal(data.counts.up, 4);
+  assert.equal(data.total, 4);
+  assert.equal(data.page, 1);
+  assert.equal(data.pageSize, SUMMARY_PAGE_SIZE);
+  assert.equal(data.nextPage, null);
   const one = JSON.parse((await get(d, "/status/api/com-stripe--mcp.json")).body);
   assert.equal(one.name, "com.stripe/mcp");
   assert.equal(one.state, "up");
@@ -1486,7 +1540,9 @@ test("a failed tool-watch batch does not undo the status write", { skip }, async
   let n = 0;
   d.batch = async (statements) => {
     n += 1;
-    if (n === 2) throw new Error("tool batch failed");
+    if (statements.some((statement) => statement.sql.includes("INSERT INTO tool_snapshots") || statement.sql.includes("INSERT INTO tool_changes"))) {
+      throw new Error("tool batch failed");
+    }
     return real(statements);
   };
   const summary = await runProbeCycle(d, {
@@ -1743,4 +1799,576 @@ test("an uncached server page reads few D1 rows", { skip }, async () => {
   d.resetStats();
   await get(d, "/status/com-stripe--mcp");
   assert.ok(d.stats.queries <= 7, `${d.stats.queries} queries`);
+});
+
+test("newly discovered remotes get next_check_at spread over 24 hours", { skip }, async () => {
+  const d = db();
+  const servers = Array.from({ length: 8 }, (_, i) =>
+    discoverItem(`io.github.acme/spread-${i}`, { url: `https://spread-${i}.example.com/mcp` }),
+  );
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: async () => ({ servers, metadata: {} }) });
+  const dues = d.raw.prepare("SELECT next_check_at FROM remotes ORDER BY id").all().map((r) => Date.parse(r.next_check_at));
+  assert.equal(dues.length, 8);
+  assert.ok(dues.every((ms) => ms >= T0 && ms <= T0 + 24 * HOUR));
+  assert.ok(new Set(dues).size > 1, "burst is not all due at once");
+  assert.equal(dues[0], T0);
+  assert.ok(dues[dues.length - 1] > T0);
+});
+
+test("candidate pool of 5,000 fills the batch when one host dominates the first 400 due rows", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "big/host", slug: "big--host", remotes: [] });
+  const insert = d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('big/host', ?, 'streamable-http', 'big.example.com', ?)");
+  d.raw.exec("BEGIN");
+  for (let i = 0; i < 400; i++) insert.run(`https://big.example.com/mcp/${i}`, iso(T0 - 2 * MIN));
+  d.raw.exec("COMMIT");
+  for (let i = 0; i < 90; i++) {
+    addServer(d, { name: `other.v${i}/m`, slug: `other-v${i}--m`, remotes: [`https://other-${i}.example.com/mcp`] });
+  }
+  assert.equal(CANDIDATE_POOL, 5000);
+  let summary;
+  const calls = await withFetch(oauth, async () => {
+    summary = await runProbeCycle(d, { now: () => T0, rng });
+  });
+  assert.ok(summary.selected <= MAX_PROBES_PER_RUN);
+  assert.equal(summary.selected, MAX_PROBES_PER_RUN);
+  const perHost = new Map();
+  for (const c of calls) perHost.set(new URL(c.url).host, (perHost.get(new URL(c.url).host) ?? 0) + 1);
+  assert.equal(perHost.get("big.example.com"), 2);
+  assert.ok([...perHost.values()].every((n) => n <= 2));
+  assert.ok(calls.length <= MAX_PROBES_PER_RUN);
+});
+
+test("worst-case subrequests per probe run stays at or under 400", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < MAX_PROBES_PER_RUN; i++) {
+    addServer(d, { name: `worst.v${i}/m`, slug: `worst-v${i}--m`, remotes: [`https://worst-${i}.example.com/mcp`] });
+  }
+  const json = (body, status = 200, headers = {}) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+  const calls = await withFetch((url, init) => {
+    if (init.method === "DELETE") return new Response(null, { status: 200 });
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
+    if (body.method === "server/discover") return new Response("", { status: 400 });
+    if (body.method === "initialize") {
+      return json({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "x", version: "1" } } });
+    }
+    if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (body.method === "tools/list") {
+      if (body.params?.cursor) return json({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "beta" }] } });
+      return json({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "alpha" }], nextCursor: "p2" } });
+    }
+    return json({ jsonrpc: "2.0", id: 1, result: {} });
+  }, async () => {
+    await runProbeCycle(d, { now: () => T0, rng });
+  });
+  assert.ok(calls.length <= 400, `${calls.length} fetches`);
+});
+
+test("summary.json pages servers and keeps counts for every visible server", { skip }, async () => {
+  const d = db();
+  for (let i = 0; i < 3; i++) {
+    addServer(d, {
+      name: `io.github.page/s${i}`,
+      slug: `io-github-page--s${i}`,
+      title: `Page ${i}`,
+      description: GOOD,
+      remotes: [`https://page-${i}.example.com/mcp`],
+    });
+  }
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_checked_at = ?, first_checked_at = ?").run(iso(T0 - 5 * MIN), iso(T0 - 48 * HOUR));
+  const first = JSON.parse((await get(d, "/status/api/summary.json?page=1&pageSize=1")).body);
+  const second = JSON.parse((await get(d, "/status/api/summary.json?page=2&limit=1")).body);
+  const capped = JSON.parse((await get(d, "/status/api/summary.json?pageSize=5000")).body);
+  assert.equal(first.servers.length, 1);
+  assert.equal(first.total, 3);
+  assert.equal(first.page, 1);
+  assert.equal(first.pageSize, 1);
+  assert.equal(first.nextPage, 2);
+  assert.equal(first.counts.up, 3);
+  assert.equal(second.servers.length, 1);
+  assert.equal(second.page, 2);
+  assert.equal(second.nextPage, 3);
+  assert.notEqual(second.servers[0].slug, first.servers[0].slug);
+  assert.equal(capped.pageSize, SUMMARY_MAX_PAGE_SIZE);
+  assert.ok(capped.servers.length <= SUMMARY_MAX_PAGE_SIZE);
+  const def = JSON.parse((await get(d, "/status/api/summary.json")).body);
+  assert.ok(def.servers.length <= SUMMARY_PAGE_SIZE);
+
+  const store = new Map();
+  const cache = {
+    async match(req) {
+      return store.get(req.url)?.clone();
+    },
+    async put(req, res) {
+      store.set(req.url, res);
+    },
+  };
+  await handleStatusRequest(new Request("https://mcp.nodewright.com/status/api/summary.json?page=1&pageSize=1"), { STATUS_DB: d }, null, { now: () => T0, cache });
+  await handleStatusRequest(new Request("https://mcp.nodewright.com/status/api/summary.json?page=2&pageSize=1"), { STATUS_DB: d }, null, { now: () => T0, cache });
+  assert.ok([...store.keys()].some((k) => k.includes("page=1")));
+  assert.ok([...store.keys()].some((k) => k.includes("page=2")));
+});
+
+test("daily snapshot prune keeps the newest 3 per remote", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "snap/a", slug: "snap--a", remotes: ["https://snap-a.example.com/mcp"] });
+  addServer(d, { name: "snap/b", slug: "snap--b", remotes: ["https://snap-b.example.com/mcp"] });
+  const insert = d.raw.prepare(
+    "INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json) VALUES (?, ?, ?, '2026-07-28', 1, ?, '[]')",
+  );
+  for (let i = 0; i < 5; i++) insert.run(1, "snap/a", iso(T0 + i * HOUR), `a${i}`);
+  insert.run(2, "snap/b", iso(T0), "b0");
+  insert.run(2, "snap/b", iso(T0 + HOUR), "b1");
+  await runDaily(d, { now: () => T0 + 6 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  const a = d.raw.prepare("SELECT list_hash FROM tool_snapshots WHERE remote_id = 1 ORDER BY checked_at DESC, id DESC").all().map((r) => r.list_hash);
+  const b = d.raw.prepare("SELECT list_hash FROM tool_snapshots WHERE remote_id = 2 ORDER BY checked_at").all().map((r) => r.list_hash);
+  assert.equal(TOOL_SNAPSHOTS_PER_REMOTE, 3);
+  assert.deepEqual(a, ["a4", "a3", "a2"]);
+  assert.deepEqual(b, ["b0", "b1"]);
+});
+
+test("overview and summary stay up with 60 opt-out hosts and hide those hosts", { skip }, async () => {
+  const d = db();
+  addServer(d, {
+    name: "keep/visible",
+    slug: "keep--visible",
+    title: "Keep",
+    description: GOOD,
+    remotes: ["https://keep.example.com/mcp"],
+  });
+  addServer(d, {
+    name: "hide/exact",
+    slug: "hide--exact",
+    title: "Hide Exact",
+    description: GOOD,
+    remotes: ["https://opt-00.example.com/mcp"],
+  });
+  addServer(d, {
+    name: "hide/sub",
+    slug: "hide--sub",
+    title: "Hide Sub",
+    description: GOOD,
+    remotes: ["https://api.opt-01.example.com/mcp"],
+  });
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_checked_at = ?, first_checked_at = ?").run(iso(T0 - 5 * MIN), iso(T0 - 48 * HOUR));
+  const insert = d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES (?, ?)");
+  d.raw.exec("BEGIN");
+  for (let i = 0; i < 60; i++) insert.run(`opt-${String(i).padStart(2, "0")}.example.com`, iso(T0));
+  d.raw.exec("COMMIT");
+  const overview = await get(d, "/status");
+  const summary = await get(d, "/status/api/summary.json");
+  assert.equal(overview.status, 200);
+  assert.equal(summary.status, 200);
+  const data = JSON.parse(summary.body);
+  assert.equal(data.total, 1);
+  assert.deepEqual(data.servers.map((s) => s.slug), ["keep--visible"]);
+  assert.match(overview.body, /keep--visible|Keep/);
+  assert.doesNotMatch(overview.body, /Hide Exact|Hide Sub|hide--exact|hide--sub/);
+  assert.doesNotMatch(summary.body, /hide--exact|hide--sub/);
+});
+
+test("opt-outs match underscore and percent hosts literally on overview and summary", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "keep/plain", slug: "keep--plain", title: "Keep Plain", description: GOOD, remotes: ["https://notmy_host.example/mcp"] });
+  addServer(d, { name: "hide/under", slug: "hide--under", title: "Hide Under", description: GOOD, remotes: ["https://api.my_host.example/mcp"] });
+  d.raw
+    .prepare("INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at) VALUES (?, ?, ?, ?, ?, 0, '', '1.0.0', 'https://github.com/x/y', ?, 1, 0, ?)")
+    .run("hide/pct", "hide--pct", "Hide Pct", GOOD, "hide", iso(T0 - 48 * HOUR), iso(T0 - 72 * HOUR));
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('hide/pct', 'https://pct.example/mcp', 'streamable-http', 'api.my%host.example', ?)")
+    .run(iso(T0 - MIN));
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_checked_at = ?, first_checked_at = ?").run(iso(T0 - 5 * MIN), iso(T0 - 48 * HOUR));
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('My_Host.Example', ?), ('my%host.example', ?)").run(iso(T0), iso(T0));
+  const overview = await get(d, "/status");
+  const summary = await get(d, "/status/api/summary.json");
+  assert.equal(overview.status, 200);
+  assert.equal(summary.status, 200);
+  const data = JSON.parse(summary.body);
+  assert.deepEqual(data.servers.map((s) => s.slug), ["keep--plain"]);
+  assert.match(overview.body, /Keep Plain|keep--plain/);
+  assert.doesNotMatch(overview.body, /Hide Under|Hide Pct|hide--under|hide--pct/);
+  assert.doesNotMatch(summary.body, /hide--under|hide--pct/);
+  assert.match(summary.body, /keep--plain/);
+});
+
+function advancingClock(startMs, finishMs) {
+  let calls = 0;
+  return () => {
+    calls += 1;
+    return calls === 1 ? startMs : finishMs;
+  };
+}
+
+function toolSnap(name, hash) {
+  return {
+    specVersion: "2026-07-28",
+    toolCount: 1,
+    listHash: hash,
+    tools: [{ name, hash, fields: { name: hash, description: hash, inputSchema: hash, outputSchema: hash, annotations: hash } }],
+  };
+}
+
+test("an older overlapping probe run cannot overwrite a newer up state", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "race/x", slug: "race--x", remotes: ["https://race.example.com/mcp"] });
+  const olderStart = Date.parse("2026-12-12T00:00:00Z");
+  const olderFinish = Date.parse("2026-12-12T00:07:00Z");
+  const newerStart = Date.parse("2026-12-12T00:06:00Z");
+  const newerFinish = Date.parse("2026-12-12T00:06:10Z");
+  let releaseOlder;
+  const olderGate = new Promise((resolve) => {
+    releaseOlder = resolve;
+  });
+  const older = runProbeCycle(d, {
+    now: advancingClock(olderStart, olderFinish),
+    rng,
+    probe: async (targets) => {
+      await olderGate;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: false,
+          httpStatus: null,
+          latencyMs: null,
+          authHint: "timeout",
+          redirectHost: null,
+          toolSnapshot: toolSnap("stale", "aa".repeat(32)),
+        })),
+      };
+    },
+  });
+  await runProbeCycle(d, {
+    now: advancingClock(newerStart, newerFinish),
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 12,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: toolSnap("fresh", "bb".repeat(32)),
+      })),
+    }),
+  });
+  releaseOlder();
+  await older;
+  const row = remotesOf(d, "race/x")[0];
+  assert.equal(row.state, "up");
+  assert.equal(row.last_checked_at, iso(newerStart));
+  assert.equal(row.consecutive_failures, 0);
+  assert.equal(row.list_hash, "bb".repeat(32));
+  const snaps = d.raw.prepare("SELECT list_hash, checked_at FROM tool_snapshots ORDER BY id").all().map((r) => ({ ...r }));
+  assert.equal(snaps.length, 1);
+  assert.equal(snaps[0].list_hash, "bb".repeat(32));
+  assert.equal(snaps[0].checked_at, iso(newerStart));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(olderStart)).n, 0);
+});
+
+test("equal runStartedAt lets only the first writer apply", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "tie/x", slug: "tie--x", remotes: ["https://tie.example.com/mcp"] });
+  const started = Date.parse("2026-12-12T00:00:00Z");
+  await runProbeCycle(d, {
+    now: () => started,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 8,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: toolSnap("first", "11".repeat(32)),
+      })),
+    }),
+  });
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(started));
+  const second = await runProbeCycle(d, {
+    now: () => started,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: false,
+        httpStatus: null,
+        latencyMs: null,
+        authHint: "timeout",
+        redirectHost: null,
+        toolSnapshot: toolSnap("second", "22".repeat(32)),
+      })),
+    }),
+  });
+  const row = remotesOf(d, "tie/x")[0];
+  assert.equal(second.updatesWritten, 0);
+  assert.equal(row.state, "up");
+  assert.equal(row.last_checked_at, iso(started));
+  assert.equal(row.consecutive_failures, 0);
+  assert.equal(row.list_hash, "11".repeat(32));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM tool_snapshots").get().list_hash, "11".repeat(32));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
+test("guarded update writes remote state and tool hash together", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "atom/x", slug: "atom--x", remotes: ["https://atom.example.com/mcp"] });
+  const { UPDATE_REMOTES_SQL, UPDATE_TOOL_STATE_SQL } = await import("../status/src/scheduler.mjs");
+  assert.doesNotMatch(UPDATE_REMOTES_SQL, /list_hash/);
+  assert.doesNotMatch(UPDATE_REMOTES_SQL, /tools_json/);
+  assert.match(UPDATE_REMOTES_SQL, /last_checked_at IS NULL OR last_checked_at </);
+  assert.match(UPDATE_REMOTES_SQL, /next_check_at = \?/);
+  assert.match(UPDATE_TOOL_STATE_SQL, /list_hash = \?/);
+  assert.match(UPDATE_TOOL_STATE_SQL, /tools_json = \?/);
+  assert.match(UPDATE_TOOL_STATE_SQL, /last_checked_at = \?/);
+  await runProbeCycle(d, {
+    now: () => T0,
+    rng,
+    probe: async (targets) => ({
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 9,
+        authHint: "open",
+        redirectHost: null,
+        toolSnapshot: toolSnap("alpha", "cc".repeat(32)),
+      })),
+    }),
+  });
+  const row = remotesOf(d, "atom/x")[0];
+  assert.equal(row.state, "up");
+  assert.equal(row.list_hash, "cc".repeat(32));
+  assert.match(row.tools_json, /alpha/);
+  assert.equal(row.last_checked_at, iso(T0));
+});
+
+test("daily opt-out cleanup matches underscore hosts literally", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "hide/under", slug: "hide--under", remotes: ["https://api.my_host.example/mcp"] });
+  addServer(d, { name: "keep/plain", slug: "keep--plain", remotes: ["https://api.myhost.example/mcp"] });
+  addServer(d, { name: "keep/x", slug: "keep--x", remotes: ["https://api.myXhost.example/mcp"] });
+  const ids = Object.fromEntries(d.raw.prepare("SELECT server_name, id FROM remotes").all().map((r) => [r.server_name, r.id]));
+  const insertSnap = d.raw.prepare(
+    "INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json) VALUES (?, ?, ?, '2026-07-28', 1, 'cc', '[]')",
+  );
+  for (const name of ["hide/under", "keep/plain", "keep/x"]) {
+    insertSnap.run(ids[name], name, iso(T0));
+    d.raw.prepare("UPDATE remotes SET tools_json = ?, list_hash = 'cc' WHERE id = ?").run("[{\"name\":\"alpha\"}]", ids[name]);
+  }
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('my_host.example', ?)").run(iso(T0));
+  await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["hide/under"]).n, 0);
+  assert.equal(d.raw.prepare("SELECT tools_json FROM remotes WHERE id = ?").get(ids["hide/under"]).tools_json, null);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["keep/plain"]).n, 1);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes WHERE id = ?").get(ids["keep/plain"]).list_hash, "cc");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["keep/x"]).n, 1);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes WHERE id = ?").get(ids["keep/x"]).list_hash, "cc");
+});
+
+test("a failed checks or runs write rolls back the remote status update", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "atom/fail", slug: "atom--fail", remotes: ["https://atom-fail.example.com/mcp"] });
+  const before = remotesOf(d, "atom/fail")[0];
+  const real = d.batch.bind(d);
+  d.batch = async (statements) => {
+    if (statements.some((statement) => statement.sql.includes("INSERT INTO checks") || statement.sql.includes("INSERT INTO runs"))) {
+      throw new Error("status batch failed");
+    }
+    return real(statements);
+  };
+  await assert.rejects(
+    () =>
+      runProbeCycle(d, {
+        now: () => T0,
+        rng,
+        probe: async (targets) => ({
+          results: targets.map((remote) => ({
+            url: remote.url,
+            transport: "streamable-http",
+            reachable: true,
+            httpStatus: 200,
+            latencyMs: 5,
+            authHint: "open",
+            redirectHost: null,
+          })),
+        }),
+      }),
+    /status batch failed/,
+  );
+  const after = remotesOf(d, "atom/fail")[0];
+  assert.equal(after.state, before.state);
+  assert.equal(after.last_checked_at, before.last_checked_at);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 0);
+});
+
+test("an overlapping run does not probe a remote another run already claimed", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "lease/x", slug: "lease--x", remotes: ["https://lease.example.com/mcp"] });
+  d.raw.prepare("UPDATE remotes SET list_hash = ?, tools_json = ? WHERE id = 1").run("aa".repeat(32), "[{\"name\":\"alpha\"}]");
+  const firstStart = Date.parse("2026-12-12T00:00:00Z");
+  const secondStart = Date.parse("2026-12-12T00:01:00Z");
+  let releaseFirst;
+  const gate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let secondProbes = 0;
+  const first = runProbeCycle(d, {
+    now: () => firstStart,
+    rng,
+    probe: async (targets) => {
+      await gate;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 7,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: toolSnap("beta", "bb".repeat(32)),
+        })),
+      };
+    },
+  });
+  const second = await runProbeCycle(d, {
+    now: () => secondStart,
+    rng,
+    probe: async (targets) => {
+      secondProbes += targets.length;
+      return { results: [] };
+    },
+  });
+  assert.equal(second.selected, 0);
+  assert.equal(secondProbes, 0);
+  releaseFirst();
+  await first;
+  const row = remotesOf(d, "lease/x")[0];
+  assert.equal(row.list_hash, "bb".repeat(32));
+  assert.equal(row.state, "up");
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+});
+
+test("two runs at the same timestamp claim a due remote only once", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "same/x", slug: "same--x", remotes: ["https://same-claim.example.com/mcp"] });
+  const started = Date.parse("2026-12-12T00:00:00Z");
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let probes = 0;
+  const probe = async (targets) => {
+    probes += targets.length;
+    await gate;
+    return {
+      results: targets.map((remote) => ({
+        url: remote.url,
+        transport: "streamable-http",
+        reachable: true,
+        httpStatus: 200,
+        latencyMs: 6,
+        authHint: "open",
+        redirectHost: null,
+      })),
+    };
+  };
+  const first = runProbeCycle(d, { now: () => started, rng, probe });
+  const second = runProbeCycle(d, { now: () => started, rng, probe });
+  // Let both runs reach the probe gate, then finish.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  const summaries = await Promise.all([first, second]);
+  assert.equal(probes, 1);
+  assert.equal(summaries.filter((s) => s.selected === 1).length, 1);
+  assert.equal(summaries.filter((s) => s.selected === 0).length, 1);
+  const row = remotesOf(d, "same/x")[0];
+  assert.equal(row.consecutive_successes, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+});
+
+test("an expired lease fences out the earlier run even if it finishes first", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "fence/x", slug: "fence--x", remotes: ["https://fence.example.com/mcp"] });
+  d.raw
+    .prepare("UPDATE remotes SET state = 'down', consecutive_failures = 3, consecutive_successes = 0, list_hash = ?, tools_json = ? WHERE id = 1")
+    .run("aa".repeat(32), "[{\"name\":\"alpha\"}]");
+  const aStart = Date.parse("2026-12-12T00:00:00Z");
+  const bStart = Date.parse("2026-12-12T00:06:00Z");
+  let releaseA;
+  let releaseB;
+  const gateA = new Promise((resolve) => {
+    releaseA = resolve;
+  });
+  const gateB = new Promise((resolve) => {
+    releaseB = resolve;
+  });
+  const runA = runProbeCycle(d, {
+    now: () => aStart,
+    rng,
+    probe: async (targets) => {
+      await gateA;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 5,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: toolSnap("beta", "bb".repeat(32)),
+        })),
+      };
+    },
+  });
+  const runB = runProbeCycle(d, {
+    now: () => bStart,
+    rng,
+    probe: async (targets) => {
+      await gateB;
+      return {
+        results: targets.map((remote) => ({
+          url: remote.url,
+          transport: "streamable-http",
+          reachable: true,
+          httpStatus: 200,
+          latencyMs: 6,
+          authHint: "open",
+          redirectHost: null,
+          toolSnapshot: toolSnap("alpha", "aa".repeat(32)),
+        })),
+      };
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  releaseA();
+  const summaryA = await runA;
+  releaseB();
+  const summaryB = await runB;
+  assert.equal(summaryA.updatesWritten, 0);
+  assert.equal(summaryB.updatesWritten, 1);
+  const row = remotesOf(d, "fence/x")[0];
+  assert.equal(row.list_hash, "aa".repeat(32));
+  assert.equal(row.state, "down");
+  assert.equal(row.consecutive_successes, 1);
+  assert.equal(row.consecutive_failures, 0);
+  assert.equal(row.last_checked_at, iso(bStart));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT checked_at FROM checks").get().checked_at, iso(bStart));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(aStart)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE list_hash = ?").get("bb".repeat(32)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
 });

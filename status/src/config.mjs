@@ -1,8 +1,8 @@
 // Limits and constants for the status Worker. The Cloudflare account is on
 // Workers Paid (10,000 subrequests per invocation, no daily request cap).
-// The probe batch is 80 because that plan can make the calls. D1 still has
-// 50 queries and 100 bound parameters per invocation. Fetch wait does not
-// count as CPU.
+// The probe batch is 80 because that plan can make the calls. D1 Paid allows
+// 10,000 queries per invocation and 100 bound parameters per query. Fetch
+// wait does not count as CPU.
 
 export const ORIGIN = "https://mcp.nodewright.com";
 export const MCP_ENDPOINT = `${ORIGIN}/mcp`;
@@ -11,20 +11,22 @@ export const STATUS_USER_AGENT = `NodeWright-MCP-Status/1.0 (+${ABOUT_URL})`;
 export const REPO_URL = "https://github.com/nodewright-llc/mcp-registry";
 export const GLAMA_URL = "https://glama.ai/mcp/connectors/io.github.nodewright-llc/mcp-registry";
 
-// Logical checks per scheduled run, canaries included. 80 per 5 minutes on
+// Logical checks per scheduled run, canaries included. 80 per probe minute on
 // Workers Paid. A tool list is a few HTTP calls on top of the reachability
 // request, still far under 10,000 subrequests. At most 2 remotes per host.
 export const MAX_PROBES_PER_RUN = 80;
 export const MAX_PER_HOST_PER_RUN = 2;
 // Due rows read per run before the per-host cap and opt-outs are applied.
-export const CANDIDATE_POOL = 400;
+// 5,000 so one host with thousands of remotes cannot fill the pool and starve
+// every other host.
+export const CANDIDATE_POOL = 5000;
 export const PROBE_CONCURRENCY = 6;
 export const PROBE_TIMEOUT_MS = 4000;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-export const TIER_INTERVAL_MS = { 1: 30 * MINUTE, 2: 2 * HOUR, 3: 12 * HOUR };
-export const TIER_LABEL = { 1: "30 minutes", 2: "2 hours", 3: "12 hours" };
+export const TIER_INTERVAL_MS = { 1: 30 * MINUTE, 2: 24 * HOUR, 3: 12 * HOUR };
+export const TIER_LABEL = { 1: "30 minutes", 2: "24 hours", 3: "12 hours" };
 export const JITTER = 0.1; // next_check_at = interval * (1 +/- 10%)
 
 // Honest status (spec §5).
@@ -57,12 +59,24 @@ export const RUNS_RETENTION_DAYS = 8;
 // most 3 times, so <= 15 external subrequests.
 export const SYNC_MAX_PAGES = 5;
 
-// Daily auto-discovery: recent + backfill pages, same 3-retry budget.
-// Worst case for the whole daily run is (5 + 3 + 5) * 3 = 39 registry fetches.
+// Discovery slice (every 15 minutes): recent + backfill pages, same 3-retry
+// budget. Worst case per slice is (3 + 12) * 3 = 45 registry fetches.
+// 96 slices/day * 12 backfill pages = 1,152 pages/day, more than one full
+// registry pass.
 export const DISCOVER_RECENT_MAX_PAGES = 3;
-export const DISCOVER_BACKFILL_MAX_PAGES = 5;
-export const DISCOVERY_REMOTE_CAP = 600; // headroom under MAX_TRACKED_REMOTES = 1000
-export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 25;
+export const DISCOVER_BACKFILL_MAX_PAGES = 12;
+export const MAX_TRACKED_REMOTES = 40000;
+export const DISCOVERY_REMOTE_CAP = 40000;
+export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 1000;
+export const DISCOVER_SPREAD_MS = 24 * HOUR;
+
+// Keep the newest tool-list snapshots per remote so a flapping list cannot
+// grow D1 without bound. Daily prune deletes older rows.
+export const TOOL_SNAPSHOTS_PER_REMOTE = 3;
+
+// /status/api/summary.json paging.
+export const SUMMARY_PAGE_SIZE = 500;
+export const SUMMARY_MAX_PAGE_SIZE = 1000;
 
 // SEO quality bar (spec §6.4).
 export const INDEX_MIN_DESCRIPTION_CHARS = 40;

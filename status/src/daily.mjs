@@ -1,10 +1,9 @@
 // The daily cron (17 3 * * *): roll yesterday's checks into `daily`, prune old
-// rows, recompute the indexable flag, sync registry metadata for tracked
-// servers, and auto-discover new servers. All aggregation runs in SQL (window
-// functions), so Worker CPU stays low. External subrequests: registry sync
-// plus discovery, at most SYNC_MAX_PAGES + DISCOVER_RECENT_MAX_PAGES +
-// DISCOVER_BACKFILL_MAX_PAGES pages (each registryFetch retries at most 3
-// times, so <= 39 fetches).
+// rows, recompute the indexable flag, and sync registry metadata for tracked
+// servers. Discovery runs on its own slice cron. All aggregation runs in SQL
+// (window functions), so Worker CPU stays low. External subrequests: registry
+// sync, at most SYNC_MAX_PAGES pages (each registryFetch retries at most 3
+// times, so <= 15 fetches).
 
 import { blockedReason } from "../../lib/health.mjs";
 import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, serverOf, toListRelease } from "./core-bridge.mjs";
@@ -14,13 +13,16 @@ import {
   DAILY_RETENTION_DAYS,
   DISCOVER_BACKFILL_MAX_PAGES,
   DISCOVER_RECENT_MAX_PAGES,
+  DISCOVER_SPREAD_MS,
   DISCOVERY_MAX_NEW_SERVERS_PER_DAY,
   DISCOVERY_REMOTE_CAP,
   INDEX_MIN_HISTORY_MS,
+  MAX_TRACKED_REMOTES,
   RUNS_RETENTION_DAYS,
   SYNC_MAX_PAGES,
+  TOOL_SNAPSHOTS_PER_REMOTE,
 } from "./config.mjs";
-import { INDEXABLE_SQL } from "./db.mjs";
+import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
@@ -31,25 +33,25 @@ const DAY_MS = 24 * 3600_000;
 // including its subdomains, and for a server flagged opted_out.
 const OPTED_OUT_REMOTE = `remote_id IN (
   SELECT r.id FROM remotes r
-  WHERE EXISTS (
-    SELECT 1 FROM optouts o
-    WHERE lower(r.host) = lower(trim(o.host, '.'))
-       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
-  )
+  WHERE ${OPTOUT_HOST_SQL("r.host")}
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
 const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
 WHERE id IN (
   SELECT r.id FROM remotes r
-  WHERE EXISTS (
-    SELECT 1 FROM optouts o
-    WHERE lower(r.host) = lower(trim(o.host, '.'))
-       OR lower(r.host) LIKE '%.' || replace(replace(lower(trim(o.host, '.')), '%', ''), '_', '')
-  )
+  WHERE ${OPTOUT_HOST_SQL("r.host")}
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
-const MAX_TRACKED_REMOTES = 1000;
 const MAX_REMOTES_PER_SERVER = 5;
+
+// Keep the newest TOOL_SNAPSHOTS_PER_REMOTE snapshots per remote. Older rows
+// from a flapping list are deleted; other remotes are left alone.
+export const PRUNE_TOOL_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE id IN (
+  SELECT id FROM (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY remote_id ORDER BY checked_at DESC, id DESC) AS rn
+    FROM tool_snapshots
+  ) WHERE rn > ?1
+)`;
 
 export const ROLLUP_SQL = `WITH c AS (
   SELECT remote_id, ok, latency_ms FROM checks WHERE checked_at >= ?1 AND checked_at < ?2
@@ -90,6 +92,7 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
     statements.push(
       db.prepare("DELETE FROM tool_changes WHERE seen_at < ?1").bind(old),
       db.prepare("DELETE FROM tool_snapshots WHERE checked_at < ?1").bind(old),
+      db.prepare(PRUNE_TOOL_SNAPSHOTS_SQL).bind(TOOL_SNAPSHOTS_PER_REMOTE),
       db.prepare(PURGE_OPTED_OUT_CHANGES_SQL),
       db.prepare(PURGE_OPTED_OUT_SNAPSHOTS_SQL),
       db.prepare(CLEAR_OPTED_OUT_TOOLS_SQL),
@@ -228,7 +231,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
           const key = remoteDedupKey(r.url);
           // Skip a normalized URL already stored (same or other server) or
           // accepted earlier in this pass. Already-stored rows do not consume
-          // remaining room under the 1,000-remote cap.
+          // remaining room under the tracked-remote cap.
           if (urlOwner.has(key)) continue;
           newRemotes.push({ server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: new Date(nowMs).toISOString() });
           urlOwner.set(key, name);
@@ -398,9 +401,13 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
     added_at: nowIso,
     meta_updated_at: nowIso,
   }));
-  const newRemotes = admitted.flatMap((c) =>
-    c.remotes.map((r) => ({ server_name: c.name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso })),
+  const pendingRemotes = admitted.flatMap((c) =>
+    c.remotes.map((r) => ({ server_name: c.name, url: r.url, transport: r.transport, host: hostOf(r.url) })),
   );
+  const newRemotes = pendingRemotes.map((r, i) => ({
+    ...r,
+    next_check_at: spreadNextCheckAt(nowMs, i, pendingRemotes.length),
+  }));
 
   const statements = [];
   if (servers.length) statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify(servers)));
@@ -430,6 +437,32 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
   };
 }
 
+// Deterministic, uniform spread of first checks across the next 24 hours so a
+// 1,000-server burst does not all fall due at once.
+export function spreadNextCheckAt(nowMs, index, total) {
+  const n = Math.max(1, total);
+  const offset = Math.floor((Math.max(0, index) * DISCOVER_SPREAD_MS) / n);
+  return new Date(nowMs + offset).toISOString();
+}
+
+export async function runDiscoverySlice(db, options = {}) {
+  const nowMs = (options.now ?? (() => Date.now()))();
+  try {
+    const discover = await discoverServers(db, nowMs, options);
+    return {
+      discover: { pages: discover.pages, recentPages: discover.recentPages, backfillPages: discover.backfillPages, inserted: discover.inserted, remotesOffered: discover.remotesOffered },
+      discoverError: null,
+      statements: discover.statements.length,
+    };
+  } catch (err) {
+    return {
+      discover: null,
+      discoverError: err instanceof Error ? err.message : String(err),
+      statements: 0,
+    };
+  }
+}
+
 export async function runDaily(db, options = {}) {
   const nowMs = (options.now ?? (() => Date.now()))();
   let sync = null;
@@ -440,24 +473,13 @@ export async function runDaily(db, options = {}) {
     // A registry outage must not stop the rollup and prune.
     syncError = err instanceof Error ? err.message : String(err);
   }
-  // Metadata first, so the indexable recompute sees it. Discovery runs after
-  // this batch commits so it sees remotes sync just added.
+  // Metadata first, so the indexable recompute sees it.
   const ready = await toolWatchReady(db);
   const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
   await db.batch(statements);
-  let discover = null;
-  let discoverError = null;
-  try {
-    discover = await discoverServers(db, nowMs, options);
-  } catch (err) {
-    // A discovery error must not roll back the rollup, prune, or sync.
-    discoverError = err instanceof Error ? err.message : String(err);
-  }
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
     syncError,
-    discover: discover && { pages: discover.pages, inserted: discover.inserted, remotesOffered: discover.remotesOffered },
-    discoverError,
-    statements: statements.length + (discover?.statements.length ?? 0),
+    statements: statements.length,
   };
 }

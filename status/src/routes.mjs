@@ -5,7 +5,7 @@
 // the canonical URL without the query string, so query strings can't bust it.
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
-import { CACHE_TTL, DAILY_RETENTION_DAYS, MAX_INDEXABLE, ORIGIN, TIER_LABEL } from "./config.mjs";
+import { CACHE_TTL, DAILY_RETENTION_DAYS, MAX_INDEXABLE, ORIGIN, SUMMARY_MAX_PAGE_SIZE, SUMMARY_PAGE_SIZE, TIER_LABEL } from "./config.mjs";
 import {
   getDaily,
   getLastRun,
@@ -18,8 +18,10 @@ import {
   groupServers,
   isIndexable,
   listCorrections,
+  listSummaryPage,
   listToolChanges,
   listTracked,
+  summaryCounts,
 } from "./db.mjs";
 import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-sign.mjs";
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
@@ -56,9 +58,27 @@ function redirect(path, status = 301) {
 }
 
 // Loads every tracked server with display state. One D1 query plus optouts.
-async function loadServers(db, nowMs) {
-  const [rows, optouts] = await Promise.all([listTracked(db), getOptouts(db)]);
+async function loadServers(db, nowMs, { descriptions = true } = {}) {
+  const [rows, optouts] = await Promise.all([listTracked(db, { descriptions }), getOptouts(db)]);
   return groupServers(rows).map((s) => decorate(s, nowMs, optouts));
+}
+
+export function parseSummaryPage(url) {
+  const pageRaw = Number(url.searchParams.get("page") ?? "1");
+  const page = Number.isInteger(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+  const sizeText = url.searchParams.get("pageSize") ?? url.searchParams.get("limit");
+  let pageSize = SUMMARY_PAGE_SIZE;
+  if (sizeText) {
+    const n = Number(sizeText);
+    if (Number.isInteger(n) && n >= 1) pageSize = Math.min(SUMMARY_MAX_PAGE_SIZE, n);
+  }
+  return { page, pageSize };
+}
+
+export function summaryCacheSuffix(url) {
+  if (url.pathname !== "/status/api/summary.json") return "";
+  const { page, pageSize } = parseSummaryPage(url);
+  return `?page=${page}&pageSize=${pageSize}`;
 }
 
 function decorate(server, nowMs, optouts) {
@@ -327,27 +347,38 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
     });
   }
   if (path === "/status") {
-    const [servers, lastRun] = await Promise.all([loadServers(db, nowMs), getLastRun(db)]);
-    return html(renderOverview({ servers, nowMs, lastRun }).html, CACHE_TTL.page);
+    const [servers, lastRun, summary] = await Promise.all([
+      loadServers(db, nowMs, { descriptions: false }),
+      getLastRun(db),
+      summaryCounts(db, nowMs),
+    ]);
+    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total }).html, CACHE_TTL.page);
   }
   if (path === "/status/api/summary.json") {
-    const [servers, lastRun] = await Promise.all([loadServers(db, nowMs), getLastRun(db)]);
-    const visible = servers.filter((s) => !s.opted_out);
-    const counts = {};
-    for (const s of visible) counts[s.state] = (counts[s.state] ?? 0) + 1;
+    const { page, pageSize } = parseSummaryPage(url);
+    const [summary, lastRun, rows] = await Promise.all([
+      summaryCounts(db, nowMs),
+      getLastRun(db),
+      listSummaryPage(db, nowMs, { page, pageSize }),
+    ]);
+    const nextPage = page * pageSize < summary.total ? page + 1 : null;
     return json({
       notice: UNTRUSTED_THIRD_PARTY_LABEL,
       generatedAt: new Date(nowMs).toISOString(),
       lastRunAt: lastRun?.finished_at ?? null,
-      counts,
-      servers: visible.map((s) => ({
+      counts: summary.counts,
+      total: summary.total,
+      page,
+      pageSize,
+      nextPage,
+      servers: rows.map((s) => ({
         slug: s.slug,
         name: s.name,
         title: s.title ?? null,
         official: !!s.official,
         state: s.state,
-        lastCheckedAt: s.lastChecked,
-        lastStateChangeAt: s.lastChange,
+        lastCheckedAt: s.last_checked_at ?? null,
+        lastStateChangeAt: s.last_state_change_at ?? null,
         url: `${ORIGIN}/status/${s.slug}`,
       })),
     });
@@ -450,9 +481,12 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const url = new URL(request.url);
   const nowFn = options.now ?? (() => Date.now());
   const nowMs = nowFn();
-  // Feed pages are paged by the query string. Other pages ignore it so a
-  // query cannot bust the cache. Atom and RSS ignore the query entirely.
-  const cachePath = url.pathname.startsWith("/status/feeds/") ? `${url.pathname}${feedCacheSuffix(url, nowMs)}` : url.pathname;
+  // Feed pages are paged by the query string. summary.json is paged by page
+  // and pageSize. Other pages ignore the query so it cannot bust the cache.
+  // Atom and RSS ignore the query entirely.
+  let cachePath = url.pathname;
+  if (url.pathname.startsWith("/status/feeds/")) cachePath = `${url.pathname}${feedCacheSuffix(url, nowMs)}`;
+  else if (url.pathname === "/status/api/summary.json") cachePath = `${url.pathname}${summaryCacheSuffix(url)}`;
   const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cache && (method === "GET" || method === "HEAD");
   try {

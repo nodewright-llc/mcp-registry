@@ -1,25 +1,132 @@
 // Read queries used by the HTML and JSON routes. Each page does a fixed, small
 // number of queries (no per-server N+1). Rendered output is cached for 300 s.
 
-import { INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS } from "./config.mjs";
+import { INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS, STALE_FACTOR, TIER_INTERVAL_MS } from "./config.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 
 const MAX_REMOTES_PER_PAGE = 20;
 
 // Every tracked remote with its server's columns: one row per remote. Used by
-// the overview, vendor pages, summary.json and the sitemap (<= ~1,000 rows).
-export async function listTracked(db) {
+// the overview, vendor pages and the sitemap. Pass descriptions: false to skip
+// the description column when only counts and short lists are needed.
+export async function listTracked(db, { descriptions = true } = {}) {
+  const description = descriptions
+    ? "s.description, length(trim(coalesce(s.description, ''))) AS description_len"
+    : "NULL AS description, length(trim(coalesce(s.description, ''))) AS description_len";
   const { results = [] } = await db
     .prepare(
-      `SELECT s.name, s.slug, s.title, s.description, s.publisher, s.official, s.vendor_keys, s.tier,
-              s.opted_out, s.registry_updated_at, s.meta_updated_at, s.version,
+      `SELECT s.name, s.slug, s.title, ${description}, s.publisher, s.official, s.vendor_keys, s.tier,
+              s.opted_out, s.indexable, s.registry_updated_at, s.meta_updated_at, s.version,
               r.id AS remote_id, r.url, r.transport, r.host, r.state, r.last_checked_at, r.backoff_until,
               r.last_auth_hint, r.last_state_change_at, r.first_checked_at, r.last_latency_ms
        FROM servers s LEFT JOIN remotes r ON r.server_name = s.name
        WHERE s.removed_at IS NULL
        ORDER BY s.tier, s.name, r.id`,
     )
+    .all();
+  return results;
+}
+
+// Same host / subdomain rule as isOptedOut(), without per-host bind parameters
+// and without LIKE wildcards, so '_' and '%' in a host stay literal.
+export const OPTOUT_HOST_SQL = (hostExpr) => `EXISTS (
+  SELECT 1 FROM optouts o
+  WHERE lower(${hostExpr}) = lower(trim(o.host, '.'))
+     OR (
+       length(${hostExpr}) > length(trim(o.host, '.')) + 1
+       AND substr(lower(${hostExpr}), length(${hostExpr}) - length(trim(o.host, '.'))) = '.' || lower(trim(o.host, '.'))
+     )
+)`;
+
+function staleCutoffIso(nowMs, tier) {
+  const interval = TIER_INTERVAL_MS[tier] ?? TIER_INTERVAL_MS[3];
+  return new Date(nowMs - STALE_FACTOR * interval).toISOString();
+}
+
+// Visible servers with a computed display state. Does not load descriptions.
+// Bindings: ?1 now, ?2/?3/?4 stale cutoffs for tiers 1/2/3.
+function visibleServersSql() {
+  return `WITH vis AS (
+    SELECT s.name, s.slug, s.title, s.official, s.tier,
+           r.id AS remote_id, r.last_checked_at, r.last_state_change_at, r.last_auth_hint,
+           CASE
+             WHEN r.id IS NULL THEN NULL
+             WHEN r.state = 'blocked' THEN 'blocked'
+             WHEN r.last_checked_at IS NULL THEN 'unknown'
+             WHEN r.backoff_until IS NOT NULL AND r.backoff_until > ?1 THEN COALESCE(r.state, 'unknown')
+             WHEN r.last_checked_at < CASE s.tier WHEN 1 THEN ?2 WHEN 2 THEN ?3 ELSE ?4 END THEN 'unknown'
+             ELSE COALESCE(r.state, 'unknown')
+           END AS effective
+    FROM servers s
+    LEFT JOIN remotes r ON r.server_name = s.name AND NOT (${OPTOUT_HOST_SQL("r.host")})
+    WHERE s.removed_at IS NULL AND s.opted_out = 0
+      AND (
+        NOT EXISTS (SELECT 1 FROM remotes rx WHERE rx.server_name = s.name)
+        OR EXISTS (
+          SELECT 1 FROM remotes ry
+          WHERE ry.server_name = s.name AND NOT (${OPTOUT_HOST_SQL("ry.host")})
+        )
+      )
+  ), agg AS (
+    SELECT name, slug, title, official, tier,
+           MAX(last_checked_at) AS last_checked_at,
+           MAX(last_state_change_at) AS last_state_change_at,
+           MAX(CASE WHEN effective = 'up' AND last_auth_hint IN ('oauth', 'auth_required') THEN 1 ELSE 0 END) AS up_auth,
+           CASE
+             WHEN COUNT(remote_id) = 0 THEN 'unknown'
+             WHEN MIN(effective) = MAX(effective) THEN MIN(effective)
+             WHEN SUM(CASE WHEN effective IN ('down', 'degraded') THEN 1 ELSE 0 END) > 0 THEN 'degraded'
+             WHEN SUM(CASE WHEN effective = 'up' THEN 1 ELSE 0 END) > 0 THEN 'up'
+             ELSE 'unknown'
+           END AS state
+    FROM vis
+    GROUP BY name, slug, title, official, tier
+  )`;
+}
+
+function summaryBind(nowMs) {
+  return [
+    new Date(nowMs).toISOString(),
+    staleCutoffIso(nowMs, 1),
+    staleCutoffIso(nowMs, 2),
+    staleCutoffIso(nowMs, 3),
+  ];
+}
+
+// Aggregate counts for every visible server, without loading descriptions.
+export async function summaryCounts(db, nowMs) {
+  const sql = visibleServersSql();
+  const { results = [] } = await db
+    .prepare(`${sql} SELECT state, up_auth, COUNT(*) AS n FROM agg GROUP BY state, up_auth`)
+    .bind(...summaryBind(nowMs))
+    .all();
+  const counts = {};
+  const overview = { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
+  let total = 0;
+  for (const row of results) {
+    const n = Number(row.n) || 0;
+    total += n;
+    counts[row.state] = (counts[row.state] ?? 0) + n;
+    if (row.state === "up") {
+      if (row.up_auth) overview.upAuth += n;
+      else overview.up += n;
+    } else if (row.state in overview) overview[row.state] += n;
+    else overview.unknown += n;
+  }
+  return { counts, overview, total };
+}
+
+// One page of visible servers for summary.json, ordered like listTracked.
+export async function listSummaryPage(db, nowMs, { page = 1, pageSize = 500 } = {}) {
+  const sql = visibleServersSql();
+  const offset = (page - 1) * pageSize;
+  const { results = [] } = await db
+    .prepare(
+      `${sql} SELECT slug, name, title, official, state, last_checked_at, last_state_change_at
+       FROM agg ORDER BY tier, name LIMIT ?5 OFFSET ?6`,
+    )
+    .bind(...summaryBind(nowMs), pageSize, offset)
     .all();
   return results;
 }
@@ -35,11 +142,13 @@ export function groupServers(rows) {
         slug: row.slug,
         title: row.title,
         description: row.description,
+        description_len: row.description_len,
         publisher: row.publisher,
         official: row.official,
         vendor_keys: row.vendor_keys,
         tier: row.tier,
         opted_out: row.opted_out,
+        indexable: row.indexable,
         registry_updated_at: row.registry_updated_at,
         meta_updated_at: row.meta_updated_at,
         version: row.version,
@@ -274,7 +383,11 @@ export function isIndexable(server, remotes, nowMs, { hostOptedOut = false } = {
   if (!server || server.removed_at) return false;
   if (server.tier !== 1 && server.tier !== 2) return false;
   if (server.opted_out || hostOptedOut) return false;
-  if (String(server.description ?? "").trim().length < INDEX_MIN_DESCRIPTION_CHARS) return false;
+  const descriptionLen =
+    server.description != null
+      ? String(server.description).trim().length
+      : Number(server.description_len ?? 0);
+  if (descriptionLen < INDEX_MIN_DESCRIPTION_CHARS) return false;
   const cutoff = nowMs - INDEX_MIN_HISTORY_MS;
   return remotes.some((r) => r.first_checked_at && Date.parse(r.first_checked_at) <= cutoff);
 }
