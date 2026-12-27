@@ -1,0 +1,216 @@
+// Live MCP Ecosystem Map: category classifier, /status/map HTML, compact
+// map.json, sitemap, escaping, and the public freeze on security signals.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { OG_IMAGE, ORIGIN, SECURITY_SIGNALS_PUBLIC } from "../status/src/config.mjs";
+import { classifyServer, isMapCategory, MAP_CATEGORY_IDS } from "../status/src/map-categories.mjs";
+import { buildMapModel, publicMapJson } from "../status/src/map-data.mjs";
+import { mapSeoTitle, renderMap } from "../status/src/map-page.mjs";
+import { renderOverview } from "../status/src/pages.mjs";
+import { handleStatusRequest, sitemapStatus } from "../status/src/routes.mjs";
+import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
+
+const NOW = Date.parse("2026-12-12T12:00:00Z");
+const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
+const sqlite = await loadSqlite();
+const skip = sqlite ? false : "node:sqlite is not available in this Node version";
+const XSS = `<script>alert(1)</script>`;
+const GOOD = "A made-up example MCP server with a long enough description for indexing.";
+
+function addServer(d, { name, slug, title = null, description = GOOD, official = 0, vendorKeys = "", optedOut = 0, remotes = [] }) {
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at, removed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '1.0.0', 'https://github.com/example/mcp', ?, 1, ?, ?, NULL)`,
+    )
+    .run(name, slug, title, description, name.split("/")[0], official, vendorKeys, ago(48), optedOut, ago(72));
+  for (const url of remotes) {
+    d.raw
+      .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, 'streamable-http', ?, ?)")
+      .run(name, url, new URL(url).hostname, ago(1));
+  }
+}
+
+function mapDb() {
+  const d = createFakeD1(sqlite);
+  addServer(d, {
+    name: "com.figma.mcp/mcp",
+    slug: "com-figma-mcp--mcp",
+    title: "Figma",
+    description: "Design files and comments.",
+    official: 1,
+    vendorKeys: ",figma,",
+    remotes: ["https://mcp.figma.com/mcp"],
+  });
+  addServer(d, {
+    name: "com.stripe/mcp",
+    slug: "com-stripe--mcp",
+    title: "Stripe",
+    official: 1,
+    vendorKeys: ",stripe,",
+    remotes: ["https://mcp.stripe.com"],
+  });
+  addServer(d, {
+    name: "io.github.x/evil",
+    slug: "io-github-x--evil",
+    title: XSS,
+    description: `${XSS} ${GOOD}`,
+    remotes: ["https://evil.example.com/mcp"],
+  });
+  addServer(d, { name: "io.github.x/oo", slug: "io-github-x--oo", title: "Opted", optedOut: 1, remotes: ["https://oo.example.com/mcp"] });
+  d.raw
+    .prepare(
+      "UPDATE remotes SET state = 'up', last_auth_hint = 'oauth', last_http_status = 401, last_checked_at = ?, first_checked_at = ?, last_latency_ms = 150, last_state_change_at = ?",
+    )
+    .run(ago(0.1), ago(48), ago(48));
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) SELECT id, ?, 'oauth', 401, 150, 1 FROM remotes").run(ago(0.1));
+  d.raw.prepare("INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited) VALUES (?, ?, 4, 4, 4, 0, 0)").run(ago(0.1), ago(0.1));
+  return d;
+}
+
+async function get(d, path) {
+  const res = await handleStatusRequest(new Request(`${ORIGIN}${path}`), { STATUS_DB: d }, null, { now: () => NOW, cache: null });
+  return { res, status: res.status, body: await res.text(), type: res.headers.get("content-type") ?? "" };
+}
+
+test("every tracked server maps to a valid category, and known vendors land in sensible buckets", () => {
+  const tracked = JSON.parse(readFileSync(new URL("../status/tracked.json", import.meta.url), "utf8"));
+  for (const server of tracked.servers) {
+    const id = classifyServer(server);
+    assert.equal(isMapCategory(id), true, `${server.name} -> ${id}`);
+    assert.ok(MAP_CATEGORY_IDS.includes(id));
+  }
+  assert.equal(classifyServer({ name: "com.figma.mcp/mcp", title: "Figma", description: "Design files" }), "design");
+  assert.equal(classifyServer({ name: "com.stripe/mcp", title: "Stripe", description: "Payments" }), "finance");
+  assert.equal(classifyServer({ name: "io.github.PostHog/mcp", title: "PostHog", description: "Product analytics" }), "analytics");
+  assert.equal(classifyServer({ name: "io.github.github/github-mcp-server", title: "GitHub", description: "Repos and issues" }), "developer");
+  assert.equal(classifyServer({ name: "com.supabase/mcp", title: "Supabase", description: "Postgres database" }), "databases");
+  assert.equal(classifyServer({ name: "com.cloudflare.mcp/mcp", title: "Cloudflare", description: "Workers and DNS" }), "cloud");
+  assert.equal(classifyServer({ name: "com.googleapis.design/mcp", title: null, description: "Provides UX capabilities to enhance the design output and understanding of AI systems." }), "design");
+  assert.equal(classifyServer({ name: "io.github.x/thin", title: "Thin", description: "short" }), "other");
+});
+
+test("map model classifies, sorts active official servers first, and omits opted-out rows", () => {
+  const model = buildMapModel({
+    nowMs: NOW,
+    lastRun: { finished_at: ago(0.1) },
+    servers: [
+      { name: "com.example/unknown", slug: "u", title: "Unknown Co", state: "unknown", official: 0, opted_out: 0 },
+      { name: "com.stripe/mcp", slug: "s", title: "Stripe", description: "Payments", state: "up", official: 1, opted_out: 0 },
+      { name: "com.example/down", slug: "d", title: "Down Co", state: "down", official: 0, opted_out: 0 },
+      { name: "com.example/skip", slug: "skip", title: "Skip", state: "up", official: 0, opted_out: 1 },
+    ],
+    health: new Map([["com.stripe/mcp", { uptime_7d: 99.5, latency_ms: 120 }]]),
+  });
+  assert.equal(model.total, 3);
+  assert.equal(model.counts.up, 1);
+  assert.equal(model.counts.down, 1);
+  assert.equal(model.counts.unknown, 1);
+  assert.equal(model.servers[0].slug, "s");
+  assert.equal(model.servers[0].uptime_7d, 99.5);
+  const json = publicMapJson(model, "UNTRUSTED");
+  assert.equal(json.servers.length, 3);
+  assert.equal("security" in json.servers[0], false);
+  assert.equal("description" in json.servers[0], false);
+});
+
+test("map HTML escapes hostile titles, has search, add-server, and social tags", () => {
+  const model = buildMapModel({
+    nowMs: NOW,
+    servers: [{ name: "com.evil/mcp", slug: "com-evil--mcp", title: XSS, description: XSS, state: "up", official: 0, opted_out: 0, uptime_7d: 100, latency_ms: 12 }],
+  });
+  const html = renderMap({ model, nowMs: NOW }).html;
+  assert.match(html, /<title>Live MCP Ecosystem Map: 1 Monitored MCP Servers \| NodeWright<\/title>/);
+  assert.equal(mapSeoTitle(1), "Live MCP Ecosystem Map: 1 Monitored MCP Servers | NodeWright");
+  assert.match(html, /<link rel="canonical" href="https:\/\/mcp\.nodewright\.com\/status\/map">/);
+  assert.match(html, /<meta property="og:site_name" content="NodeWright">/);
+  assert.match(html, new RegExp(`<meta property="og:image" content="${OG_IMAGE}">`));
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
+  assert.match(html, new RegExp(`<meta name="twitter:image" content="${OG_IMAGE}">`));
+  assert.match(html, /Find an MCP server/);
+  assert.match(html, /\+ Add a server/);
+  assert.match(html, /issues\/new/);
+  assert.match(html, /Add%20MCP%20Server/);
+  assert.match(html, /href="\/status\/com-evil--mcp"/);
+  assert.match(html, /aria-label="[^"]+ · com\.evil\/mcp · Up · 7-day uptime 100% · Latency 12 ms"/);
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /innerHTML/);
+  const overview = renderOverview({ servers: [], nowMs: NOW, total: 0 }).html;
+  assert.match(overview, /href="\/status\/map"/);
+  assert.match(overview, /Ecosystem Map/);
+});
+
+test("sitemap-status.xml lists /status/map", () => {
+  const xml = sitemapStatus([]);
+  assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/map<\/loc>/);
+});
+
+test("GET /status/map and /status/api/map.json return every visible server without security fields", { skip }, async () => {
+  assert.equal(SECURITY_SIGNALS_PUBLIC, false);
+  const d = mapDb();
+  const page = await get(d, "/status/map");
+  assert.equal(page.status, 200);
+  assert.match(page.type, /text\/html/);
+  assert.equal(page.res.headers.get("cache-control"), "public, max-age=300");
+  assert.match(page.res.headers.get("content-security-policy"), /script-src 'unsafe-inline'/);
+  assert.match(page.body, /Live MCP Ecosystem Map/);
+  assert.match(page.body, /Find an MCP server/);
+  assert.match(page.body, /\+ Add a server/);
+  assert.match(page.body, /href="\/status\/com-figma-mcp--mcp"/);
+  assert.match(page.body, /href="\/status\/com-stripe--mcp"/);
+  assert.match(page.body, /href="\/status\/io-github-x--evil"/);
+  assert.doesNotMatch(page.body, /io-github-x--oo/);
+  assert.doesNotMatch(page.body, /<script>alert/);
+  assert.match(page.body, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.match(page.body, / · io\.github\.x\/evil · /);
+  assert.doesNotMatch(page.body, /security_flags|security_events|cors_wildcard|SECURITY_SIGNALS/);
+  assert.match(page.body, /<link rel="canonical" href="https:\/\/mcp\.nodewright\.com\/status\/map">/);
+
+  const api = await get(d, "/status/api/map.json");
+  assert.equal(api.status, 200);
+  assert.match(api.type, /application\/json/);
+  assert.equal(api.res.headers.get("access-control-allow-origin"), "*");
+  assert.equal(api.res.headers.get("cache-control"), "public, max-age=300");
+  const data = JSON.parse(api.body);
+  assert.equal(data.total, 3);
+  assert.equal(data.servers.length, 3);
+  assert.ok(data.generatedAt);
+  assert.ok(data.categories.length >= 8);
+  assert.equal("security" in data, false);
+  for (const row of data.servers) {
+    assert.deepEqual(Object.keys(row).sort(), ["category", "latency_ms", "name", "official", "slug", "state", "title", "uptime_7d"]);
+    assert.equal(isMapCategory(row.category), true);
+    assert.equal("security" in row, false);
+    assert.equal("security_flags_json" in row, false);
+  }
+  const figma = data.servers.find((s) => s.slug === "com-figma-mcp--mcp");
+  assert.equal(figma.category, "design");
+  assert.equal(figma.latency_ms, 150);
+
+  const overview = await get(d, "/status");
+  assert.match(overview.body, /href="\/status\/map"/);
+  const sm = await get(d, "/sitemap-status.xml");
+  assert.match(sm.body, /https:\/\/mcp\.nodewright\.com\/status\/map/);
+});
+
+test("map.json is not capped at 500 servers", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  for (let i = 0; i < 501; i++) {
+    const n = String(i).padStart(3, "0");
+    addServer(d, { name: `com.example/s${n}`, slug: `com-example--s${n}`, title: `Example ${n}`, remotes: [`https://s${n}.example.com/mcp`] });
+  }
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_checked_at = ?, first_checked_at = ?, last_latency_ms = 20").run(ago(0.1), ago(48));
+  const summary = JSON.parse((await get(d, "/status/api/summary.json")).body);
+  const map = JSON.parse((await get(d, "/status/api/map.json")).body);
+  assert.equal(summary.servers.length, 500);
+  assert.equal(summary.total, 501);
+  assert.equal(map.total, 501);
+  assert.equal(map.servers.length, 501);
+  const html = (await get(d, "/status/map")).body;
+  assert.match(html, /Live MCP Ecosystem Map: 501 Monitored MCP Servers/);
+  assert.match(html, /href="\/status\/com-example--s500"/);
+});

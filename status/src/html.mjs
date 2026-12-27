@@ -67,7 +67,10 @@ pre{background:#f4f4f4;padding:.6rem;overflow-x:auto;font-size:.8rem}
 .btn{display:inline-block;margin:.2rem .4rem .2rem 0;padding:.35rem .8rem;border-radius:6px;background:#0b57d0;color:#fff;text-decoration:none;font-size:.9rem}
 .muted{color:#555;font-size:.9rem}.tiles{display:flex;flex-wrap:wrap;gap:.6rem}.tile{border:1px solid #ddd;border-radius:8px;padding:.5rem .9rem;min-width:7rem}
 .tile b{display:block;font-size:1.4rem}nav.crumbs{font-size:.9rem}footer{margin-top:3rem;border-top:1px solid #ddd;padding-top:1rem;font-size:.8rem;color:#555}
-@media (prefers-color-scheme:dark){body{background:#121212;color:#e8e8e8}a{color:#8ab4f8}code,pre{background:#222}th,td{border-color:#333}.box,.tile{border-color:#333}.muted,footer{color:#aaa}}`;
+.view-tabs{display:flex;flex-wrap:wrap;gap:.4rem;margin:.4rem 0 1rem}
+.view-tabs a{display:inline-block;padding:.3rem .75rem;border:1px solid #d0d0d0;border-radius:999px;text-decoration:none;color:inherit;font-size:.9rem}
+.view-tabs a[aria-current=page]{background:#0b57d0;border-color:#0b57d0;color:#fff}
+@media (prefers-color-scheme:dark){body{background:#121212;color:#e8e8e8}a{color:#8ab4f8}code,pre{background:#222}th,td{border-color:#333}.box,.tile{border-color:#333}.muted,footer{color:#aaa}.view-tabs a{border-color:#444}.view-tabs a[aria-current=page]{background:#8ab4f8;border-color:#8ab4f8;color:#111}}`;
 
 export const DISCLAIMER = [
   "Status reflects automated checks from Cloudflare's network and may be wrong.",
@@ -75,7 +78,7 @@ export const DISCLAIMER = [
   "The MCP Registry is a preview service with no SLA.",
 ];
 
-// head: { title, description, canonical (path), indexable, jsonLd: [] }
+// head: { title, description, canonical (path), indexable, jsonLd: [], bodyClass, extraCss }
 function communityInstallStrip() {
   const links = communityInstall();
   return `<nav class="box" aria-label="Install NodeWright">
@@ -109,9 +112,10 @@ export function layout(head, body) {
 <meta name="twitter:description" content="${attr(head.description)}">
 <meta name="twitter:image" content="${attr(OG_IMAGE)}">
 <style>${CSS}</style>
+${head.extraCss ? `<style>${head.extraCss}</style>` : ""}
 ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 </head>
-<body>
+<body${head.bodyClass ? ` class="${attr(head.bodyClass)}"` : ""}>
 ${communityInstallStrip()}
 ${body}
 <footer>

@@ -1303,7 +1303,7 @@ test("sitemap index, sitemap-status (indexable only) and robots.txt", { skip }, 
   assert.match(idx.body, /sitemap-status\.xml/);
   const sm = await get(d, "/sitemap-status.xml");
   assert.equal(sm.res.headers.get("cache-control"), "public, max-age=3600");
-  for (const yes of ["com-stripe--mcp", "com-stripe--agent", "io-github-x--evil", "vendor/stripe", "/status/about"]) assert.match(sm.body, new RegExp(yes));
+  for (const yes of ["com-stripe--mcp", "com-stripe--agent", "io-github-x--evil", "vendor/stripe", "/status/about", "/status/map"]) assert.match(sm.body, new RegExp(yes));
   for (const no of ["thin", "io-github-x--oo", "gone"]) assert.doesNotMatch(sm.body, new RegExp(no));
   const robots = await get(d, "/robots.txt");
   assert.match(robots.type, /text\/plain/);

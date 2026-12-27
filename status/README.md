@@ -29,6 +29,8 @@ the setup steps, for a redeploy or your own copy.
 | `src/daily.mjs` | Daily rollup (SQL window functions), pruning (including 3 snapshots per remote), indexable recompute, registry metadata sync; discovery slices |
 | `src/archive.mjs` | Gzipped NDJSON archive of completed UTC `checks` days to R2 `mcp-status-archive` |
 | `src/classify.mjs` | Shared `tierFor` rules and registry status (`deleted` / `deprecated`) |
+| `src/map-categories.mjs` | Deterministic ecosystem categories from registry name, title and description |
+| `src/map-data.mjs`, `src/map-page.mjs` | Compact map payload and the `/status/map` honeycomb HTML |
 | `src/routes.mjs` | HTTP routes, canonical 301s, JSON API, sitemap, robots, badge, `caches.default` |
 | `src/pages.mjs`, `src/html.mjs` | Plain string templates; every value escaped; JSON-LD |
 | `src/install.mjs` | `installLinks(name, url)` for Cursor, VS Code, Claude Desktop (`mcp-remote`), Claude Code |
@@ -49,6 +51,7 @@ Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
 | URL | Content | Cache |
 | --- | --- | --- |
 | `/status` | Overview: counts, needs-attention, official vendors, recently changed | 300 s |
+| `/status/map` | Live ecosystem map: category honeycomb clusters and live status rings | 300 s |
 | `/status/<slug>` | One server: state, failure reason, latency, per-remote uptime 24 h / 7 d / 30 d, p50, auth, registry data, install + connect | 300 s |
 | `/status/vendor/<key>` | One allowlisted vendor's servers | 600 s |
 | `/status/about` | Methodology, what the tool watch stores, User-Agent, opt-out, signing | 300 s |
@@ -57,6 +60,7 @@ Reused, not copied: `lib/health.mjs` `probeRemotes()` (probe + SSRF guard) and
 | `/status/feeds/servers/<slug>.json` | One server's tool-list history | 60 s |
 | `/privacy`, `/terms`, `/support` | Hosted-endpoint privacy, terms and support. Served by the `/mcp` Worker, linked from every status page | 1 h |
 | `/status/api/summary.json`, `/status/api/<slug>.json` | JSON, CORS `*`, untrusted-data notice. `summary.json` is paged (`?page=`, `?pageSize=` or `?limit=`, default 500, max 1,000) and includes `total`, `page`, `pageSize`, `nextPage` | 300 s |
+| `/status/api/map.json` | Compact map payload for every visible server (not paged): category, state, official, 7-day uptime, latency. No security-signal fields | 300 s |
 | `/status/badge/<slug>.svg` | Status badge | 300 s |
 | `/sitemap.xml` → `/sitemap-status.xml` | Indexable pages only, `lastmod` = last meaningful change | 1 h |
 | `/robots.txt` | Allows `/status`, disallows `/status/api/` and `/mcp`, crawl-delay for non-Google bots | 1 day |
