@@ -156,40 +156,39 @@ export const UPDATE_REMOTES_SQL = `UPDATE remotes SET
 ${UPDATE_COLUMNS.map((c) => `  ${c} = ?`).join(",\n")}
 WHERE ${STALE_GUARD_SQL}`;
 
-// Status and tool state move together. write_tools = 0 leaves the stored list
-// alone; write_tools = 1 replaces hash and JSON in the same guarded UPDATE.
-export const UPDATE_REMOTES_READ_SQL = `UPDATE remotes SET
-${UPDATE_COLUMNS.map((c) => `  ${c} = ?`).join(",\n")},
-  spec_version = CASE WHEN ? THEN ? ELSE spec_version END,
-  tool_count = CASE WHEN ? THEN ? ELSE tool_count END,
-  list_hash = CASE WHEN ? THEN ? ELSE list_hash END,
-  tools_json = CASE WHEN ? THEN ? ELSE tools_json END,
-  tools_checked_at = COALESCE(?, tools_checked_at)
-WHERE ${STALE_GUARD_SQL}`;
+// Kept as the status-only update. Tool hash and JSON move in Batch 2.
+export const UPDATE_REMOTES_READ_SQL = UPDATE_REMOTES_SQL;
 
-export const INSERT_CHECKS_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
-SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
-       json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok')
-FROM json_each(?1)`;
+export const INSERT_CHECK_IF_APPLIED_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
+SELECT ?, ?, ?, ?, ?, ? WHERE changes() = 1`;
 
-export const INSERT_CHECKS_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash)
-SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.checked_at'), json_extract(value, '$.auth_hint'),
-       json_extract(value, '$.http_status'), json_extract(value, '$.latency_ms'), json_extract(value, '$.ok'),
-       json_extract(value, '$.spec_version'), json_extract(value, '$.tool_count'), json_extract(value, '$.list_hash')
-FROM json_each(?1)`;
+export const INSERT_CHECK_IF_APPLIED_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash)
+SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1`;
+
+export const INSERT_CHECKS_LEGACY_SQL = INSERT_CHECK_IF_APPLIED_LEGACY_SQL;
+export const INSERT_CHECKS_SQL = INSERT_CHECK_IF_APPLIED_SQL;
+
+export const UPDATE_TOOL_STATE_SQL = `UPDATE remotes SET
+  spec_version = ?, tool_count = ?, list_hash = ?, tools_json = ?, tools_checked_at = ?
+WHERE id = ? AND last_checked_at = ?`;
+
+export const UPDATE_TOOL_READ_SQL = `UPDATE remotes SET tools_checked_at = ?
+WHERE id = ? AND last_checked_at = ?`;
 
 export const INSERT_SNAPSHOTS_SQL = `INSERT INTO tool_snapshots (remote_id, server_name, checked_at, spec_version, tool_count, list_hash, tools_json)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.checked_at'),
        json_extract(value, '$.spec_version'), json_extract(value, '$.tool_count'), json_extract(value, '$.list_hash'),
        json_extract(value, '$.tools_json')
-FROM json_each(?1)`;
+FROM json_each(?)
+WHERE EXISTS (SELECT 1 FROM remotes WHERE id = ? AND last_checked_at = ?)`;
 
 export const INSERT_CHANGES_SQL = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count, fields_json)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.seen_at'),
        json_extract(value, '$.spec_version'), json_extract(value, '$.change_type'), json_extract(value, '$.tool_name'),
        json_extract(value, '$.tool_hash'), json_extract(value, '$.previous_hash'), json_extract(value, '$.list_hash'),
        json_extract(value, '$.previous_list_hash'), json_extract(value, '$.tool_count'), json_extract(value, '$.fields_json')
-FROM json_each(?1)`;
+FROM json_each(?)
+WHERE EXISTS (SELECT 1 FROM remotes WHERE id = ? AND last_checked_at = ?)`;
 
 function byteLength(text) {
   return new TextEncoder().encode(text).length;
@@ -261,82 +260,76 @@ function groupToolWrites(toolStates, snapshots, toolChanges) {
   return [...map.values()];
 }
 
-function statementParts(server, batchBudget) {
-  return [
-    ...chunkByBytes(server.changes, batchBudget).map((part) => ({ sql: INSERT_CHANGES_SQL, part })),
-    ...chunkByBytes(server.snapshots, batchBudget).map((part) => ({ sql: INSERT_SNAPSHOTS_SQL, part })),
-  ];
-}
-
-async function flushParts(db, parts, batchBudget) {
-  let group = [];
-  let bytes = 0;
-  const flush = async () => {
-    if (!group.length) return;
-    await db.batch(group);
-    group = [];
-    bytes = 0;
-  };
-  for (const part of parts) {
-    const payload = JSON.stringify(part.part);
-    const size = byteLength(payload);
-    if (group.length && bytes + size > batchBudget) await flush();
-    group.push(db.prepare(part.sql).bind(payload));
-    bytes += size;
-  }
-  await flush();
-}
-
-// Snapshot and change rows are written only after the guarded remote UPDATE
-// applied. Tool hash and JSON already moved in that same UPDATE.
-async function writeToolFeeds(db, servers, batchBudget) {
-  for (const server of servers) {
-    const parts = statementParts(server, batchBudget);
-    if (!parts.length) continue;
-    try {
-      await flushParts(db, parts, batchBudget);
-    } catch (err) {
-      console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));
-    }
-  }
-}
-
 function statusBindValues(update) {
   return UPDATE_COLUMNS.map((column) => update[column] ?? null);
 }
 
-function watchBindValues(update, toolState) {
-  const write = toolState ? 1 : 0;
-  return [
-    ...statusBindValues(update),
-    write,
-    toolState?.spec_version ?? null,
-    write,
-    toolState?.tool_count ?? null,
-    write,
-    toolState?.list_hash ?? null,
-    write,
-    toolState?.tools_json ?? null,
-    update.tools_checked_at ?? null,
-    update.id,
-    update.run_started_at,
-  ];
+function checkBindValues(check, watchReady) {
+  const base = [check.remote_id, check.checked_at, check.auth_hint, check.http_status, check.latency_ms, check.ok];
+  return watchReady ? [...base, check.spec_version ?? null, check.tool_count ?? null, check.list_hash ?? null] : base;
 }
 
-async function applyGuardedUpdates(db, updates, toolById, watchReady) {
-  const applied = new Set();
-  if (!updates.length) return applied;
-  const statements = updates.map((update) => {
-    if (watchReady) {
-      return db.prepare(UPDATE_REMOTES_READ_SQL).bind(...watchBindValues(update, toolById.get(update.id) ?? null));
+// Batch 1: each guarded status UPDATE is followed immediately by its check
+// insert, which runs only when changes() = 1. The runs row closes the batch.
+async function commitStatusBatch(db, { updates, checks, watchReady, runRow }) {
+  const checkById = new Map(checks.map((row) => [row.remote_id, row]));
+  const statements = [];
+  const updateIndexes = [];
+  for (const update of updates) {
+    updateIndexes.push(statements.length);
+    statements.push(db.prepare(UPDATE_REMOTES_SQL).bind(...statusBindValues(update), update.id, update.run_started_at));
+    const check = checkById.get(update.id);
+    if (check) {
+      statements.push(
+        db.prepare(watchReady ? INSERT_CHECK_IF_APPLIED_SQL : INSERT_CHECK_IF_APPLIED_LEGACY_SQL).bind(...checkBindValues(check, watchReady)),
+      );
     }
-    return db.prepare(UPDATE_REMOTES_SQL).bind(...statusBindValues(update), update.id, update.run_started_at);
-  });
+  }
+  statements.push(db.prepare(INSERT_RUN_SQL).bind(...runRow));
   const results = await db.batch(statements);
-  results.forEach((result, i) => {
-    if ((result?.meta?.changes ?? 0) === 1) applied.add(updates[i].id);
+  const applied = new Set();
+  updateIndexes.forEach((index, i) => {
+    if ((results[index]?.meta?.changes ?? 0) === 1) applied.add(updates[i].id);
   });
   return applied;
+}
+
+// Batch 2: tool hash/JSON and history rows commit together, and only while
+// this run still owns last_checked_at.
+async function writeToolFeeds(db, servers, runStartedAt, readTimes = []) {
+  const readById = new Map(readTimes.map((row) => [row.id, row.tools_checked_at]));
+  for (const server of servers) {
+    const statements = [];
+    if (server.state) {
+      statements.push(
+        db.prepare(UPDATE_TOOL_STATE_SQL).bind(
+          server.state.spec_version ?? null,
+          server.state.tool_count ?? null,
+          server.state.list_hash ?? null,
+          server.state.tools_json ?? null,
+          server.state.tools_checked_at ?? null,
+          server.id,
+          runStartedAt,
+        ),
+      );
+    } else if (readById.has(server.id)) {
+      statements.push(db.prepare(UPDATE_TOOL_READ_SQL).bind(readById.get(server.id), server.id, runStartedAt));
+    }
+    if (server.changes.length) {
+      statements.push(db.prepare(INSERT_CHANGES_SQL).bind(JSON.stringify(server.changes), server.id, runStartedAt));
+    }
+    if (server.snapshots.length) {
+      statements.push(db.prepare(INSERT_SNAPSHOTS_SQL).bind(JSON.stringify(server.snapshots), server.id, runStartedAt));
+    }
+    if (!statements.length) continue;
+    try {
+      await db.batch(statements);
+    } catch (err) {
+      // Status is already stored. Hash and JSON stay at the previous values
+      // when this batch rolls back, so the next check emits the event again.
+      console.error("mcp-status: tool-watch write failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
 }
 
 export const INSERT_RUN_SQL = `INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited, breaker, note)
@@ -403,6 +396,7 @@ export async function runProbeCycle(db, options = {}) {
   const toolStates = [];
   const snapshots = [];
   const toolChanges = [];
+  const toolReads = [];
   const counts = { probed: 0, ok: 0, failed: 0, rateLimited: 0 };
   const finishedMs = now();
   batch.forEach((remote, i) => {
@@ -435,6 +429,7 @@ export async function runProbeCycle(db, options = {}) {
       check.spec_version = result.toolSnapshot.specVersion ?? null;
       check.tool_count = result.toolSnapshot.toolCount ?? null;
       check.list_hash = result.toolSnapshot.listHash ?? null;
+      if (result.toolSnapshot.listHash) toolReads.push({ id: remote.id, tools_checked_at: check.checked_at });
       const planned = planToolWrite(remote, result.toolSnapshot, check.checked_at);
       if (planned) {
         toolStates.push(planned.state);
@@ -454,21 +449,14 @@ export async function runProbeCycle(db, options = {}) {
 
   const finishedAt = new Date(finishedMs).toISOString();
   const valueBudget = options.toolValueBudget ?? TOOL_VALUE_BUDGET;
-  const batchBudget = options.toolBatchBudget ?? TOOL_BATCH_BUDGET;
-  if (watchReady) shrinkToolPayloads(toolStates, snapshots, valueBudget, batchBudget);
-  const toolById = new Map(toolStates.map((row) => [row.id, row]));
-  // Guarded UPDATE first. Applied rows are those whose statement changed
-  // exactly one remote; a stale or tied run reports 0 changes and writes
-  // no check, snapshot, or change row for that remote.
-  const applied = await applyGuardedUpdates(db, updates, toolById, watchReady);
-  const freshChecks = checks.filter((row) => applied.has(row.remote_id));
-  const freshSnapshots = snapshots.filter((row) => applied.has(row.remote_id));
-  const freshChanges = toolChanges.filter((row) => applied.has(row.remote_id));
-  await db.batch([
-    ...(freshChecks.length
-      ? [db.prepare(watchReady ? INSERT_CHECKS_SQL : INSERT_CHECKS_LEGACY_SQL).bind(JSON.stringify(freshChecks))]
-      : []),
-    db.prepare(INSERT_RUN_SQL).bind(
+  if (watchReady) shrinkToolPayloads(toolStates, snapshots, valueBudget, options.toolBatchBudget ?? TOOL_BATCH_BUDGET);
+  // Batch 1 commits status, checks, and the run row together. A stale or tied
+  // UPDATE reports 0 changes, so its check insert is skipped by changes() = 1.
+  const applied = await commitStatusBatch(db, {
+    updates,
+    checks,
+    watchReady,
+    runRow: [
       startedAt,
       finishedAt,
       batch.length,
@@ -478,11 +466,20 @@ export async function runProbeCycle(db, options = {}) {
       counts.rateLimited,
       breaker.tripped ? 1 : 0,
       breaker.reason,
-    ),
-  ]);
+    ],
+  });
+  const freshChecks = checks.filter((row) => applied.has(row.remote_id));
+  const freshToolStates = toolStates.filter((row) => applied.has(row.id));
+  const freshSnapshots = snapshots.filter((row) => applied.has(row.remote_id));
+  const freshChanges = toolChanges.filter((row) => applied.has(row.remote_id));
+  const freshReads = toolReads.filter((row) => applied.has(row.id));
 
   if (watchReady) {
-    await writeToolFeeds(db, groupToolWrites([], freshSnapshots, freshChanges), batchBudget);
+    const servers = groupToolWrites(freshToolStates, freshSnapshots, freshChanges);
+    for (const read of freshReads) {
+      if (!servers.some((server) => server.id === read.id)) servers.push({ id: read.id, state: null, snapshots: [], changes: [] });
+    }
+    await writeToolFeeds(db, servers, runStartedAt, freshReads);
   }
 
   return {

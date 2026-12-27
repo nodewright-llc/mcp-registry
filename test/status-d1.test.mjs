@@ -128,11 +128,11 @@ test("one cron run stays inside the probe budget, at most 2 per host, with a tin
     assert.equal(c.headers.get("cookie"), null);
     assert.equal(c.init.redirect, "manual");
   }
-  // Schema probe + due/opt-out/tool-state selects + one guarded UPDATE per
-  // selected remote + checks/run batch.
-  assert.ok(d.stats.queries <= 90, `${d.stats.queries} D1 queries`);
-  assert.equal(d.stats.batches, 2);
-  assert.ok(d.stats.maxParams <= 40);
+  // Schema probe + due/opt-out/tool-state selects + one Batch 1 of guarded
+  // updates, checks, and the run row.
+  assert.ok(d.stats.queries <= 160, `${d.stats.queries} D1 queries`);
+  assert.equal(d.stats.batches, 1);
+  assert.ok(d.stats.maxParams <= 20);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 72);
   const run = d.raw.prepare("SELECT * FROM runs").get();
   assert.equal(run.selected, 72);
@@ -1720,10 +1720,14 @@ test("a failed change-row batch is emitted again on the next check", { skip }, a
   d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
   await runProbeCycle(d, { now: () => T0 + MIN, rng, probe: probeFor(second) });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 2);
-  assert.equal(d.raw.prepare("SELECT state FROM remotes").get().state, "up");
-  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, second.listHash);
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, first.listHash);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
   d.batch = real;
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0));
+  await runProbeCycle(d, { now: () => T0 + 2 * MIN, rng, probe: probeFor(second) });
+  assert.equal(d.raw.prepare("SELECT list_hash FROM remotes").get().list_hash, second.listHash);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 1);
+  assert.equal(d.raw.prepare("SELECT change_type, tool_name FROM tool_changes").get().tool_name, "tool-2");
 });
 
 test("Atom and RSS ignore since so one caller cannot cache an empty feed", { skip }, async () => {
@@ -2119,12 +2123,13 @@ test("equal runStartedAt lets only the first writer apply", { skip }, async () =
 test("guarded update writes remote state and tool hash together", { skip }, async () => {
   const d = db();
   addServer(d, { name: "atom/x", slug: "atom--x", remotes: ["https://atom.example.com/mcp"] });
-  const { UPDATE_REMOTES_READ_SQL } = await import("../status/src/scheduler.mjs");
-  const source = await import("node:fs").then((fs) => fs.readFileSync(new URL("../status/src/scheduler.mjs", import.meta.url), "utf8"));
-  assert.doesNotMatch(source, /UPDATE_TOOL_STATE_SQL/);
-  assert.match(UPDATE_REMOTES_READ_SQL, /list_hash = CASE WHEN/);
-  assert.match(UPDATE_REMOTES_READ_SQL, /tools_json = CASE WHEN/);
-  assert.match(UPDATE_REMOTES_READ_SQL, /last_checked_at IS NULL OR last_checked_at </);
+  const { UPDATE_REMOTES_SQL, UPDATE_TOOL_STATE_SQL } = await import("../status/src/scheduler.mjs");
+  assert.doesNotMatch(UPDATE_REMOTES_SQL, /list_hash/);
+  assert.doesNotMatch(UPDATE_REMOTES_SQL, /tools_json/);
+  assert.match(UPDATE_REMOTES_SQL, /last_checked_at IS NULL OR last_checked_at </);
+  assert.match(UPDATE_TOOL_STATE_SQL, /list_hash = \?/);
+  assert.match(UPDATE_TOOL_STATE_SQL, /tools_json = \?/);
+  assert.match(UPDATE_TOOL_STATE_SQL, /last_checked_at = \?/);
   await runProbeCycle(d, {
     now: () => T0,
     rng,
@@ -2169,4 +2174,42 @@ test("daily opt-out cleanup matches underscore hosts literally", { skip }, async
   assert.equal(d.raw.prepare("SELECT list_hash FROM remotes WHERE id = ?").get(ids["keep/plain"]).list_hash, "cc");
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["keep/x"]).n, 1);
   assert.equal(d.raw.prepare("SELECT list_hash FROM remotes WHERE id = ?").get(ids["keep/x"]).list_hash, "cc");
+});
+
+test("a failed checks or runs write rolls back the remote status update", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "atom/fail", slug: "atom--fail", remotes: ["https://atom-fail.example.com/mcp"] });
+  const before = remotesOf(d, "atom/fail")[0];
+  const real = d.batch.bind(d);
+  d.batch = async (statements) => {
+    if (statements.some((statement) => statement.sql.includes("INSERT INTO checks") || statement.sql.includes("INSERT INTO runs"))) {
+      throw new Error("status batch failed");
+    }
+    return real(statements);
+  };
+  await assert.rejects(
+    () =>
+      runProbeCycle(d, {
+        now: () => T0,
+        rng,
+        probe: async (targets) => ({
+          results: targets.map((remote) => ({
+            url: remote.url,
+            transport: "streamable-http",
+            reachable: true,
+            httpStatus: 200,
+            latencyMs: 5,
+            authHint: "open",
+            redirectHost: null,
+          })),
+        }),
+      }),
+    /status batch failed/,
+  );
+  const after = remotesOf(d, "atom/fail")[0];
+  assert.equal(after.state, before.state);
+  assert.equal(after.next_check_at, before.next_check_at);
+  assert.equal(after.last_checked_at, before.last_checked_at);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 0);
 });
