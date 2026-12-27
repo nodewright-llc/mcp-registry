@@ -282,13 +282,16 @@ async function resolveServerByUrl(db, normalizedUrl) {
     .bind(host)
     .all();
 
+  const candidates = [];
+  const seen = new Set();
   for (const row of results) {
-    if (normalizeRemoteUrl(row.matched_url) === normalizedUrl) {
+    if (normalizeRemoteUrl(row.matched_url) === normalizedUrl && !seen.has(row.name)) {
+      seen.add(row.name);
       const { matched_url, matched_host, ...server } = row;
-      return { server, matchedUrl: matched_url, matchedHost: matched_host };
+      candidates.push({ server, matchedUrl: matched_url, matchedHost: matched_host });
     }
   }
-  return null;
+  return candidates;
 }
 
 async function loadRemotesForServers(db, serverNames, hasToolWatch) {
@@ -462,26 +465,46 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
   }
 
   if (parsed.mode === "url") {
-    const found = await resolveServerByUrl(db, parsed.normalizedUrl);
-    if (!found) {
+    const candidates = await resolveServerByUrl(db, parsed.normalizedUrl);
+    if (candidates.length === 0) {
       return { status: 404, maxAge: 0, body: { error: "not_found" } };
     }
-    const matchedOptedOut = isOptedOut(found.matchedHost, optouts);
-    const [remotesMap, changesMap, currentKeys] = matchedOptedOut
-      ? [new Map(), new Map(), new Map()]
-      : await Promise.all([
-          loadRemotesForServers(db, [found.server.name], hasToolWatch),
-          loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch),
-          loadCurrentRemoteKeys([found.server.name], registryLookup),
-        ]);
-    const currentRemotes = matchedOptedOut
-      ? []
-      : onlyCurrentRemotes(remotesMap.get(found.server.name) ?? [], currentKeys.get(found.server.name));
-    const matchedKey = remoteKey(found.matchedUrl);
-    if (!matchedOptedOut && !found.server.opted_out && !currentRemotes.some((r) => remoteKey(r.url) === matchedKey)) {
-      // The URL only matches a remote the publisher has since replaced.
+    // Historical remotes stay in D1, so the first stored match may belong to a
+    // server that has since replaced this endpoint. Prefer a candidate whose
+    // registry entry still lists the URL; keep opted-out matches hidden.
+    let found = null;
+    let matchedOptedOut = false;
+    let currentRemotes = [];
+    for (const candidate of candidates) {
+      const candidateOptedOut = isOptedOut(candidate.matchedHost, optouts);
+      if (candidateOptedOut || candidate.server.opted_out) {
+        if (!found) {
+          found = candidate;
+          matchedOptedOut = candidateOptedOut;
+          currentRemotes = [];
+        }
+        continue;
+      }
+      const [remotesMap, currentKeys] = await Promise.all([
+        loadRemotesForServers(db, [candidate.server.name], hasToolWatch),
+        loadCurrentRemoteKeys([candidate.server.name], registryLookup),
+      ]);
+      const current = onlyCurrentRemotes(remotesMap.get(candidate.server.name) ?? [], currentKeys.get(candidate.server.name));
+      const matchedKey = remoteKey(candidate.matchedUrl);
+      if (current.some((r) => remoteKey(r.url) === matchedKey)) {
+        found = candidate;
+        matchedOptedOut = false;
+        currentRemotes = current;
+        break;
+      }
+    }
+    if (!found || (!matchedOptedOut && !found.server.opted_out && currentRemotes.length === 0)) {
+      // The URL only matches remotes the publishers have since replaced.
       return { status: 404, maxAge: 0, body: { error: "not_found" } };
     }
+    const changesMap = matchedOptedOut || found.server.opted_out
+      ? new Map()
+      : await loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch);
     const record = serializeProvenance(
       found.server,
       currentRemotes,

@@ -47,6 +47,12 @@ export function sanitizeServerIdentifier(raw) {
   return { ok: true, value };
 }
 
+function hasCurrentEndpoint(record) {
+  if (typeof record?.remote_url === "string" && record.remote_url.trim()) return true;
+  const remotes = Array.isArray(record?.remotes) ? record.remotes : [];
+  return remotes.some((r) => r?.active !== false && r?.retired !== true && typeof r?.url === "string" && r.url.trim());
+}
+
 export const VERSION = "0.1.0";
 
 const HELP_TEXT = `mcp-lock v${VERSION}
@@ -193,6 +199,8 @@ export async function runCli(argv, io = {}) {
             missing.push(id);
           } else if (found.opted_out) {
             throw new UsageError(`Cannot pin server "${found.id}": the owner opted out of monitoring.`);
+          } else if (!hasCurrentEndpoint(found)) {
+            throw new UsageError(`Cannot pin server "${found.id}": it has no current remote endpoint to verify.`);
           } else {
             recordsByKey.set(`${found.id}#${found.remote_url ?? ""}`, found);
           }
@@ -205,6 +213,8 @@ export async function runCli(argv, io = {}) {
           missing.push(redactUrl(remoteUrl));
         } else if (found.opted_out) {
           throw new UsageError(`Cannot pin server "${found.id}" (${redactUrl(remoteUrl)}): the owner opted out of monitoring.`);
+        } else if (!hasCurrentEndpoint(found)) {
+          throw new UsageError(`Cannot pin server "${found.id}" (${redactUrl(remoteUrl)}): it has no current remote endpoint to verify.`);
         } else {
           recordsByKey.set(`${found.id}#${found.remote_url ?? ""}`, found);
         }
@@ -282,6 +292,9 @@ export async function runCli(argv, io = {}) {
           throw new ApiError(`Cannot update lockfile: server "${pinned.id}" opted out of monitoring.`);
         }
         const endpoint = selectLiveEndpoint(live, pinned.remote_url);
+        if (!pinned.remote_url || !endpoint.remote_url) {
+          throw new ApiError(`Cannot update lockfile: server "${pinned.id}" has no current remote endpoint to verify.`);
+        }
         if (pinned.remote_url && !endpoint.matched) {
           throw new ApiError(
             `Cannot update lockfile: pinned endpoint "${redactUrl(pinned.remote_url)}" for server "${pinned.id}" was not found in live provenance.`,

@@ -674,3 +674,42 @@ test("mcp-lock action pins actions/setup-node to a commit SHA", () => {
   const action = readFileSync(resolve("mcp-lock/action.yml"), "utf8");
   assert.match(action, /uses:\s*actions\/setup-node@[0-9a-f]{40}\s*#\s*v4/);
 });
+
+test("mcp-lock never verifies or pins a server that has no current remote endpoint", async () => {
+  const dir = makeTempDir();
+  const records = makeFixtureRecords();
+  const stripe = records.get("com.stripe/mcp");
+  records.set("com.stripe/mcp", {
+    ...stripe,
+    remote_url: null,
+    auth_mode: null,
+    tool_count: null,
+    schema_hash: null,
+    spec_version: null,
+    remotes: [],
+  });
+  const api = await startMockApi(records);
+  try {
+    const init = await runCaptured(["init", "--server", "com.stripe/mcp", "--api", api.baseUrl], dir);
+    assert.equal(init.code, 2, "init must refuse a server with no current remote endpoint");
+
+    writePinnedLock(dir, "mcp-lock.json", api.baseUrl, {
+      id: "com.stripe/mcp",
+      slug: "com-stripe--mcp",
+      remote_url: null,
+      repo_url: "https://github.com/stripe/agent-toolkit",
+      official: true,
+      repo_owner_mismatch: false,
+      tier: 1,
+      auth_mode: null,
+      tool_count: null,
+      schema_hash: null,
+      spec_version: null,
+    });
+    const check = await runCaptured(["check", "--api", api.baseUrl, "--json"], dir);
+    assert.equal(check.code, 1, "null pinned and null live endpoints must not count as a match");
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

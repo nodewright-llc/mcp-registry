@@ -47,8 +47,10 @@ export function selectLiveEndpoint(live, pinnedRemoteUrl) {
       observed_at: live.observed_at ?? null,
     };
   }
+  const liveNorm = normUrl(live?.remote_url);
   return {
-    matched: normUrl(pinnedRemoteUrl) === normUrl(live?.remote_url),
+    // Two missing endpoints are not a verifiable match.
+    matched: Boolean(pinnedNorm) && Boolean(liveNorm) && pinnedNorm === liveNorm,
     remote_url: live?.remote_url ?? null,
     auth_mode: live?.auth_mode ?? null,
     tool_count: typeof live?.tool_count === "number" ? live.tool_count : null,
