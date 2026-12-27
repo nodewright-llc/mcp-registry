@@ -144,9 +144,6 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, t
     );
   }
   if (telemetry) statements.push(db.prepare(PURGE_OPTED_OUT_TRANSITIONS_SQL));
-  if (trustSignals) {
-    statements.push(db.prepare(PURGE_OPTED_OUT_SECURITY_SQL), db.prepare(CLEAR_OPTED_OUT_SECURITY_SQL));
-  }
   statements.push(db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()));
   return statements;
 }
@@ -589,11 +586,19 @@ export async function runDaily(db, options = {}) {
     ...maintenanceStatements(db, nowMs, {
       toolWatch: ready.watch,
       telemetry: telemetry.rollup && telemetry.transitions,
-      trustSignals,
       pruneChecks: false,
     }),
   ];
   await db.batch(statements);
+  let shadowCleanupOk = !trustSignals;
+  if (trustSignals) {
+    try {
+      await db.batch([db.prepare(PURGE_OPTED_OUT_SECURITY_SQL), db.prepare(CLEAR_OPTED_OUT_SECURITY_SQL)]);
+      shadowCleanupOk = true;
+    } catch (err) {
+      console.error("mcp-status: shadow security cleanup failed:", err instanceof Error ? err.message : String(err));
+    }
+  }
   let archive = { bound: false, archived: [], failed: [], keys: [] };
   try {
     archive = await archiveCompletedChecks(db, options.archiveBucket ?? null, nowMs);
@@ -602,7 +607,7 @@ export async function runDaily(db, options = {}) {
     if (options.archiveBucket) archive = { bound: true, archived: [], failed: ["*"], keys: [] };
   }
   await pruneChecksStatement(db, nowMs, archive.bound ? archive.archived : null).run();
-  if (trustSignals) {
+  if (trustSignals && shadowCleanupOk) {
     try {
       await pruneSecurityEvents(db, options.archiveBucket ?? null, nowMs);
     } catch (err) {

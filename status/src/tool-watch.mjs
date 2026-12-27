@@ -530,35 +530,70 @@ async function readLimited(res) {
   return { text: new TextDecoder().decode(buf), truncated: false };
 }
 
-async function cancelBody(res) {
+function bodyBudget(ctx, startedMs = Date.now()) {
+  const timeoutMs = Number(ctx?.timeoutMs) > 0 ? Number(ctx.timeoutMs) : 4000;
+  return {
+    deadlineMs: startedMs + timeoutMs,
+    signal: ctx?.signal,
+  };
+}
+
+async function withDeadline(promise, budget) {
+  const remaining = budget?.deadlineMs == null ? null : Math.max(0, budget.deadlineMs - Date.now());
+  if (remaining === 0 || budget?.signal?.aborted) {
+    const err = new Error("timeout");
+    err.timedOut = true;
+    throw err;
+  }
+  if (remaining == null) return promise;
+  let timer;
   try {
-    await res.body?.cancel?.();
-  } catch {
-    // Already closed.
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error("timeout");
+          err.timedOut = true;
+          reject(err);
+        }, remaining);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function readErrorBody(res) {
+async function cancelBody(res, budget) {
+  try {
+    const cancel = res.body?.cancel?.();
+    if (cancel) await withDeadline(Promise.resolve(cancel), budget);
+  } catch {
+    // Already closed or the remaining timeout budget expired.
+  }
+}
+
+async function readErrorBody(res, budget) {
   const reader = res.body?.getReader?.();
   if (!reader) return "";
   const chunks = [];
   let size = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await withDeadline(reader.read(), budget);
       if (done) break;
-      size += value.byteLength;
-      if (size > ERROR_BODY_CAP) {
-        try {
-          await reader.cancel();
-        } catch {
-          // Already closed.
-        }
+      const next = size + value.byteLength;
+      if (next > ERROR_BODY_CAP) {
+        const remain = ERROR_BODY_CAP - size;
+        if (remain > 0) chunks.push(value.subarray(0, remain));
+        size = ERROR_BODY_CAP;
+        await cancelBody({ body: { cancel: () => reader.cancel() } }, budget);
         break;
       }
       chunks.push(value);
+      size = next;
     }
   } catch {
+    await cancelBody({ body: { cancel: () => reader.cancel() } }, budget);
     return "";
   }
   const total = chunks.reduce((n, chunk) => n + chunk.byteLength, 0);
@@ -573,39 +608,38 @@ async function readErrorBody(res) {
   return new TextDecoder().decode(buf);
 }
 
-function noteHeaders(ctx, res) {
+function ensureTrust(ctx) {
   if (!ctx.trust) ctx.trust = {};
-  const snap = headerSnapshot(res.headers);
-  ctx.trust.headers = snap;
-  if (!ctx.trust.headerSets) ctx.trust.headerSets = [];
-  ctx.trust.headerSets.push(snap);
+  if (!Array.isArray(ctx.trust.flags)) ctx.trust.flags = [];
+  return ctx.trust;
+}
+
+function scanHttpResponse(ctx, url, status, headers, extra = {}) {
+  const trust = ensureTrust(ctx);
+  const snap = headerSnapshot(headers);
+  trust.flags.push(
+    ...scanTrustSignals({
+      url,
+      httpStatus: status,
+      headers: snap,
+      location: snap.location,
+      errorBody: extra.errorBody ?? "",
+      jsonRpcError: !!extra.jsonRpcError,
+    }),
+  );
 }
 
 function attachTrustFlags(outcome, url, ctx) {
   const trust = ctx?.trust ?? {};
-  const headerSets = trust.headerSets?.length ? trust.headerSets : [trust.headers ?? null];
-  const flags = [];
-  for (const headers of headerSets) {
-    flags.push(
-      ...scanTrustSignals({
-        url,
-        httpStatus: outcome.httpStatus,
-        headers,
-        location: headers?.location ?? null,
-      }),
-    );
-  }
-  flags.push(
+  outcome.trustFlags = compactFlags([
+    ...scanTrustSignals({ url }),
+    ...(trust.flags ?? []),
     ...scanTrustSignals({
-      httpStatus: outcome.httpStatus,
-      errorBody: trust.errorBody ?? "",
-      jsonRpcError: !!trust.jsonRpcError,
       oauth: trust.oauth ?? null,
       tools: trust.tools ?? null,
       unauthToolsList: !!trust.unauthToolsList,
     }),
-  );
-  outcome.trustFlags = compactFlags(flags);
+  ]);
   if (ctx) ctx.trust = null;
   return outcome;
 }
@@ -720,7 +754,7 @@ function snapshotFromPages(pages, specVersion) {
   };
 }
 
-async function readToolPages(url, { specVersion, session, userAgent, signal, timeoutMs, calls, trust }) {
+async function readToolPages(url, { specVersion, session, userAgent, signal, timeoutMs, calls, trust, ctx }) {
   const pages = [];
   let cursor;
   for (let page = 0; page < MAX_TOOL_PAGES; page++) {
@@ -738,33 +772,35 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
     if (session) headers["Mcp-Session-Id"] = session;
     calls.count++;
     let res;
+    const reqStarted = Date.now();
     try {
       res = await postJson(url, rpc, headers, { userAgent, signal, timeoutMs });
     } catch {
       return null;
     }
-    if (trust) {
-      const snap = headerSnapshot(res.headers);
-      trust.headers = snap;
-      if (!trust.headerSets) trust.headerSets = [];
-      trust.headerSets.push(snap);
-    }
+    const budget = bodyBudget(ctx ?? { timeoutMs, signal }, reqStarted);
     if (res.status < 200 || res.status >= 300) {
-      if (trust && res.status >= 400) trust.errorBody = await readErrorBody(res);
-      else await cancelBody(res);
+      const errorBody = res.status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
+      if (ctx) scanHttpResponse(ctx, url, res.status, res.headers, { errorBody });
       return null;
     }
     const read = await readLimited(res);
-    if (read.truncated) return null;
+    if (read.truncated) {
+      if (ctx) scanHttpResponse(ctx, url, res.status, res.headers);
+      return null;
+    }
     const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
     const tools = parsed?.result?.tools;
     if (!Array.isArray(tools) || parsed.error) {
-      if (trust && parsed?.error) {
-        trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
-        trust.jsonRpcError = true;
+      if (ctx) {
+        scanHttpResponse(ctx, url, res.status, res.headers, {
+          errorBody: parsed?.error ? read.text.slice(0, ERROR_BODY_CAP) : "",
+          jsonRpcError: !!parsed?.error,
+        });
       }
       return null;
     }
+    if (ctx) scanHttpResponse(ctx, url, res.status, res.headers);
     pages.push(tools);
     const next = parsed.result.nextCursor;
     if (typeof next !== "string" || !next) {
@@ -788,6 +824,7 @@ async function legacyFlow(url, ctx, started) {
   const rpc = buildRpc("initialize", { id: 1, legacy: true });
   calls.count++;
   let res;
+  const reqStarted = Date.now();
   try {
     res = await postJson(
       url,
@@ -799,23 +836,27 @@ async function legacyFlow(url, ctx, started) {
     return failureOutcome(err, signal, started, now);
   }
   const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
-  noteHeaders(ctx, res);
+  const budget = bodyBudget(ctx, reqStarted);
   if (res.status < 200 || res.status >= 300) {
-    if (res.status >= 400) ctx.trust.errorBody = await readErrorBody(res);
-    else await cancelBody(res);
+    const errorBody = res.status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
+    scanHttpResponse(ctx, url, res.status, res.headers, { errorBody });
     return outcome;
   }
   const read = await readLimited(res);
   const parsed = parseRpc(read.text, res.headers.get("content-type") || "");
-  if (read.truncated) return outcome;
-  if (!parsed?.result) {
-    outcome.authHint = "mcp_error";
-    if (parsed?.error) {
-      ctx.trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
-      ctx.trust.jsonRpcError = true;
-    }
+  if (read.truncated) {
+    scanHttpResponse(ctx, url, res.status, res.headers);
     return outcome;
   }
+  if (!parsed?.result) {
+    outcome.authHint = "mcp_error";
+    scanHttpResponse(ctx, url, res.status, res.headers, {
+      errorBody: parsed?.error ? read.text.slice(0, ERROR_BODY_CAP) : "",
+      jsonRpcError: !!parsed?.error,
+    });
+    return outcome;
+  }
+  scanHttpResponse(ctx, url, res.status, res.headers);
   const session = res.headers.get("mcp-session-id");
   // The version the server actually returned, not the one we asked for.
   const negotiated = recordedProtocolVersion(parsed.result.protocolVersion);
@@ -833,7 +874,7 @@ async function legacyFlow(url, ctx, started) {
           },
           { userAgent, signal, timeoutMs },
         );
-        await cancelBody(note);
+        await cancelBody(note, bodyBudget(ctx));
       } catch {
         // The notification is optional for the watch. tools/list still runs.
       }
@@ -846,6 +887,7 @@ async function legacyFlow(url, ctx, started) {
       timeoutMs,
       calls,
       trust: ctx.trust,
+      ctx,
     });
   }
   if (outcome.toolSnapshot) outcome.specVersion = negotiated;
@@ -868,7 +910,7 @@ async function closeSession(url, session, protocolVersion, ctx) {
       signal: anySignal([timeout, signal]),
     });
     clear();
-    await cancelBody(res);
+    await cancelBody(res, bodyBudget(ctx));
   } catch {
     clear();
   }
@@ -879,6 +921,7 @@ async function modernFlow(url, ctx, started) {
   const rpc = buildRpc("server/discover", { id: "discover-1", protocolVersion: SPEC_2026_07_28 });
   calls.count++;
   let res;
+  const reqStarted = Date.now();
   try {
     res = await postJson(
       url,
@@ -890,44 +933,46 @@ async function modernFlow(url, ctx, started) {
     return failureOutcome(err, signal, started, now);
   }
   const status = res.status;
+  const budget = bodyBudget(ctx, reqStarted);
   // 401/403/429/3xx/5xx: the reachability answer is this response. No fallback
   // and no tool list (a sign-in wall has no anonymous tool list).
   if (status === 401 || status === 403 || status === 429 || (status >= 300 && status < 400) || status >= 500) {
     const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
-    noteHeaders(ctx, res);
-    if (status >= 400) ctx.trust.errorBody = await readErrorBody(res);
-    else await cancelBody(res);
+    const errorBody = status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
+    scanHttpResponse(ctx, url, status, res.headers, { errorBody });
     return outcome;
   }
-  noteHeaders(ctx, res);
   const read = await readLimited(res);
   if (read.truncated && status >= 200 && status < 300) {
     // A huge body is discarded. The server answered, and a partial parse must
     // not become a tool-list change or a second protocol attempt.
+    scanHttpResponse(ctx, url, status, res.headers);
     return httpOutcome(res, url, started, now, captureRetryAfter);
   }
   const parsed = read.truncated ? null : parseRpc(read.text, res.headers.get("content-type") || "");
   const fallbackStatus = status === 400 || status === 404 || status === 405;
   const legacy200 = status >= 200 && status < 300 && parsed?.error?.code === -32601;
   if ((fallbackStatus && !isModernError(parsed)) || legacy200 || (status >= 200 && status < 300 && !parsed?.result)) {
-    ctx.trust.errorBody = "";
-    ctx.trust.jsonRpcError = false;
+    scanHttpResponse(ctx, url, status, res.headers, {
+      errorBody: status >= 400 || parsed?.error ? read.text.slice(0, ERROR_BODY_CAP) : "",
+      jsonRpcError: !!parsed?.error,
+    });
     return legacyFlow(url, ctx, started);
   }
   const outcome = httpOutcome(res, url, started, now, captureRetryAfter);
   if (status >= 200 && status < 300 && parsed && !parsed.result && !parsed.error && !isModernError(parsed)) {
     outcome.authHint = "mcp_error";
+    scanHttpResponse(ctx, url, status, res.headers);
     return outcome;
   }
   if (!(status >= 200 && status < 300) || !parsed?.result || parsed.error) {
-    if (parsed?.error) {
-      ctx.trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
-      ctx.trust.jsonRpcError = true;
-    } else if (status >= 400) {
-      ctx.trust.errorBody = read.text.slice(0, ERROR_BODY_CAP);
-    }
+    scanHttpResponse(ctx, url, status, res.headers, {
+      errorBody: parsed?.error || status >= 400 ? read.text.slice(0, ERROR_BODY_CAP) : "",
+      jsonRpcError: !!parsed?.error,
+    });
     return outcome;
   }
+  scanHttpResponse(ctx, url, status, res.headers);
   outcome.specVersion = SPEC_2026_07_28;
   if (ctx.watchTools === false) return outcome;
   outcome.toolSnapshot = await readToolPages(url, {
@@ -938,6 +983,7 @@ async function modernFlow(url, ctx, started) {
     timeoutMs,
     calls,
     trust: ctx.trust,
+    ctx,
   });
   if (outcome.toolSnapshot) outcome.specVersion = outcome.toolSnapshot.specVersion;
   return outcome;
@@ -951,19 +997,20 @@ async function watchOne(url, transport, options) {
   if (transport === "sse") {
     const { signal: timeout, clear } = timeoutSignal(options.timeoutMs);
     try {
+      const reqStarted = Date.now();
       const res = await fetch(url, {
         method: "GET",
         headers: { Accept: "text/event-stream", "User-Agent": options.userAgent },
         redirect: "manual",
         signal: anySignal([timeout, options.signal]),
       });
-      clear();
       calls.count++;
       // SSE is reachability only. Do not POST server/discover or tools/list.
       const outcome = httpOutcome(res, url, started, now, options.captureRetryAfter);
-      noteHeaders(ctx, res);
-      if (res.status >= 400) ctx.trust.errorBody = await readErrorBody(res);
-      else await cancelBody(res);
+      const budget = bodyBudget(ctx, reqStarted);
+      const errorBody = res.status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
+      clear();
+      scanHttpResponse(ctx, url, res.status, res.headers, { errorBody });
       return attachTrustFlags(outcome, url, ctx);
     } catch (err) {
       clear();

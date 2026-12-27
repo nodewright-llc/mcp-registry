@@ -32,10 +32,11 @@ export async function trustSignalsReady(db) {
            (SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'security_events') AS events_table`,
       )
       .first();
-    const remotes = typeof row?.remotes_sql === "string" && /\bsecurity_flags_json\b/.test(row.remotes_sql);
-    return remotes && !!row?.events_table;
-  } catch {
-    return false;
+    const sql = typeof row?.remotes_sql === "string" ? row.remotes_sql : "";
+    return /\bsecurity_flags_json\b/.test(sql) && /\bsecurity_checked_at\b/.test(sql) && !!row?.events_table;
+  } catch (err) {
+    if (missingSchema(err)) return false;
+    throw err;
   }
 }
 

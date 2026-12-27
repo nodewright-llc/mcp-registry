@@ -316,6 +316,16 @@ function groupToolWrites(toolStates, snapshots, toolChanges) {
   return [...map.values()];
 }
 
+function previousRuleIds(remote) {
+  if (!remote?.security_checked_at) return null;
+  try {
+    const parsed = JSON.parse(remote.security_flags_json || "[]");
+    return new Set((Array.isArray(parsed) ? parsed : []).map((row) => row?.rule_id).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
 function statusBindValues(update) {
   const kind = update.counter_kind ?? "keep";
   return [
@@ -345,15 +355,16 @@ async function claimRemotes(db, remotes, leaseUntil, runStartedAt) {
   return remotes.filter((_, i) => (results[i]?.meta?.changes ?? 0) === 1);
 }
 
-async function reloadClaimed(db, remotes, watchReady) {
+async function reloadClaimed(db, remotes, watchReady, trustReady = false) {
   if (!remotes.length) return remotes;
   const ids = JSON.stringify(remotes.map((remote) => remote.id));
   const toolCols = watchReady ? ", list_hash, tools_json, tools_checked_at" : "";
+  const trustCols = trustReady ? ", security_flags_json, security_checked_at" : "";
   const { results = [] } = await db
     .prepare(
       `SELECT id, state, consecutive_failures, consecutive_successes, consecutive_unexpected,
               first_failure_at, first_checked_at, last_checked_at, last_ok_at, last_state_change_at,
-              last_http_status, last_latency_ms, last_auth_hint, recent_latencies, next_check_at, backoff_until${toolCols}
+              last_http_status, last_latency_ms, last_auth_hint, recent_latencies, next_check_at, backoff_until${toolCols}${trustCols}
        FROM remotes WHERE id IN (SELECT value FROM json_each(?1))`,
     )
     .bind(ids)
@@ -480,7 +491,7 @@ export async function runProbeCycle(db, options = {}) {
   // remote. A crashed Worker drops the lease after LEASE_MS.
   const claimed = await claimRemotes(db, selected.batch, leaseUntil, runStartedAt);
   const claimedOptOut = await claimRemotes(db, selected.optedOut, leaseUntil, runStartedAt);
-  const batch = await reloadClaimed(db, claimed, watchReady);
+  const batch = await reloadClaimed(db, claimed, watchReady, trustReady);
   const optedOut = claimedOptOut;
 
   const probeOptions = {
@@ -578,12 +589,14 @@ export async function runProbeCycle(db, options = {}) {
     }
     if (trustReady && check && Array.isArray(result.trustFlags)) {
       const flags = compactFlags([...result.trustFlags, ...scanSilentDescDrift(plannedChanges)]);
+      const previous = previousRuleIds(remote);
+      const fresh = previous == null ? flags : flags.filter((flag) => !previous.has(flag.rule_id));
       trustRows.push({
         id: remote.id,
         server_name: remote.server_name,
         checked_at: check.checked_at,
         flags_json: flagsJson(flags),
-        events: flags.map((flag) => ({
+        events: fresh.map((flag) => ({
           remote_id: remote.id,
           server_name: remote.server_name,
           seen_at: check.checked_at,

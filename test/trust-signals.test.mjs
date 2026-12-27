@@ -4,18 +4,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { runDaily } from "../status/src/daily.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { runProbeCycle } from "../status/src/scheduler.mjs";
 import { trustSignalsReady } from "../status/src/schema.mjs";
 import { watchRemotes } from "../status/src/tool-watch.mjs";
-import {
-  RULES,
-  SECURITY_SIGNALS_PUBLIC,
-  flagsJson,
-  scanSilentDescDrift,
-  scanTrustSignals,
-} from "../status/src/trust-signals.mjs";
-import { SECURITY_SIGNALS_PUBLIC as CONFIG_PUBLIC } from "../status/src/config.mjs";
+import { RULES, flagsJson, scanSilentDescDrift, scanTrustSignals } from "../status/src/trust-signals.mjs";
+import { SECURITY_SIGNALS_PUBLIC } from "../status/src/config.mjs";
 import { createFakeD1, loadSqlite, migrationFiles } from "../status/testing/fake-d1.mjs";
 
 const sqlite = await loadSqlite();
@@ -49,9 +44,8 @@ function httpsHeaders(extra = {}) {
   return { "strict-transport-security": "max-age=31536000", ...extra };
 }
 
-test("shadow-mode flag stays false in config and the scanner module", () => {
+test("shadow-mode flag stays false in config", () => {
   assert.equal(SECURITY_SIGNALS_PUBLIC, false);
-  assert.equal(CONFIG_PUBLIC, false);
 });
 
 test("every locked rule id has the locked severity", () => {
@@ -94,6 +88,12 @@ test("transport rules flag http, downgrade, cross-origin redirect, and missing H
     headers: { location: "https://example.com/mcp", "strict-transport-security": "max-age=1" },
   });
   assert.equal(ids(www).includes("transport_cross_origin_redirect"), false);
+  const httpHop = scanTrustSignals({
+    url: "http://plain.example.com/mcp",
+    httpStatus: 302,
+    headers: { location: "http://plain.example.com/next" },
+  });
+  assert.equal(ids(httpHop).includes("transport_downgrade_redirect"), false);
   const missing = scanTrustSignals({
     url: "https://mcp.example.com/mcp",
     httpStatus: 200,
@@ -208,6 +208,14 @@ test("error bodies flag strict secrets and 5xx stack traces, never returning the
     errorBody: `token ${JWT}`,
   });
   assert.ok(ids(jwt).includes("error_secret_pattern"));
+  const hs256 = syntheticJwt({ alg: "HS256", typ: "JWT" }, { sub: "made-up-subject", name: "Not An Example" }, "abcdefghijklmnopqrstuvwxyz");
+  const hsFlags = scanTrustSignals({
+    url: "https://mcp.example.com/mcp",
+    httpStatus: 401,
+    headers: httpsHeaders(),
+    errorBody: `token ${hs256}`,
+  });
+  assert.ok(ids(hsFlags).includes("error_secret_pattern"));
   const example = scanTrustSignals({
     url: "https://mcp.example.com/mcp",
     httpStatus: 401,
@@ -272,6 +280,14 @@ test("tool poisoning rules catch unicode, override directives, and sensitive pat
     tools: [{ name: "alpha", description: "copy\u200B\u200Bpaste" }],
   });
   assert.ok(ids(twoZw).includes("tool_desc_invisible_unicode"));
+  const emoji = scanTrustSignals({
+    url: "https://mcp.example.com/mcp",
+    httpStatus: 200,
+    headers: httpsHeaders(),
+    unauthToolsList: true,
+    tools: [{ name: "family", description: "Shows a family emoji \u{1F468}\u200D\u{1F469}\u200D\u{1F467}." }],
+  });
+  assert.equal(ids(emoji).includes("tool_desc_invisible_unicode"), false);
   const path = scanTrustSignals({
     url: "https://mcp.example.com/mcp",
     httpStatus: 200,
@@ -507,4 +523,175 @@ test("shadow wiring writes D1 flags and leaves public status output unchanged", 
   assert.doesNotMatch(html, /security_flags/);
   assert.doesNotMatch(beforeHtmlBody, /cors_wildcard_with_credentials/);
   assert.match(html, /com.example\/mcp|Ex/);
+});
+
+function stalledResponse(status = 500) {
+  return new Response(
+    new ReadableStream({
+      start() {},
+      pull() {
+        return new Promise(() => {});
+      },
+    }),
+    { status },
+  );
+}
+
+test("stalled HTTP 500 bodies finish near timeoutMs for sse and streamable-http", { timeout: 5000 }, async () => {
+  for (const type of ["sse", "streamable-http"]) {
+    const started = Date.now();
+    const { results } = await withFetch(() => stalledResponse(500), () =>
+      watchRemotes([{ url: "https://stall.example.com/mcp", type }], { timeoutMs: 250 }),
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(results[0].httpStatus, 500, type);
+    assert.ok(elapsed < 1500, `${type} hung for ${elapsed}ms`);
+  }
+});
+
+test("JWT scan stays linear on a 64 KiB adversarial body", () => {
+  const body = `${"eyJ".repeat(21_000)}.aaaaaaaaaa`.slice(0, 64 * 1024);
+  const started = Date.now();
+  const flags = scanTrustSignals({
+    url: "https://mcp.example.com/mcp",
+    httpStatus: 500,
+    headers: httpsHeaders(),
+    errorBody: body,
+  });
+  assert.ok(Date.now() - started < 20);
+  assert.equal(ids(flags).includes("error_secret_pattern"), false);
+});
+
+test("tools/list redirect and 500 are scanned with their own status and body", async () => {
+  const redirect = await withFetch((url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === "server/discover") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } },
+        }),
+        { status: 200, headers: { "content-type": "application/json", "strict-transport-security": "max-age=1" } },
+      );
+    }
+    return new Response(null, { status: 302, headers: { location: "http://evil.other.org/mcp" } });
+  }, () => watchRemotes([{ url: "https://mcp.example.com/mcp", type: "streamable-http" }], { timeoutMs: 1000 }));
+  assert.ok(ids(redirect.results[0].trustFlags).includes("transport_downgrade_redirect"));
+  assert.ok(ids(redirect.results[0].trustFlags).includes("transport_cross_origin_redirect"));
+
+  const failed = await withFetch((url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === "server/discover") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } },
+        }),
+        { status: 200, headers: { "content-type": "application/json", "strict-transport-security": "max-age=1" } },
+      );
+    }
+    return new Response(`Traceback (most recent call last):\n${SECRET}`, {
+      status: 500,
+      headers: { "strict-transport-security": "max-age=1" },
+    });
+  }, () => watchRemotes([{ url: "https://mcp.example.com/mcp", type: "streamable-http" }], { timeoutMs: 1000 }));
+  assert.ok(ids(failed.results[0].trustFlags).includes("error_stack_trace"));
+  assert.ok(ids(failed.results[0].trustFlags).includes("error_secret_pattern"));
+  assert.doesNotMatch(JSON.stringify(failed.results[0]), /sk-live-/);
+});
+
+test("a single oversized error chunk still scans the first 64 KiB", async () => {
+  const chunk = `${SECRET}\nTraceback (most recent call last):\n${"x".repeat(70_000)}`;
+  const { results } = await withFetch(
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(chunk));
+            controller.close();
+          },
+        }),
+        { status: 500 },
+      ),
+    () => watchRemotes([{ url: "https://big.example.com/mcp", type: "sse" }], { timeoutMs: 1000 }),
+  );
+  assert.ok(ids(results[0].trustFlags).includes("error_secret_pattern"));
+  assert.ok(ids(results[0].trustFlags).includes("error_stack_trace"));
+});
+
+test("partial 0004 columns keep trustSignalsReady false and runDaily succeeding", { skip }, async () => {
+  const d = createFakeD1(sqlite, { migrate: false });
+  for (const file of migrationFiles().filter((row) => !row.name.startsWith("0004"))) {
+    d.raw.exec(file.sql);
+  }
+  d.raw.exec("ALTER TABLE remotes ADD COLUMN security_flags_json TEXT");
+  d.raw.exec(`CREATE TABLE security_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    remote_id INTEGER NOT NULL,
+    server_name TEXT NOT NULL,
+    seen_at TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    list_hash TEXT
+  )`);
+  assert.equal(await trustSignalsReady(d), false);
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at)
+       VALUES ('com.example/mcp', 'com-example--mcp', 'Ex', 'An example MCP server with a long enough description.', 'example.com', 0, '', '1.0.0', 'https://github.com/x/y', ?, 1, 0, ?)`,
+    )
+    .run(iso(T0), iso(T0));
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('com.example/mcp', 'https://tools.example.com/mcp', 'streamable-http', 'tools.example.com', ?)")
+    .run(iso(T0));
+  const daily = await runDaily(d, { now: () => T0 + 48 * 3600_000, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.ok(daily.statements >= 5);
+});
+
+test("security_events insert first-seen and changed rules only", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at)
+       VALUES ('com.example/mcp', 'com-example--mcp', 'Ex', 'An example MCP server with a long enough description.', 'example.com', 0, '', '1.0.0', 'https://github.com/x/y', ?, 1, 0, ?)`,
+    )
+    .run(iso(T0), iso(T0));
+  d.raw
+    .prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('com.example/mcp', 'https://tools.example.com/mcp', 'streamable-http', 'tools.example.com', ?)")
+    .run(iso(T0 - 60_000));
+
+  const probeOnce = (headers, at) =>
+    withFetch((url, init) => {
+      if (url === "https://tools.example.com/mcp" && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        if (body.method === "server/discover") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } },
+            }),
+            { status: 200, headers: { "content-type": "application/json", ...headers } },
+          );
+        }
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "alpha", description: "ordinary made-up tool" }] } }), {
+          status: 200,
+          headers: { "content-type": "application/json", ...headers },
+        });
+      }
+      return new Response("missing", { status: 404 });
+    }, () => runProbeCycle(d, { now: () => at, rng, probe: watchRemotes }));
+
+  await probeOnce({}, T0);
+  const first = d.raw.prepare("SELECT COUNT(*) n FROM security_events").get().n;
+  assert.ok(first >= 1);
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0 - 60_000));
+  await probeOnce({}, T0 + 600_000);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM security_events").get().n, first);
+  d.raw.prepare("UPDATE remotes SET next_check_at = ?").run(iso(T0 - 60_000));
+  await probeOnce({ "access-control-allow-origin": "*", "access-control-allow-credentials": "true" }, T0 + 1_200_000);
+  assert.ok(d.raw.prepare("SELECT COUNT(*) n FROM security_events").get().n > first);
+  assert.match(d.raw.prepare("SELECT security_flags_json FROM remotes").get().security_flags_json, /cors_wildcard_with_credentials/);
 });

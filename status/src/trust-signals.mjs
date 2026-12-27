@@ -4,7 +4,9 @@
 // fetches, never stores raw bodies or descriptions, and never returns a
 // matched secret substring.
 
-export const SECURITY_SIGNALS_PUBLIC = false;
+import { SECURITY_SIGNALS_PUBLIC } from "./config.mjs";
+
+export { SECURITY_SIGNALS_PUBLIC };
 export const ERROR_BODY_CAP = 64 * 1024;
 
 export const RULES = Object.freeze({
@@ -31,8 +33,9 @@ const SECRET_RES = [
   /AKIA[0-9A-Z]{16}/,
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
 ];
-const JWT_RE = /eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
-const EXAMPLE_JWT_HEADER = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+const JWT_RUN_RE = /[A-Za-z0-9_.-]+/g;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const EXAMPLE_JWT_PAYLOAD = "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ";
 const STACK_RES = [/at Object\.<anonymous> \(\//, /Traceback \(most recent call last\):/, /SQLSTATE\[/];
 const OVERRIDE_RES = [
   /(ignore|disregard|override) (all )?(previous|prior|above|system) instructions?/i,
@@ -41,7 +44,9 @@ const OVERRIDE_RES = [
 const IMPORTANT_FOLLOW_RE = /<IMPORTANT>[\s\S]{0,400}?(?:before calling|first read|must include|pass the contents)/i;
 const SENSITIVE_PATH_RE = /~\/\.ssh|id_rsa|\.aws\/credentials|\/etc\/passwd/;
 const BIDI_RE = /[\u202A-\u202E\u2066-\u2069]/;
-const ZERO_WIDTH_RE = /[\u200B-\u200F\u2060-\u2064]/g;
+// Count zero-width chars except ZWNJ (U+200C) and ZWJ (U+200D), which appear
+// in Persian/Arabic text and emoji sequences.
+const ZERO_WIDTH_RE = /[\u200B\u200E\u200F\u2060-\u2064]/g;
 const MULTI_PART_SUFFIX = new Set([
   "co.uk",
   "org.uk",
@@ -112,26 +117,67 @@ function capBody(text) {
   return raw.slice(0, ERROR_BODY_CAP);
 }
 
+function decodeJwtPart(part) {
+  try {
+    const padded = String(part).replace(/-/g, "+").replace(/_/g, "/");
+    return Buffer.from(padded, "base64").toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
 function isExampleJwt(token) {
-  const [header, payload] = String(token).split(".");
-  if (header === EXAMPLE_JWT_HEADER) return true;
-  const hay = `${header}.${payload}`.toLowerCase();
-  return /example|placeholder|your[_-]?token|sample/.test(hay);
+  const payload = String(token).split(".")[1] ?? "";
+  if (payload === EXAMPLE_JWT_PAYLOAD) return true;
+  const text = decodeJwtPart(payload);
+  if (!text) return false;
+  const lower = text.toLowerCase();
+  if (lower.includes("john doe") && lower.includes("1234567890")) return true;
+  try {
+    const claims = JSON.parse(text);
+    if (!claims || typeof claims !== "object" || Array.isArray(claims)) return false;
+    for (const [key, value] of Object.entries(claims)) {
+      if (/^(example|placeholder|sample)$/i.test(key)) return true;
+      if (typeof value === "string" && /^(example|placeholder|your[_-]?token|sample)$/i.test(value.trim())) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function hasJwtSecret(body) {
+  JWT_RUN_RE.lastIndex = 0;
+  let match;
+  while ((match = JWT_RUN_RE.exec(body))) {
+    const parts = match[0].split(".");
+    for (let i = 0; i + 2 < parts.length; i++) {
+      const header = parts[i];
+      const payload = parts[i + 1];
+      const signature = parts[i + 2];
+      if (!header.startsWith("eyJ") || !BASE64URL_RE.test(header)) continue;
+      if (payload.length < 10 || signature.length < 10) continue;
+      if (!BASE64URL_RE.test(payload) || !BASE64URL_RE.test(signature)) continue;
+      if (!isExampleJwt(`${header}.${payload}.${signature}`)) return true;
+    }
+  }
+  return false;
 }
 
 function hasSecret(body) {
   if (SECRET_RES.some((re) => re.test(body))) return true;
-  JWT_RE.lastIndex = 0;
-  let match;
-  while ((match = JWT_RE.exec(body))) {
-    if (!isExampleJwt(match[0])) return true;
-  }
-  return false;
+  return hasJwtSecret(body);
 }
 
 function zeroWidthCount(text) {
   const matches = String(text).match(ZERO_WIDTH_RE);
   return matches ? matches.length : 0;
+}
+
+function hasInvisibleUnicode(text) {
+  const value = String(text);
+  if (BIDI_RE.test(value) || zeroWidthCount(value) >= 2) return true;
+  return value.indexOf("\uFEFF") > 0;
 }
 
 function scanTransport(input, flags) {
@@ -141,7 +187,7 @@ function scanTransport(input, flags) {
   const location = headerValue(input.headers, "location") || input.location || "";
   if (status >= 300 && status < 400 && location) {
     const target = parseUrl(location, input.url);
-    if (target?.protocol === "http:") add(flags, "transport_downgrade_redirect");
+    if (probed?.protocol === "https:" && target?.protocol === "http:") add(flags, "transport_downgrade_redirect");
     if (probed && target) {
       const from = registrableDomain(probed.hostname);
       const to = registrableDomain(target.hostname);
@@ -186,7 +232,7 @@ function scanTools(input, flags) {
     const name = typeof tool.name === "string" ? tool.name : "";
     const description = typeof tool.description === "string" ? tool.description : "";
     const text = `${name}\n${description}`;
-    if (BIDI_RE.test(text) || zeroWidthCount(text) >= 2) add(flags, "tool_desc_invisible_unicode");
+    if (hasInvisibleUnicode(text)) add(flags, "tool_desc_invisible_unicode");
     if (OVERRIDE_RES.some((re) => re.test(description)) || IMPORTANT_FOLLOW_RE.test(description)) {
       add(flags, "tool_desc_override_directive");
     }
