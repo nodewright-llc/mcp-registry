@@ -25,10 +25,21 @@ const iso = (ms) => new Date(ms).toISOString();
 const rng = () => 0.5;
 
 const SECRET = "sk-live-abcdefghijklmnopqrstuvwxyz12";
-const JWT =
-  "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6Ik1hZGUgdXAifQ.abcdefghijklmnopqrstuvwxyz";
-const EXAMPLE_JWT =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+
+function b64urlJson(value) {
+  return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
+}
+
+function syntheticJwt(header, payload, signature) {
+  return [b64urlJson(header), b64urlJson(payload), signature].join(".");
+}
+
+const JWT = syntheticJwt({ alg: "RS256", typ: "JWT" }, { sub: "1234567890", name: "Made up" }, "abcdefghijklmnopqrstuvwxyz");
+const EXAMPLE_JWT = syntheticJwt(
+  { alg: "HS256", typ: "JWT" },
+  { sub: "1234567890", name: "John Doe", iat: 1516239022 },
+  "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+);
 
 function ids(flags) {
   return flags.map((row) => row.rule_id);
