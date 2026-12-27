@@ -1,6 +1,8 @@
 # NodeWright Registry
 
 [![nodewright-llc/mcp-registry MCP server](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry/badges/score.svg)](https://glama.ai/mcp/servers/nodewright-llc/mcp-registry) [![mcptry](https://mcptry.com/badge/io.github.nodewright-llc/mcp-registry)](https://mcptry.com/servers/io.github.nodewright-llc/mcp-registry) [![MCP Registry Search — listed on Serverdex](https://serverdex.io/brand/badge.svg)](https://serverdex.io/server/io-github-nodewright-llc-mcp-registry?utm_source=badge)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-nodewright-llc-mcp-registry-03d9b0c4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-nodewright-llc-mcp-registry-03d9b0c4)
+
 
 NodeWright Registry is a read-only downstream client of the open official MCP Registry at https://registry.modelcontextprotocol.io. That registry publishes its index for clients to build on, and it is in preview with no SLA. Official MCP Registry metadata is published under the [CC0 1.0 public-domain dedication](https://modelcontextprotocol.io/registry/terms-of-service) and the registry is [built for registry aggregators](https://modelcontextprotocol.io/registry/registry-aggregators). On that open index, NodeWright Registry adds its own live health checks, auth hints, verified-vendor flags, and status feeds. This server does not publish anything, and it needs no API key.
 
