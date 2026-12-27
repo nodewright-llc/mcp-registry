@@ -860,8 +860,9 @@ async function watchOne(url, transport, options) {
       signal: options.signal,
       optouts: options.optouts,
     });
-    if (oauth.timedOut) outcome.authHint = "timeout";
-    else if (oauth.broken) outcome.authHint = "oauth_broken";
+    // A reachable 401/403 stays an auth challenge even if the secondary
+    // OAuth metadata fetch times out. Only a broken document changes the hint.
+    if (oauth.broken) outcome.authHint = "oauth_broken";
   }
   delete outcome.wwwAuthenticate;
   return outcome;

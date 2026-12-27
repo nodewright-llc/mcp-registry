@@ -434,6 +434,20 @@ test("watchRemotes does not fetch an opted-out OAuth metadata host", async () =>
   assert.equal(calls.some((call) => call.url.includes("api.my_host.example")), false);
 });
 
+test("HTTP 401 with an OAuth metadata timeout stays reachable sign-in required", async () => {
+  const { result } = await withFetch((url) => {
+    if (String(url).includes("/mcp")) {
+      return new Response(null, { status: 401, headers: { "www-authenticate": "Bearer realm=\"mcp\"" } });
+    }
+    throw new DOMException("timeout", "TimeoutError");
+  }, () => watchRemotes([{ url: "https://mcp.example.com/mcp", type: "streamable-http" }], { timeoutMs: 1000 }));
+  const remote = result.results[0];
+  assert.equal(remote.httpStatus, 401);
+  assert.notEqual(remote.authHint, "timeout");
+  assert.ok(remote.authHint === "oauth" || remote.authHint === "auth_required");
+  assert.equal(classify(remote), "ok");
+});
+
 test("discovery demotes a multi-remote tier 1 server that would exceed the remote cap", { skip }, async () => {
   const d = createFakeD1(sqlite);
   d.raw
