@@ -195,9 +195,11 @@ export function compareLockfile(lockfile, liveByKey) {
     const pinned = lockfile.servers[key];
     const live =
       // Existing pins are verified against the exact registry identity only.
+      // Lowercase aliases in the response map are for discovery, never verification.
       liveByKey.get(pinned.id) ??
       null;
-    const res = compareServer(pinned, live);
+    const exactLive = live && live.id === pinned.id ? live : null;
+    const res = compareServer(pinned, exactLive);
     if (res.ok) passed++;
     else drifted++;
     results.push(res);

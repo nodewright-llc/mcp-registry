@@ -125,6 +125,10 @@ export function parseArgs(argv) {
     }
   }
 
+  if (command !== "init" && (flags.configs.length > 0 || flags.servers.length > 0 || flags.urls.length > 0)) {
+    throw new UsageError(`--config, --server, and --url are only valid with init, not ${command}.`);
+  }
+
   return { command, flags };
 }
 
@@ -190,9 +194,10 @@ export async function runCli(argv, io = {}) {
         const batch = await fetchProvenanceBatch(apiBase, serversToLookup, { fetchImpl });
         const notFoundLower = new Set(batch.notFound.map((x) => x.toLowerCase()));
         for (const id of serversToLookup) {
-          let found = batch.matched.get(id) ?? batch.matched.get(id.toLowerCase()) ?? null;
+          const explicitlyMissing = batch.notFound.includes(id);
+          let found = explicitlyMissing ? null : batch.matched.get(id) ?? batch.matched.get(id.toLowerCase()) ?? null;
           // Handle historical slug aliases that resolved on the Worker under their canonical id/slug
-          if (!found && !notFoundLower.has(id.toLowerCase())) {
+          if (!explicitlyMissing && !found && !notFoundLower.has(id.toLowerCase())) {
             found = await fetchProvenanceByServer(apiBase, id, { fetchImpl });
           }
           if (!found) {
@@ -283,8 +288,8 @@ export async function runCli(argv, io = {}) {
       const updatedRecords = [];
       const missing = [];
       for (const pinned of Object.values(existing.servers)) {
-        const live =
-          matched.get(pinned.id);
+        const candidate = matched.get(pinned.id);
+        const live = candidate && candidate.id === pinned.id ? candidate : null;
         if (!live) {
           missing.push(pinned.id);
           continue;
