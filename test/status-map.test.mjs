@@ -248,7 +248,7 @@ test("status and map CSP allow Cloudflare analytics without wildcards or unsafe 
     assert.ok(script.split(" ").includes("https://static.cloudflareinsights.com"));
     assert.ok(!script.includes("'unsafe-inline'"));
     if (path === "/status") assert.equal(script, "script-src https://static.cloudflareinsights.com");
-    assert.equal(directives.find((item) => item.startsWith("connect-src ")), "connect-src https://cloudflareinsights.com");
+    assert.equal(directives.find((item) => item.startsWith("connect-src ")), "connect-src 'self' https://cloudflareinsights.com");
   }
 });
 
