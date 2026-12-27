@@ -5,7 +5,7 @@
 
 import { ORIGIN } from "./config.mjs";
 import { UNTRUSTED_THIRD_PARTY_LABEL, repoOwnerMismatch } from "./core-bridge.mjs";
-import { getOptouts } from "./db.mjs";
+import { OPTOUT_HOST_SQL, getOptouts } from "./db.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { effectiveState, serverState } from "./state.mjs";
@@ -22,10 +22,10 @@ export function normalizeRemoteUrl(raw) {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    if (parsed.username || parsed.password) return null;
+    if (parsed.username || parsed.password || parsed.search) return null;
     parsed.hash = "";
     const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`;
   } catch {
     return null;
   }
@@ -260,6 +260,7 @@ async function loadRecentChangesForServers(db, serverNames, optouts, hasToolWatc
            FROM tool_changes c
            JOIN remotes r ON r.id = c.remote_id
            WHERE c.server_name IN (SELECT value FROM json_each(?1))
+             AND NOT (${OPTOUT_HOST_SQL("r.host")})
          )
          SELECT server_name, seen_at, spec_version, change_type, tool_name,
                 tool_hash, previous_hash, list_hash, previous_list_hash,

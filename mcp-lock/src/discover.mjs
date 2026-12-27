@@ -11,7 +11,8 @@ export const DEFAULT_CONFIG_PATHS = [
 ];
 
 function isPrivateOrLocalHost(hostname) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host || (!host.includes(".") && !host.includes(":"))) return true;
   if (
     host === "localhost" ||
     host === "::1" ||
@@ -36,11 +37,21 @@ function isPrivateOrLocalHost(hostname) {
   return false;
 }
 
+function hasSensitivePathSegment(pathname) {
+  const segments = pathname.split("/").filter(Boolean);
+  for (const seg of segments) {
+    if (/^(?:sk|pk|ghp|gho|pat|tok|secret|apikey|api_key)[_-]/i.test(seg)) return true;
+    if (/^(?:token|secret|apikey|api-key|auth|key)$/i.test(seg)) return true;
+    if (seg.length >= 24 && /^[A-Za-z0-9._-]+$/.test(seg) && /[A-Za-z]/.test(seg) && /\d/.test(seg)) return true;
+  }
+  return false;
+}
+
 export function redactUrl(raw) {
   try {
     const parsed = new URL(String(raw).trim());
-    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`;
+    const hasPath = parsed.pathname && parsed.pathname !== "/";
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${hasPath ? "/<redacted>" : ""}`;
   } catch {
     return "<invalid-url>";
   }
@@ -67,6 +78,9 @@ export function validatePublicRemoteUrl(raw) {
   }
   if (isPrivateOrLocalHost(parsed.hostname)) {
     return { ok: false, reason: "URL points to a local or private network address and will not be sent to the provenance API" };
+  }
+  if (hasSensitivePathSegment(parsed.pathname)) {
+    return { ok: false, reason: "URL path appears to contain a token or secret segment and will not be sent to the provenance API" };
   }
   parsed.hash = "";
   const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;

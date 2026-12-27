@@ -247,6 +247,11 @@ export async function runCli(argv, io = {}) {
           throw new ApiError(`Cannot update lockfile: server "${pinned.id}" opted out of monitoring.`);
         }
         const endpoint = selectLiveEndpoint(live, pinned.remote_url);
+        if (pinned.remote_url && !endpoint.matched) {
+          throw new ApiError(
+            `Cannot update lockfile: pinned endpoint "${redactUrl(pinned.remote_url)}" for server "${pinned.id}" was not found in live provenance.`,
+          );
+        }
         updatedRecords.push({
           ...live,
           remote_url: endpoint.remote_url,

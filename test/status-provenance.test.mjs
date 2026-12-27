@@ -21,9 +21,10 @@ test("parseProvenanceQuery and provenanceCacheSuffix validate, reject credential
   assert.equal(normalizeRemoteUrl("HTTPS://MCP.Stripe.COM/v1/"), "https://mcp.stripe.com/v1");
   assert.equal(normalizeRemoteUrl("javascript:alert(1)"), null);
   assert.equal(normalizeRemoteUrl("ftp://example.com"), null);
-  // Shift-left regression: reject URLs with embedded credentials
+  // Shift-left regression: reject URLs with embedded credentials or query strings
   assert.equal(normalizeRemoteUrl("https://user:secret@mcp.stripe.com/v1"), null);
   assert.equal(normalizeRemoteUrl("https://token@mcp.stripe.com/v1"), null);
+  assert.equal(normalizeRemoteUrl("https://mcp.stripe.com/v1?api_key=secret"), null);
 
   const missing = parseProvenanceQuery(new URL("https://mcp.nodewright.com/status/api/provenance.json"));
   assert.equal(missing.error, "missing_query");

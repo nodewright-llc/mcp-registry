@@ -42,6 +42,9 @@ export function buildLockfile({ api, records, generatedAt = new Date().toISOStri
   keyed.sort((a, b) => a.key.localeCompare(b.key));
   const servers = {};
   for (const { key, entry } of keyed) {
+    if (Object.prototype.hasOwnProperty.call(servers, key)) {
+      throw new LockfileError(`Duplicate lockfile entry key generated for "${key}".`);
+    }
     servers[key] = entry;
   }
   return {

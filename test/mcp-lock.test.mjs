@@ -228,6 +228,8 @@ test("mcp-lock init discovers configs, skips stdio and unsafe URLs without leaki
           withCreds: { url: "https://admin:supersecret@private.example.com/mcp" },
           withToken: { url: "https://api.example.com/mcp?api_key=sk_live_12345" },
           internalHost: { url: "http://127.0.0.1:8080/mcp" },
+          trailingDotLocal: { url: "https://localhost./mcp" },
+          pathToken: { url: "https://api.example.com/mcp/sk_live_abc123def456ghi789" },
         },
       }),
     );
@@ -246,8 +248,8 @@ test("mcp-lock init discovers configs, skips stdio and unsafe URLs without leaki
 
     // Shift-left regression: credentials, query tokens, and private hosts are NEVER sent to the API or echoed in stderr
     const allReqs = api.seenRequests.join("\n");
-    assert.doesNotMatch(allReqs, /supersecret|sk_live_12345|127\.0\.0\.1/);
-    assert.doesNotMatch(init.stderr, /supersecret|sk_live_12345/);
+    assert.doesNotMatch(allReqs, /supersecret|sk_live_12345|sk_live_abc123|127\.0\.0\.1|localhost/);
+    assert.doesNotMatch(init.stderr, /supersecret|sk_live_12345|sk_live_abc123/);
 
     const lock = JSON.parse(readFileSync(join(dir, "mcp-lock.json"), "utf8"));
     assert.equal(lock.lockfileVersion, 1);
@@ -297,6 +299,13 @@ test("mcp-lock preserves and verifies multiple endpoints sharing a server ID ind
     assert.equal(v1.ok, true);
     assert.equal(v2.ok, false);
     assert.equal(v2.drifts[0].code, "schema_hash_changed");
+
+    // Shift-left regression: if /v2 disappears, update MUST refuse instead of silently overwriting with /v1
+    multi.remotes = [multi.remotes[0]];
+    const badUpdate = await runCaptured(["update"], dir);
+    assert.equal(badUpdate.code, 2);
+    const lockAfter = JSON.parse(readFileSync(join(dir, "mcp-lock.json"), "utf8"));
+    assert.equal(Object.keys(lockAfter.servers).length, 2);
   } finally {
     await api.close();
     rmSync(dir, { recursive: true, force: true });
