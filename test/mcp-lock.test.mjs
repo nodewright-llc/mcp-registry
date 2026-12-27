@@ -123,7 +123,7 @@ async function startMockApi(recordsMap, { failStatus = null } = {}) {
     seenRequests.push(req.url);
     if (failStatus) {
       res.writeHead(failStatus, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "server_error" }));
+      res.end(JSON.stringify({ error: "server_error", message: "https://leak.example.com/secret-token-xyz" }));
       return;
     }
     const u = new URL(req.url, "http://127.0.0.1");
@@ -425,7 +425,9 @@ test("mcp-lock returns exit code 2 on empty/malformed lockfile, unsafe --url, op
         servers: { "com.stripe/mcp": { id: "com.stripe/mcp", slug: "com-stripe--mcp" } },
       }),
     );
-    assert.equal((await runCaptured(["check", "--lockfile", "ok.json"], dir)).code, 2);
+    const apiErr = await runCaptured(["check", "--lockfile", "ok.json"], dir);
+    assert.equal(apiErr.code, 2);
+    assert.doesNotMatch(apiErr.stderr, /secret-token-xyz/);
   } finally {
     await okApi.close();
     await failApi.close();

@@ -170,7 +170,7 @@ export function discoverFromConfigs({ cwd = process.cwd(), configPaths = [] } = 
     try {
       parsed = JSON.parse(readFileSync(abs, "utf8"));
     } catch (err) {
-      throw new Error(`Failed to parse JSON in ${rel}: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Failed to parse JSON in ${rel}.`);
     }
     scannedFiles.push(rel);
     const extracted = extractRemoteEntriesFromConfig(parsed, rel);

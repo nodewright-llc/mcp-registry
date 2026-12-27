@@ -58,7 +58,7 @@ async function fetchJson(url, fetchImpl = globalThis.fetch) {
     if (err?.name === "AbortError") {
       throw new ApiError(`Request timed out after ${REQUEST_TIMEOUT_MS}ms: ${safeDisplay}`);
     }
-    throw new ApiError(`Network error requesting ${safeDisplay}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new ApiError(`Network error requesting ${safeDisplay}.`);
   } finally {
     clearTimeout(timer);
   }
@@ -70,8 +70,8 @@ export async function fetchProvenanceByServer(apiBase, serverId, { fetchImpl } =
   const res = await fetchJson(endpoint, fetchImpl);
   if (res.status === 404) return null;
   if (!res.ok) {
-    const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-    throw new ApiError(`Provenance API error for server "${serverId}": ${msg}`, { status: res.status });
+    const code = typeof res.data?.error === "string" && /^[a-z0-9_]{1,40}$/.test(res.data.error) ? res.data.error : "api_error";
+    throw new ApiError(`Provenance API error for server "${serverId}" (HTTP ${res.status}, ${code}).`, { status: res.status });
   }
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }
@@ -86,9 +86,8 @@ export async function fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl } = {
   const res = await fetchJson(endpoint, fetchImpl);
   if (res.status === 404) return null;
   if (!res.ok) {
-    const rawMsg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-    const safeMsg = String(rawMsg).replace(/https?:\/\/\S+/gi, (m) => redactUrl(m));
-    throw new ApiError(`Provenance API error for URL "${redactUrl(check.normalizedUrl)}": ${safeMsg}`, { status: res.status });
+    const code = typeof res.data?.error === "string" && /^[a-z0-9_]{1,40}$/.test(res.data.error) ? res.data.error : "api_error";
+    throw new ApiError(`Provenance API error for URL "${redactUrl(check.normalizedUrl)}" (HTTP ${res.status}, ${code}).`, { status: res.status });
   }
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }
