@@ -10,8 +10,8 @@ const ICON_TTL = 7 * 86400;
 const MISS_TTL = 86400;
 
 // 1x1 transparent PNG.
-const TRANSPARENT_PNG = Uint8Array.from(
-  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwACwQGAATarAAAAAAAJ/w=="),
+export const TRANSPARENT_PNG = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAAen63NgAAAAASUVORK5CYII="),
   (c) => c.charCodeAt(0),
 );
 
@@ -41,7 +41,25 @@ async function fetchIcon(url) {
   if (!res.ok) return null;
   const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
   if (!type.startsWith("image/") || type === "image/svg+xml") return null;
-  const bytes = new Uint8Array(await res.arrayBuffer());
+  let bytes;
+  if (res.body) {
+    const reader = res.body.getReader();
+    const buffer = new Uint8Array(MAX_ICON_BYTES);
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.byteLength > MAX_ICON_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      buffer.set(value, size);
+      size += value.byteLength;
+    }
+    bytes = buffer.subarray(0, size);
+  } else {
+    bytes = new Uint8Array(await res.arrayBuffer());
+  }
   if (!bytes.length || bytes.length > MAX_ICON_BYTES) return null;
   return { bytes, type };
 }

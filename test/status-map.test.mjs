@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { inflateSync } from "node:zlib";
 
 import { OG_IMAGE, ORIGIN, SECURITY_SIGNALS_PUBLIC } from "../status/src/config.mjs";
 import { classifyServer, isMapCategory, MAP_CATEGORY_IDS } from "../status/src/map-categories.mjs";
 import { buildMapModel, publicMapJson } from "../status/src/map-data.mjs";
+import { faviconResponse, isFaviconHost, TRANSPARENT_PNG } from "../status/src/map-favicon.mjs";
 import { mapSeoTitle, renderMap } from "../status/src/map-page.mjs";
 import { renderOverview } from "../status/src/pages.mjs";
 import { handleStatusRequest, sitemapStatus } from "../status/src/routes.mjs";
@@ -307,7 +309,6 @@ test("map.json is not capped at 500 servers", { skip }, async () => {
 });
 
 test("map favicon proxy always answers 200 with an image and never fetches a caller URL", async () => {
-  const { faviconResponse, isFaviconHost } = await import("../status/src/map-favicon.mjs");
   const realFetch = globalThis.fetch;
   const calls = [];
   try {
@@ -331,7 +332,7 @@ test("map favicon proxy always answers 200 with an image and never fetches a cal
     const missing = await faviconResponse("no-icon.example");
     assert.equal(missing.status, 200);
     assert.equal(missing.headers.get("content-type"), "image/png");
-    assert.equal((await missing.arrayBuffer()).byteLength, 64);
+    assert.equal((await missing.arrayBuffer()).byteLength, 68);
     const before = calls.length;
     const bad = await faviconResponse("127.0.0.1");
     assert.equal(bad.status, 200);
@@ -344,4 +345,101 @@ test("map favicon proxy always answers 200 with an image and never fetches a cal
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("transparent favicon is a complete 1x1 RGBA PNG with valid chunk checksums", () => {
+  const png = Buffer.from(TRANSPARENT_PNG);
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const types = [];
+  const data = [];
+  let offset = 8;
+  while (offset < png.length) {
+    const length = png.readUInt32BE(offset);
+    const type = png.toString("ascii", offset + 4, offset + 8);
+    types.push(type);
+    const end = offset + 8 + length;
+    const payload = png.subarray(offset + 8, end);
+    // Node 18 lacks zlib.crc32. PNG checksums cover the type and payload.
+    let crc = 0xffffffff;
+    for (const byte of png.subarray(offset + 4, end)) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    assert.equal(~crc >>> 0, png.readUInt32BE(end), type);
+    offset = end + 4;
+    if (type === "IHDR") {
+      assert.equal(payload.readUInt32BE(0), 1);
+      assert.equal(payload.readUInt32BE(4), 1);
+      assert.deepEqual([...payload.subarray(8)], [8, 6, 0, 0, 0]);
+    }
+    if (type === "IDAT") data.push(payload);
+    if (type === "IEND") {
+      assert.equal(length, 0);
+      assert.equal(offset, png.length);
+    }
+  }
+  assert.equal(types[0], "IHDR");
+  assert.equal(types.at(-1), "IEND");
+  assert.ok(data.length);
+  const row = inflateSync(Buffer.concat(data));
+  assert.equal(row.length, 5);
+  assert.equal(row[4], 0);
+});
+
+function iconReply(body, type = "image/png", status = 200) {
+  return new Response(body, { status, headers: { "content-type": type } });
+}
+
+async function checkFavicon(replies, hit = false) {
+  const original = globalThis.fetch;
+  const hosts = [];
+  try {
+    globalThis.fetch = async (url) => {
+      hosts.push(new URL(url).hostname);
+      return replies[hosts.length - 1];
+    };
+    const response = await faviconResponse("sprout.example");
+    assert.deepEqual(hosts, ["icons.duckduckgo.com", "www.google.com"].slice(0, replies.length));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.match(response.headers.get("cache-control"), hit ? /max-age=604800\b/ : /max-age=86400\b/);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), TRANSPARENT_PNG);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test("favicon falls back after DuckDuckGo 429 and Google 502", async () => {
+  await checkFavicon([iconReply("busy", "text/plain", 429), iconReply("error", "text/plain", 502)]);
+});
+
+test("favicon rejects HTML and empty images", async () => {
+  await checkFavicon([iconReply("<html/>", "text/html"), iconReply(new Uint8Array())]);
+});
+
+test("favicon rejects SVG from both providers", async () => {
+  await checkFavicon([iconReply("<svg/>", "image/svg+xml"), iconReply("<svg/>", "image/svg+xml")]);
+});
+
+test("favicon caches Google PNG for a week after DuckDuckGo 429", async () => {
+  await checkFavicon([iconReply("busy", "text/plain", 429), iconReply(TRANSPARENT_PNG)], true);
+});
+
+test("favicon caches DuckDuckGo PNG for a week without calling Google", async () => {
+  await checkFavicon([iconReply(TRANSPARENT_PNG)], true);
+});
+
+test("favicon cancels oversized stream before reading the rest", async () => {
+  let cancelled = false;
+  let chunks = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(100_000));
+      if (++chunks === 6) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  await checkFavicon([iconReply(stream), iconReply("missing", "text/plain", 404)]);
+  assert.ok(cancelled);
+  assert.ok(chunks < 6);
 });
