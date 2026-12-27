@@ -164,15 +164,16 @@ async function getMetadata(url, { userAgent, timeoutMs, signal, optouts }) {
     const read = await Promise.race([
       readJson(res),
       new Promise((resolve) => {
-        const fail = () => resolve({ json: null, invalid: true });
+        const fail = () => resolve({ json: null, invalid: true, timedOut: true });
         const combined = anySignal([timeout, signal]);
         if (combined?.aborted) fail();
         else combined?.addEventListener("abort", fail, { once: true });
       }),
     ]);
-    return { status: res.status, json: read.json, invalid: read.invalid, fetched: true };
-  } catch {
-    return { status: 0, json: null, invalid: true, fetched: true };
+    return { status: res.status, json: read.json, invalid: read.invalid, fetched: true, timedOut: !!read.timedOut };
+  } catch (err) {
+    const timedOut = timeout.aborted || signal?.aborted || err?.name === "TimeoutError";
+    return { status: 0, json: null, invalid: !timedOut, fetched: true, timedOut };
   } finally {
     clear();
   }
@@ -197,6 +198,7 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
   const resourceUrl = advertised || known.resourcePath || known.resource;
   const resource = await take(resourceUrl);
   let servers = [];
+  if (resource.timedOut) return { checked: true, valid: false, broken: false, timedOut: true };
   if (resource.fetched && !resource.missing) {
     if (resource.invalid || !resource.json) return { checked: true, valid: false, broken: true };
     const parsed = validateProtectedResource(resource.json);
@@ -208,6 +210,7 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
     ? `${new URL(servers[0]).origin}/.well-known/oauth-authorization-server`
     : known.authServer;
   const auth = await take(asUrl);
+  if (auth.timedOut) return { checked: true, valid: false, broken: false, timedOut: true };
   if (auth.skipped) return { checked: true, valid: false, broken: false };
   if (auth.fetched && !auth.missing) {
     if (auth.invalid || !validateAuthServer(auth.json)) return { checked: true, valid: false, broken: true };

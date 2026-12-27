@@ -21,7 +21,8 @@ import { failureReason, uptimePercent } from "../status/src/failure.mjs";
 import { checkOAuthDiscovery, validateAuthServer, validateProtectedResource } from "../status/src/oauth.mjs";
 import { selectBatch } from "../status/src/scheduler.mjs";
 import { classify } from "../status/src/state.mjs";
-import { diffToolLists, hashToolList, planToolWrite, transportHint } from "../status/src/tool-watch.mjs";
+import { diffToolLists, hashToolList, planToolWrite, transportHint, watchRemotes } from "../status/src/tool-watch.mjs";
+import { demoteExcessTiers, discoverServers } from "../status/src/daily.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 import { getRemoteStats, summaryHealth } from "../status/src/db.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
@@ -266,27 +267,44 @@ test("tier assignment routes verified, active, and long-tail remotes and fits th
   assert.equal(tierFor(registryItem("io.github.a/tool"), now), 2);
   assert.equal(tierFor(registryItem("io.github.a/old", { updatedAt: "2026-01-01T00:00:00Z" }), now), 3);
   assert.equal(tierFor(registryItem("io.github.a/bare", { repo: null }), now), 3);
+  assert.equal(TIER1_REMOTE_CAP, 150);
+  assert.equal(TIER2_REMOTE_CAP, 1500);
   const tier1Hour = TIER1_REMOTE_CAP * (60 / 10);
   const tier2Hour = TIER2_REMOTE_CAP;
+  const tier3Hour = (40000 - TIER1_REMOTE_CAP - TIER2_REMOTE_CAP) / 24;
+  const total = tier1Hour + tier2Hour + tier3Hour;
   assert.equal(HOURLY_PROBE_BUDGET, 4400);
-  assert.ok(tier1Hour + tier2Hour < HOURLY_PROBE_BUDGET, `${tier1Hour + tier2Hour} hourly probes`);
-  assert.ok(HOURLY_PROBE_BUDGET - (tier1Hour + tier2Hour) >= 400, "headroom remains for tier 3 and retries");
+  assert.ok(total <= 4400, `${total} hourly probes`);
+  assert.ok(HOURLY_PROBE_BUDGET - total > 400, "headroom remains above 400 checks/hour");
 });
 
 test("legacy baselines backfill required names and treat a newly required input as breaking", () => {
-  const legacy = [{ name: "alpha", hash: "a".repeat(64), fields: { name: "b".repeat(64), description: "c".repeat(64), inputSchema: "d".repeat(64), outputSchema: "e".repeat(64), annotations: "f".repeat(64) } }];
-  const next = hashToolList([{ name: "alpha", description: "a", inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } }]);
-  const events = diffToolLists(legacy, next.tools);
-  assert.equal(events.find((e) => e.toolName === "alpha").impact, "breaking");
-  assert.equal(events.find((e) => e.toolName === "alpha").impactReason, "required_param");
+  const first = hashToolList([{ name: "alpha", description: "a", inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } }]);
+  const legacy = first.tools.map(({ required, ...tool }) => tool);
+  const optional = hashToolList([
+    { name: "alpha", description: "a", inputSchema: { type: "object", properties: { q: { type: "string" }, extra: { type: "string" } }, required: ["q"] } },
+  ]);
+  const optionalEvents = diffToolLists(legacy, optional.tools);
+  assert.equal(optionalEvents.find((e) => e.toolName === "alpha").impact, "non-breaking");
+  assert.notEqual(optionalEvents.find((e) => e.toolName === "alpha").impactReason, "required_param");
   const backfill = planToolWrite(
-    { id: 1, server_name: "com.example/mcp", list_hash: next.listHash, tools_json: JSON.stringify(legacy) },
-    { specVersion: "2026-07-28", ...next },
+    { id: 1, server_name: "com.example/mcp", list_hash: optional.listHash, tools_json: JSON.stringify(legacy) },
+    { specVersion: "2026-07-28", ...optional },
     "2026-12-17T00:00:00.000Z",
   );
   assert.ok(backfill);
   assert.deepEqual(JSON.parse(backfill.state.tools_json)[0].required, ["q"]);
-  assert.equal(backfill.changes.length, 0);
+  const stored = JSON.parse(backfill.state.tools_json);
+  const addedRequired = hashToolList([
+    {
+      name: "alpha",
+      description: "a",
+      inputSchema: { type: "object", properties: { q: { type: "string" }, extra: { type: "string" }, r: { type: "string" } }, required: ["q", "r"] },
+    },
+  ]);
+  const requiredEvents = diffToolLists(stored, addedRequired.tools);
+  assert.equal(requiredEvents.find((e) => e.toolName === "alpha").impact, "breaking");
+  assert.equal(requiredEvents.find((e) => e.toolName === "alpha").impactReason, "required_param");
 });
 
 test("removing one tool and adding unrelated tools is not labeled renamed", () => {
@@ -311,7 +329,8 @@ test("OAuth discovery treats hanging bodies, 429, 502, non-JSON, and missing adv
     () => new Response(new ReadableStream({ start() {} }), { status: 200, headers: { "content-type": "application/json" } }),
     () => checkOAuthDiscovery("https://mcp.example.com/mcp", { timeoutMs: 40 }),
   );
-  assert.equal(hanging.result.broken, true);
+  assert.equal(hanging.result.broken, false);
+  assert.equal(hanging.result.timedOut, true);
 
   for (const status of [429, 502]) {
     const failed = await withFetch(() => new Response("no", { status }), () => checkOAuthDiscovery("https://mcp.example.com/mcp"));
@@ -395,4 +414,81 @@ test("30-day uptime includes yesterday's checks before the 03:17 UTC rollup", { 
   assert.equal(stats.get(id).ok30, 10);
   const health = await summaryHealth(d, ["com.example/roll"], nowMs);
   assert.equal(health.get("com.example/roll").uptime_30d, 83.3);
+});
+
+test("watchRemotes does not fetch an opted-out OAuth metadata host", async () => {
+  const { calls } = await withFetch((url) => {
+    if (String(url).includes("/mcp")) {
+      return new Response(null, {
+        status: 401,
+        headers: { "www-authenticate": 'Bearer resource_metadata="https://api.my_host.example/meta"' },
+      });
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }, () =>
+    watchRemotes([{ url: "https://mcp.example.com/mcp", type: "streamable-http" }], {
+      timeoutMs: 1000,
+      optouts: ["my_host.example"],
+    }),
+  );
+  assert.equal(calls.some((call) => call.url.includes("api.my_host.example")), false);
+});
+
+test("discovery demotes a multi-remote tier 1 server that would exceed the remote cap", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  d.raw
+    .prepare(
+      `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at)
+       VALUES ('com.stripe/held', 'com-stripe--held', 'Held', 'Held official server with a long enough description.', 'stripe.com', 1, ',stripe,', '1.0.0', 'https://github.com/o/r', ?, 1, 0, ?)`,
+    )
+    .run(new Date(T0).toISOString(), new Date(T0).toISOString());
+  const insert = d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('com.stripe/held', ?, 'streamable-http', 'held.example.com', ?)");
+  for (let i = 0; i < 149; i++) insert.run(`https://held.example.com/mcp/${i}`, new Date(T0).toISOString());
+  await discoverServers(d, T0, {
+    fetchPage: async () => ({
+      servers: [
+        {
+          server: {
+            name: "com.stripe/wide",
+            title: "Wide",
+            description: "Official server with two remotes and a long enough description.",
+            version: "1.0.0",
+            repository: { url: "https://github.com/o/r" },
+            remotes: [
+              { type: "streamable-http", url: "https://wide-a.example.com/mcp" },
+              { type: "streamable-http", url: "https://wide-b.example.com/mcp" },
+            ],
+          },
+          _meta: { "io.modelcontextprotocol.registry/official": { status: "active", updatedAt: "2026-11-01T00:00:00Z" } },
+        },
+      ],
+      metadata: {},
+    }),
+  });
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'com.stripe/wide'").get().tier, 2);
+});
+
+test("daily maintenance demotes excess tier 1 and tier 2 rows", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const add = (name, slug, tier, n) => {
+    d.raw
+      .prepare(
+        `INSERT INTO servers (name, slug, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, tier, opted_out, added_at)
+         VALUES (?, ?, ?, 'An example MCP server with a long enough description for indexing.', 'example.com', 0, '', '1.0.0', 'https://github.com/example/mcp', ?, ?, 0, ?)`,
+      )
+      .run(name, slug, name, new Date(T0).toISOString(), tier, new Date(T0).toISOString());
+    const insert = d.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, 'streamable-http', ?, ?)");
+    for (let i = 0; i < n; i++) insert.run(name, `https://${slug}.example.com/mcp/${i}`, `${slug}.example.com`, new Date(T0).toISOString());
+  };
+  add("com.example/t1a", "t1a", 1, 150);
+  add("com.example/t1b", "t1b", 1, 1);
+  add("io.github.example/t2a", "t2a", 2, 1500);
+  add("io.github.example/t2b", "t2b", 2, 1);
+  await demoteExcessTiers(d);
+  const tier1 = d.raw.prepare("SELECT COUNT(*) n FROM remotes r JOIN servers s ON s.name = r.server_name WHERE s.tier = 1").get().n;
+  const tier2 = d.raw.prepare("SELECT COUNT(*) n FROM remotes r JOIN servers s ON s.name = r.server_name WHERE s.tier = 2").get().n;
+  assert.ok(tier1 <= 150, `${tier1} tier 1 remotes`);
+  assert.ok(tier2 <= 1500, `${tier2} tier 2 remotes`);
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'com.example/t1b'").get().tier, 2);
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'io.github.example/t2a'").get().tier, 3);
 });

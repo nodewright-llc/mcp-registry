@@ -104,6 +104,37 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
   return statements;
 }
 
+// Keep stored tiers inside the hourly probe budget. Excess tier 1 servers
+// move to tier 2, then excess tier 2 servers move to tier 3.
+export async function demoteExcessTiers(db) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT s.name, s.tier, COUNT(r.id) AS remotes
+       FROM servers s JOIN remotes r ON r.server_name = s.name
+       WHERE s.removed_at IS NULL
+       GROUP BY s.name, s.tier
+       ORDER BY s.tier, s.name`,
+    )
+    .all();
+  const kept = { 1: 0, 2: 0 };
+  const updates = [];
+  for (const row of results) {
+    let tier = row.tier;
+    const n = Number(row.remotes) || 0;
+    if (tier === 1 && kept[1] + n > TIER1_REMOTE_CAP) tier = 2;
+    if (tier === 2 && kept[2] + n > TIER2_REMOTE_CAP) tier = 3;
+    if (tier === 1 || tier === 2) kept[tier] += n;
+    if (tier !== row.tier) updates.push({ name: row.name, tier });
+  }
+  if (updates.length) {
+    await db
+      .prepare(`UPDATE servers SET tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name')`)
+      .bind(JSON.stringify(updates))
+      .run();
+  }
+  return updates.length;
+}
+
 export const UPDATE_META_SQL = `UPDATE servers SET
   title = json_extract(u.value, '$.title'),
   description = json_extract(u.value, '$.description'),
@@ -374,17 +405,21 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
     if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY) break;
     if (remoteTotal >= MAX_TRACKED_REMOTES) break;
     if (c.tier === 2 && remoteTotal >= DISCOVERY_REMOTE_CAP) continue;
-    let tier = c.tier;
-    if (tier === 1 && tierRemotes[1] >= TIER1_REMOTE_CAP) tier = 2;
-    if (tier === 2 && tierRemotes[2] >= TIER2_REMOTE_CAP) tier = 3;
-    const remotes = [];
+    const pending = [];
     for (const r of c.remotes) {
       const key = remoteDedupKey(r.url);
       if (trackedUrls.has(key)) continue;
-      if (remoteTotal + remotes.length >= MAX_TRACKED_REMOTES) break;
+      if (remoteTotal + pending.length >= MAX_TRACKED_REMOTES) break;
+      pending.push(r);
+      trackedUrls.add(key);
+    }
+    let tier = c.tier;
+    if (tier === 1 && tierRemotes[1] + pending.length > TIER1_REMOTE_CAP) tier = 2;
+    if (tier === 2 && tierRemotes[2] + pending.length > TIER2_REMOTE_CAP) tier = 3;
+    const remotes = [];
+    for (const r of pending) {
       if (tier === 2 && remoteTotal + remotes.length >= DISCOVERY_REMOTE_CAP) break;
       remotes.push(r);
-      trackedUrls.add(key);
     }
     if (remotes.length === 0) continue;
     remoteTotal += remotes.length;
@@ -486,6 +521,7 @@ export async function runDaily(db, options = {}) {
   const ready = await toolWatchReady(db);
   const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
   await db.batch(statements);
+  await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
     syncError,

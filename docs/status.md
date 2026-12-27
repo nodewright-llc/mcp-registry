@@ -35,10 +35,12 @@ endpoints of a curated set of MCP Registry servers answer.
 - `check_server_health` is unchanged: one `initialize` (or SSE GET), body
   unread. The tool-list read is only the status checker.
 - User-Agent: `NodeWright-MCP-Status/1.0 (+https://mcp.nodewright.com/status/about)`.
-- Cadence: Tier 1 (vendors' own verified namespaces) every 10 min, Tier 2
-  (active known servers) every 60 min, Tier 3 (long-tail) every 24 h, ±10%
-  jitter; at most 80 checks per run, 12 at a time, and 2 remotes per host
-  per run. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
+- Cadence: Tier 1 (vendors' own verified namespaces, at most 150 remotes)
+  every 10 min, Tier 2 (active known servers, at most 1,500 remotes) every
+  60 min, Tier 3 (long-tail, the remaining remotes up to 40,000) every 24 h,
+  ±10% jitter; at most 80 checks per run, 12 at a time, and 2 remotes per
+  host per run. At those caps the hourly load is about 3,998 checks, under
+  the 4,400 checks/hour probe budget. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
   share a minute with discovery or the daily job. A tool-list
   read adds a few HTTP calls to that same host. An OAuth discovery read
   adds at most two GETs after a 401 or 403. The account is on Workers

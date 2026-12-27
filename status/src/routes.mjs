@@ -368,11 +368,14 @@ export async function route(request, env, { now = () => Date.now() } = {}) {
       summaryCounts(db, nowMs),
     ]);
     const breaking = await recentBreakingServers(db, nowMs);
-    const health = await summaryHealth(
-      db,
-      servers.filter((s) => !s.opted_out).map((s) => s.name),
-      nowMs,
-    );
+    const visible = servers.filter((s) => !s.opted_out);
+    const attention = visible.filter((s) => s.state === "down" || s.state === "degraded").slice(0, 25);
+    const recent = visible
+      .filter((s) => s.lastChange)
+      .sort((a, b) => (a.lastChange < b.lastChange ? 1 : -1))
+      .slice(0, 25);
+    const shown = [...new Set([...attention, ...recent].map((s) => s.name))];
+    const health = await summaryHealth(db, shown, nowMs);
     for (const server of servers) {
       server.breakingChange = breaking.has(server.name);
       const extra = health.get(server.name);

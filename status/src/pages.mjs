@@ -427,7 +427,7 @@ ${keyBlock}
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Tier 1 servers (vendors' own verified namespaces) about every 10 minutes, tier 2 active servers every 60 minutes, and tier 3 long-tail servers every 24 hours, at most 2 remotes per host per run, 80 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
+<p>Tier 1 servers (vendors' own verified namespaces, at most 150 remotes) about every 10 minutes, tier 2 active servers (at most 1,500 remotes) every 60 minutes, and tier 3 long-tail servers every 24 hours, at most 2 remotes per host per run, 80 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>

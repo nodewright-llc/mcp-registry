@@ -293,9 +293,7 @@ export function classifyDiffEvents(events) {
       impact = "breaking";
       impactReason = "renamed";
     } else if (event.changeType === "changed" && event.fields?.includes("inputSchema")) {
-      const grew = Array.isArray(event.previousRequired)
-        ? addedRequired(event.previousRequired, event.required).length > 0
-        : (event.required ?? []).length > 0;
+      const grew = Array.isArray(event.previousRequired) && addedRequired(event.previousRequired, event.required).length > 0;
       if (grew) {
         impact = "breaking";
         impactReason = "required_param";
@@ -862,7 +860,8 @@ async function watchOne(url, transport, options) {
       signal: options.signal,
       optouts: options.optouts,
     });
-    if (oauth.broken) outcome.authHint = "oauth_broken";
+    if (oauth.timedOut) outcome.authHint = "timeout";
+    else if (oauth.broken) outcome.authHint = "oauth_broken";
   }
   delete outcome.wwwAuthenticate;
   return outcome;
@@ -892,6 +891,7 @@ export async function watchRemotes(remotes, options = {}) {
     concurrency = 6,
     now = () => Date.now(),
     captureRetryAfter = false,
+    optouts = [],
   } = options;
   const list = [];
   const seen = new Set();
@@ -924,7 +924,7 @@ export async function watchRemotes(remotes, options = {}) {
         toolSnapshot: null,
       };
     }
-    const probe = await watchOne(url, transport, { userAgent, signal, timeoutMs, now, captureRetryAfter, watchTools });
+    const probe = await watchOne(url, transport, { userAgent, signal, timeoutMs, now, captureRetryAfter, watchTools, optouts });
     if (!watchTools) probe.toolSnapshot = null;
     return { url: shown, transport, ...probe, checkedAt: new Date(now()).toISOString(), cached: false };
   });

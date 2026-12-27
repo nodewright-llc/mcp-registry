@@ -142,7 +142,7 @@ export async function summaryHealth(db, names, nowMs) {
   const nameJson = JSON.stringify(list);
   const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   const today = new Date(nowMs).toISOString().slice(0, 10);
-  const since30 = new Date(nowMs - 30 * 24 * 3600_000).toISOString().slice(0, 10);
+  const since30 = new Date(nowMs - 29 * 24 * 3600_000).toISOString().slice(0, 10);
   const visibleRemote = `r.server_name IN (SELECT value FROM json_each(?1)) AND NOT (${OPTOUT_HOST_SQL("r.host")})`;
   const [{ results: remotes = [] }, checks7, daily30, missingDaily] = await Promise.all([
     db
@@ -215,18 +215,12 @@ export async function summaryHealth(db, names, nowMs) {
     const a = roll7.get(name) ?? {};
     const d = roll30.get(name) ?? {};
     const t = rollMissing.get(name) ?? {};
-    let latency = null;
-    let reason = null;
-    for (const remote of rows) {
-      if (latency === null && typeof remote.last_latency_ms === "number") latency = remote.last_latency_ms;
-      const mapped = failureReason(remote, remote.state);
-      if (!reason && mapped) reason = mapped;
-    }
+    const representative = rows.find((remote) => failureReason(remote, remote.state)) ?? rows[0] ?? null;
     out.set(name, {
       uptime_7d: uptimePercent(a.ok7, a.checks7),
       uptime_30d: uptimePercent((d.ok30 ?? 0) + (t.ok ?? 0), (d.checks30 ?? 0) + (t.checks ?? 0)),
-      latency_ms: latency,
-      failure_reason: reason,
+      latency_ms: typeof representative?.last_latency_ms === "number" ? representative.last_latency_ms : null,
+      failure_reason: representative ? failureReason(representative, representative.state) : null,
       breaking_change: breaking.has(name),
     });
   }
@@ -333,7 +327,7 @@ export async function getRemoteStats(db, remoteIds, nowMs, { limit = MAX_REMOTES
   const since24 = new Date(nowMs - 24 * 3600_000).toISOString();
   const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   const today = new Date(nowMs).toISOString().slice(0, 10);
-  const since30 = new Date(nowMs - 30 * 24 * 3600_000).toISOString().slice(0, 10);
+  const since30 = new Date(nowMs - 29 * 24 * 3600_000).toISOString().slice(0, 10);
   const idJson = JSON.stringify(ids);
   const [{ results: agg = [] }, { results: lat = [] }, { results: days = [] }, { results: todayRows = [] }] = await Promise.all([
     db

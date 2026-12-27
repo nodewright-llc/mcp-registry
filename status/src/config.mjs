@@ -38,8 +38,9 @@ export const TIER_LABEL = { 1: "10 minutes", 2: "60 minutes", 3: "24 hours" };
 // Probe cron skips 5 minutes each hour, so 55 * 80 = 4,400 checks/hour.
 export const PROBE_MINUTES_PER_HOUR = 55;
 export const HOURLY_PROBE_BUDGET = PROBE_MINUTES_PER_HOUR * MAX_PROBES_PER_RUN;
-export const TIER1_REMOTE_CAP = 200;
-export const TIER2_REMOTE_CAP = 2400;
+export const TIER1_REMOTE_CAP = 150;
+export const TIER2_REMOTE_CAP = 1500;
+export const TRACKED_REMOTE_BUDGET = 40000;
 export const JITTER = 0.1; // next_check_at = interval * (1 +/- 10%)
 
 // Honest status (spec §5).

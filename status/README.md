@@ -79,7 +79,8 @@ At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch and the
 every-minute probe cron are what let the directory cover the reachable public
 remote set (caps at 40,000 remotes) without a new paid service. Per host, still
 at most 2 remotes per run, on the tier interval (10 min / 60 min / 24 h), with
-12 probes in parallel.
+12 probes in parallel. Caps are 150 tier 1 remotes and 1,500 tier 2 remotes so
+40,000 tracked remotes stay under 4,400 checks/hour.
 
 ## Test locally (no Cloudflare account needed)
 
