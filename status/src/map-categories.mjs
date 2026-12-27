@@ -24,127 +24,112 @@ const CATEGORY_BY_ID = new Map(MAP_CATEGORIES.map((c) => [c.id, c]));
 const VENDOR_HINTS = [
   ["design", ["figma", "canva", "miro", "autodesk", "cloudinary", "mux", "unity", "sanity", "googleapis.design"]],
   ["finance", ["stripe", "paypal", "shopify", "square", "plaid"]],
-  ["analytics", ["posthog", "grafana", "sentry", "pagerduty", "datadog", "newrelic", "dynatrace", "amplitude", "honeycomb", "coralogix", "monte-carlo", "montecarlo", "rootly", "googleapis.monitoring"]],
-  ["developer", ["github", "gitlab", "buildkite", "circleci", "postman", "jfrog", "linear", "lovable", "atlassian", "jira", "bitbucket"]],
-  ["databases", ["supabase", "planetscale", "mongodb", "redis", "neon", "prisma", "mariadb", "clickhouse", "neo4j", "airbyte", "firestore", "bigtable", "sqladmin", "memorystore", "datastream", "appwrite", "nhost", "influx"]],
-  ["cloud", ["cloudflare", "hostinger", "digitalocean", "railway", "flyio", "hashicorp", "aws", "azure", "googleapis.compute", "googleapis.run", "googleapis.container", "googleapis.composer", "nvidia"]],
+  ["analytics", ["zoominfo", "apollo.io", "posthog", "grafana", "sentry", "pagerduty", "datadog", "newrelic", "dynatrace", "amplitude", "honeycomb", "coralogix", "monte-carlo", "montecarlo", "rootly", "googleapis.monitoring"]],
+  ["developer", ["googleapis.developerknowledge", "github", "gitlab", "buildkite", "circleci", "postman", "jfrog", "linear", "lovable", "atlassian", "jira", "bitbucket"]],
+  ["databases", ["supabase", "planetscale", "mongodb", "redis", "neon", "prisma", "mariadb", "clickhouse", "neo4j", "airbyte", "firestore", "bigtable", "bigtableadmin", "sqladmin", "memorystore", "datastream", "appwrite", "nhost", "influx"]],
+  ["cloud", ["googleapis.androidmanagement", "cloudflare", "hostinger", "digitalocean", "railway", "flyio", "hashicorp", "aws", "azure", "googleapis.compute", "googleapis.run", "googleapis.container", "googleapis.composer", "nvidia"]],
   ["ai", ["huggingface", "algolia", "firecrawl", "perplexity", "exa", "openai", "anthropic", "langchain"]],
   ["communication", ["zoom", "slack", "discord", "resend", "twilio", "notion"]],
   ["security", ["clerk", "auth0", "okta", "crowdstrike", "checkmarx", "1password", "snyk", "entra"]],
 ];
 
+// Normalize punctuation (including underscores) and pad both ends so even
+// multi-word hints match whole tokens. Keep registry fields separate.
+function normalize(value) {
+  return " " + String(value ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+}
+
+const vendors = VENDOR_HINTS.map(([id, hints]) => [id, hints.map(normalize)]);
+
 const KEYWORDS = {
   developer: [
-    "developer",
-    "devops",
-    "source control",
-    "repository",
-    "pull request",
-    "ci/cd",
-    "continuous integration",
-    "sdk",
-    "ide",
-    "compiler",
-    "debug",
-    "git ",
-    "codegen",
-    "openapi",
-    "postman",
+    "developer", "developers", "devops", "repository", "repositories", "sdk", "ide", "compiler", "debug", "debugging", "git", "codegen", "openapi", "postman",
+    "code", "coding", "software", "programming", "javascript", "python", "cli", "testing", "tests", "automation", "sdlc", "documentation", "webhook", "webhooks",
+    "source control", "pull request", "ci/cd", "continuous integration", "open source", "game engine", "code review",
   ],
   databases: [
-    "database",
-    "sql",
-    "postgres",
-    "mysql",
-    "mongodb",
-    "redis",
-    "warehouse",
-    "etl",
-    "dataset",
-    "vector store",
-    "data lake",
-    "schema",
+    "database", "databases", "sql", "postgres", "postgresql", "mysql", "mongodb", "redis", "warehouse", "etl", "dataset", "datasets", "schema",
+    "memory", "records", "directory", "directories", "graph", "graphs", "knowledge", "storage", "archive", "statistics", "maps", "geospatial", "weather",
+    "vector store", "data lake", "data quality", "data cleaning", "knowledge graph", "public data",
   ],
   cloud: [
-    "cloud",
-    "infrastructure",
-    "kubernetes",
-    "compute",
-    "serverless",
-    "cdn",
-    "dns",
-    "vpc",
-    "container",
-    "deploy",
-    "hosting",
-    "iaas",
+    "cloud", "infrastructure", "kubernetes", "compute", "serverless", "cdn", "dns", "vpc", "container", "containers", "deploy", "deployment", "deployments", "hosting", "iaas",
+    "network", "networking", "domain", "domains", "proxy", "proxies", "sandbox", "sandboxes", "gpu", "docker", "linux", "runtime", "browser",
+    "control plane", "virtual machine",
   ],
-  ai: ["artificial intelligence", "machine learning", "llm", "embedding", "model hub", "search", "crawl", "rag", "inference", "generative"],
-  design: ["design", "figma", "canvas", "whiteboard", "prototype", "ui kit", "productivity", "document", "workspace", "notes", "wiki", "project manage"],
-  finance: ["payment", "invoice", "billing", "commerce", "checkout", "fintech", "banking", "ledger", "subscription", "payout"],
-  analytics: ["analytics", "monitoring", "observability", "metrics", "tracing", "error tracking", "uptime", "dashboard", "incident", "telemetry"],
-  communication: ["chat", "email", "messaging", "meeting", "calendar", "social", "sms", "inbox", "video call", "community"],
-  security: ["security", "identity", "authentication", "authorization", "oauth", "sso", "iam", "vulnerability", "compliance", "secret", "entra"],
+  ai: [
+    "llm", "llms", "embedding", "embeddings", "search", "crawl", "crawling", "rag", "inference", "generative", "research", "reasoning", "prompts", "prompt", "models",
+    "scrape", "scraping", "scraper", "extraction", "discovery", "recommendations", "answers", "prediction", "predictions", "translation",
+    "artificial intelligence", "machine learning", "model hub", "web search", "deep research", "natural language",
+  ],
+  design: [
+    "design", "figma", "canvas", "whiteboard", "prototype", "productivity", "document", "documents", "workspace", "notes", "wiki",
+    "image", "images", "video", "videos", "audio", "photo", "photos", "music", "media", "animation", "charts", "creative", "render", "rendering", "studio", "graphics",
+    "writing", "editing", "editor", "pdf", "markdown", "slides", "spreadsheets", "sheets", "docs", "diagram", "diagrams", "tasks", "projects", "workflow", "workflows", "planning", "scheduling", "planner", "schedules",
+    "voice", "speech", "transcription", "content", "art", "assets", "templates", "presentation", "presentations", "website", "websites",
+    "ui kit", "project management", "project manager", "game assets",
+  ],
+  finance: [
+    "payment", "payments", "invoice", "invoices", "billing", "commerce", "checkout", "fintech", "banking", "ledger", "subscription", "subscriptions", "payout", "payouts",
+    "finance", "financial", "market", "markets", "stock", "stocks", "crypto", "trading", "trade", "investment", "investing", "portfolio", "portfolios", "funds", "prices", "pricing", "price",
+    "bank", "accounting", "tax", "revenue", "costs", "earnings", "credit", "cash", "sales", "procurement", "supplier", "suppliers", "inventory", "orders", "buyers", "sellers", "marketplace",
+    "shopping", "ecommerce", "retail", "booking", "bookings", "hotels", "insurance", "loans", "wallet", "wallets", "bitcoin", "blockchain", "onchain", "x402", "usdc",
+    "market data", "real estate", "sec filings", "cash flow", "price comparison",
+  ],
+  analytics: [
+    "analytics", "monitoring", "observability", "metrics", "tracing", "uptime", "dashboard", "dashboards", "incident", "incidents", "telemetry",
+    "analysis", "insights", "reports", "reporting", "tracking", "tracker", "track", "alerts", "stats", "scores", "rankings", "rank", "benchmark", "benchmarks", "forecasting",
+    "seo", "visibility", "optimization", "intelligence", "performance", "marketing", "advertising", "ads", "campaigns", "trends", "measurement", "feedback",
+    "error tracking", "market research", "brand intelligence",
+  ],
+  communication: [
+    "chat", "email", "emails", "messaging", "messages", "meeting", "meetings", "calendar", "social", "sms", "inbox", "community",
+    "collaboration", "conversations", "contacts", "contact", "crm", "leads", "outreach", "phone", "calls", "gmail", "whatsapp", "linkedin", "youtube", "reddit", "instagram", "tiktok",
+    "newsletter", "newsletters", "publishing", "posts", "channels", "audience", "forums", "forum", "recruiting", "hiring", "careers",
+    "video call", "work together", "team sync", "social media",
+  ],
+  security: [
+    "security", "identity", "authentication", "authorization", "oauth", "sso", "iam", "vulnerability", "vulnerabilities", "compliance", "secret", "secrets", "entra",
+    "trust", "safety", "verification", "fraud", "risk", "privacy", "audit", "auditing", "encryption", "cryptographic", "credentials", "permissions", "threats", "threat",
+    "cyber", "kyc", "kyb", "kya", "redaction", "malware", "protection", "secure", "signature", "signatures", "verifier", "governance", "regulatory",
+    "access control", "zero knowledge",
+  ],
 };
 
-function haystack(server) {
-  return `${server?.name ?? ""} ${server?.title ?? ""} ${server?.description ?? ""}`.toLowerCase();
-}
-
-function nameTitle(server) {
-  // Drop the community registry prefix so io.github.* is not treated as GitHub.
-  const name = String(server?.name ?? "")
-    .toLowerCase()
-    .replace(/^io\.github\./, "");
-  return `${name} ${server?.title ?? ""}`.toLowerCase();
-}
-
-function vendorCategory(server) {
-  const head = nameTitle(server);
-  for (const [id, tokens] of VENDOR_HINTS) {
-    for (const token of tokens) {
-      if (head.includes(token)) return id;
-    }
-  }
-  return null;
-}
-
-function escapeRegExp(text) {
-  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function hasKeyword(text, word) {
-  if (word.includes(" ") || word.includes("/") || word.endsWith(" ")) return text.includes(word);
-  return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(word)}(?:$|[^a-z0-9])`).test(text);
-}
-
-function scoreCategory(text, id) {
-  let score = 0;
-  for (const word of KEYWORDS[id] ?? []) {
-    if (hasKeyword(text, word)) score += word.length >= 8 ? 3 : 2;
-  }
-  return score;
-}
+const rules = Object.entries(KEYWORDS).map(([id, words]) => [
+  id, words.map(word => ({ token: normalize(word), weight: word.includes(" ") ? 2 : 1 })),
+]);
 
 export function categoryById(id) {
   return CATEGORY_BY_ID.get(id) ?? CATEGORY_BY_ID.get("other");
 }
 
 export function classifyServer(server) {
-  const hinted = vendorCategory(server);
-  if (hinted) return hinted;
-  const text = haystack(server);
+  // The community registry prefix says nothing about the product.
+  const name = String(server?.name ?? "").replace(/^io\.github\./i, "");
+  const head = normalize(name) + normalize(server?.title);
+  for (const [id, hints] of vendors) {
+    if (hints.some(hint => head.includes(hint))) return id;
+  }
+
+  const description = normalize(server?.description);
   let best = "other";
   let bestScore = 0;
-  for (const { id } of MAP_CATEGORIES) {
-    if (id === "other") continue;
-    const score = scoreCategory(text, id);
+  for (const [id, words] of rules) {
+    let score = 0;
+    // Prefer product names and specific phrases over incidental mentions.
+    for (const { token, weight } of words) {
+      if (head.includes(token)) score += 2 * weight;
+      else if (description.includes(token)) score += weight;
+    }
     if (score > bestScore) {
       best = id;
       bestScore = score;
     }
   }
-  return bestScore > 0 ? best : "other";
+  // Generic data references should never outweigh a specific domain.
+  if (!bestScore && (head + description).includes(" data ")) return "databases";
+  return best;
 }
 
 export function isMapCategory(id) {

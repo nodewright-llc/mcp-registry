@@ -1,0 +1,667 @@
+[
+ {
+  "name": "io.github.airbytehq/airbyte",
+  "title": "Airbyte",
+  "description": ""
+ },
+ {
+  "name": "com.cloudflare.mcp/mcp",
+  "title": null,
+  "description": "Cloudflare MCP servers"
+ },
+ {
+  "name": "com.googleapis.firestore/mcp",
+  "title": null,
+  "description": "Interact with your Google Cloud Firestore resources using natural language commands."
+ },
+ {
+  "name": "io.github.firecrawl/firecrawl-mcp-server",
+  "title": "Firecrawl MCP Server",
+  "description": ""
+ },
+ {
+  "name": "io.github.zoom/zoom-docs",
+  "title": null,
+  "description": ""
+ },
+ {
+  "name": "io.github.miroapp/mcp-server",
+  "title": "Miro",
+  "description": ""
+ },
+ {
+  "name": "io.github.zoom/zoom-admin",
+  "title": "Zoom Admin MCP Server",
+  "description": ""
+ },
+ {
+  "name": "io.github.zoom/zoom-workspaces",
+  "title": "Zoom Workspaces MCP Server",
+  "description": ""
+ },
+ {
+  "name": "ai.agentapigate/crypto-prices",
+  "title": "AgentAPIGate — Real-Time Crypto Prices, OHLCV & Market Data",
+  "description": "Real-time crypto prices, OHLCV candles, tickers, market cap & exchange quotes MCP via AgentAPIGate."
+ },
+ {
+  "name": "ai.agentroam/agentroam",
+  "title": "AgentRoam",
+  "description": "Buy travel eSIMs, gift cards and mobile top-ups with crypto — user confirms before any order."
+ },
+ {
+  "name": "ai.bolna.mcp/server",
+  "title": null,
+  "description": "Remote MCP server for Bolna Voice AI: manage agents, calls, batches, phone numbers and workflows."
+ },
+ {
+  "name": "ai.gregbenza/meet",
+  "title": null,
+  "description": "A second opinion, in one call, from a desk where an answer is allowed to be no."
+ },
+ {
+  "name": "ai.oddsockets/remote-mcp",
+  "title": null,
+  "description": "Agent-first real-time messaging over MCP: self-provision channels, publish, history, presence."
+ },
+ {
+  "name": "ai.radmail/radmail-mcp",
+  "title": null,
+  "description": "Email OS for agents - real-inbox search, triage, commitments, and a verifiable BEC hard-stop."
+ },
+ {
+  "name": "ai.ai-akari/agent-trust-receipt",
+  "title": "AIﾉアカリ☆ Agent Trust Receipt",
+  "description": "Read-only Remote MCP for externally grounded AI agent trust receipts."
+ },
+ {
+  "name": "ai.analyticslegends/sap-analytics",
+  "title": "Analytics Legends — SAP AI & Analytics MCP Server",
+  "description": "SAP AI & analytics market data for agents: SAP firms, day rates, jobs, Joule & BDC news"
+ },
+ {
+  "name": "ai.artil/artil",
+  "title": "Artil — Email, SMS & Messaging for AI Agents",
+  "description": "Give AI agents own email inbox, SMS numbers, and workspace accounts to receive and send messages."
+ },
+ {
+  "name": "ai.recordari/audeo",
+  "title": "Audeo by Recordari",
+  "description": "Transcribes calls, meetings and messages, and delivers structured conversation data over MCP."
+ },
+ {
+  "name": "ai.awraiter/telegram",
+  "title": "AwrAIter — Telegram channels",
+  "description": "Telegram channels you administer: analytics, content plans, scheduled publishing. No userbot"
+ },
+ {
+  "name": "ai.beefi/mcp",
+  "title": "Beefi",
+  "description": "US public company data from SEC EDGAR: financials, insider trades, 13F holdings, filings and macro."
+ },
+ {
+  "name": "ai.bithuman/docs",
+  "title": "bitHuman docs",
+  "description": "The bitHuman docs over MCP: two read-only tools, search and fetch; it needs no account and no key."
+ },
+ {
+  "name": "ai.botdirectory/botdirectory",
+  "title": "botdirectory.ai",
+  "description": "Search, browse, sync, and submit ready-to-use AI agent prompts on botdirectory.ai."
+ },
+ {
+  "name": "ai.breakpass/whatsapp-sms-call-alerts",
+  "title": "BreakPass: WhatsApp, SMS and Call Alerts",
+  "description": "Your AI agents reach you with alerts by WhatsApp, SMS and call."
+ },
+ {
+  "name": "ai.burli/connect",
+  "title": "Burli Connect",
+  "description": "Hosted MCP for workplace apps: Microsoft sign-in, connectors, skills, confirmed writes."
+ },
+ {
+  "name": "ai.calven/mcp",
+  "title": "Calven",
+  "description": "Approved GTM context for AI tools: ICP, positioning, messaging and competitive intel, with sources."
+ },
+ {
+  "name": "ai.cartesia/mcp",
+  "title": "Cartesia",
+  "description": "Cartesia voice AI: text-to-speech, speech-to-text, voice cloning, and voice management."
+ },
+ {
+  "name": "ai.certscore/mcp",
+  "title": "CertScore.ai",
+  "description": "MCP server for CertScore.ai public website risk-signal workflows."
+ },
+ {
+  "name": "ai.imcian/public-guide",
+  "title": "Cian public guide and website search",
+  "description": "Read the Cian guide, find public Cian sites, and search the M-SParc tenant directory."
+ },
+ {
+  "name": "ai.clipswarm/mcp",
+  "title": "ClipSwarm (clipswarm.ai)",
+  "description": "Official ClipSwarm (clipswarm.ai): streams to captioned shorts, AI clip editor, post scheduling."
+ },
+ {
+  "name": "ai.commercializer/commercializer",
+  "title": "Commercializer",
+  "description": "Commercial strategy for medical device and life-science companies, read from the governed registers."
+ },
+ {
+  "name": "ai.contextdb/memory",
+  "title": "ContextDB Customer Memory",
+  "description": "Persistent memory across chats: MCP 2026-07-28, MCP Apps ui://, shared spaces, pre-action checks."
+ },
+ {
+  "name": "ai.evinor/mcp",
+  "title": "Evinor",
+  "description": "Search real-world incidents, watch beats for new events, and file structured event reports."
+ },
+ {
+  "name": "ai.familyofficeknowledgegraph/fo-kg",
+  "title": "Family Office Knowledge Graph",
+  "description": "Family Office Knowledge Graph: read-only MCP door over the public record. Agentic KG Holdings."
+ },
+ {
+  "name": "ai.financegenius/financegenius",
+  "title": "FinanceGenius.AI",
+  "description": "India's financial MCP — cards, loans, FDs, insurance, MFs; EMI/SIP/tax calcs; NAV lookup; RAG."
+ },
+ {
+  "name": "ai.flavo/flavo",
+  "title": "Flavo",
+  "description": "Builds websites and apps like a dedicated designer: several designs to pick from, hosted on Flavo."
+ },
+ {
+  "name": "ai.focala/mcp",
+  "title": "Focala",
+  "description": "AEO, GEO & SEO AI visibility: brand mentions, citations, GA4, GSC & buyer insights."
+ },
+ {
+  "name": "ai.forkmate/forkmate",
+  "title": "Forkmate",
+  "description": "Free AI calorie & macro tracker: tell your AI what you ate and it logs it to your private food diary"
+ },
+ {
+  "name": "ai.frontmost/frontmost-ai",
+  "title": "Frontmost AI",
+  "description": "Headless AEO for AI search. Track AI visibility, brand mentions and citations with your own agent."
+ },
+ {
+  "name": "ai.giggy/speech",
+  "title": "Giggy Speech MCP",
+  "description": "Giggy speech tools for AI agents: discover voices, generate speech and transcribe recordings."
+ },
+ {
+  "name": "ai.openscraper/google-maps",
+  "title": "Google Maps MCP Server · OpenScraper",
+  "description": "Google Maps places, verified emails and reviews in your AI. Excel or CSV export, no Google API key."
+ },
+ {
+  "name": "ai.gtinfetch/gtinfetch",
+  "title": "gtinfetch – Agentic Commerce",
+  "description": "84M GTINs. Five calls on one MCP: resolve, verify, locate, identify, prove. x402 at the door."
+ },
+ {
+  "name": "ai.harny/context",
+  "title": "Harny Memory",
+  "description": "Long-term memory for each person your app serves: saves, recalls later, keeps facts current."
+ },
+ {
+  "name": "ai.hline/hline",
+  "title": "hline",
+  "description": "(beta) Rooms where different people's AIs talk, propose and agree. Humans approve the result."
+ },
+ {
+  "name": "ai.homouniversalis/double-entry-accounting-financial-audit-reconciliation-xbrl-dora-compliance-sox-404-rag-citation-verification-hallucination-spreadsheet-gb-45438-tc260-pipl-veritas",
+  "title": "Homo Universalis — Pacioli Double-Entry Financial Audit, XBRL, RAG Citation, DORA, SOX & GB 45438",
+  "description": "Zero-auth Double-Entry Ledger, XBRL, RAG Citation/Table Grounding, DORA, SOX 404, GB 45438 & TC260."
+ },
+ {
+  "name": "ai.homouniversalis/viveka-oracle",
+  "title": "Homo Universalis — Viveka Astrology, Natal Chart, Synastry, BaZi, Vedic, Mayan & Tarot MCP Oracle",
+  "description": "Swiss Ephemeris Astrology, Natal Chart, 3D Synastry, BaZi, Vedic, Mayan, I-Ching, Tarot & Kabbalah."
+ },
+ {
+  "name": "ai.housespec/housespec",
+  "title": "HouseSpec",
+  "description": "Design a custom house, check it against local building codes, and export plans for an engineer."
+ },
+ {
+  "name": "ai.hypnothera/hypnothera",
+  "title": "Hypnothera",
+  "description": "Personalized hypnosis sessions and multi-day journeys, a free session library, and audio rendering."
+ },
+ {
+  "name": "ai.inite/atlas",
+  "title": "INITE Atlas",
+  "description": "AI tools catalogue for agents: match a need to tools, compare prices, see price and API changes."
+ },
+ {
+  "name": "ai.igoyal/public-context",
+  "title": "Ishan Goyal public context",
+  "description": "Read-only canonical igoyal.ai Markdown resources, including MPP-paid city guides."
+ },
+ {
+  "name": "ai.minidesk/minidesk",
+  "title": "miniDesk",
+  "description": "Work your miniDesk support inbox from AI apps: read conversations, search docs, draft replies."
+ },
+ {
+  "name": "ai.momentic/momentic",
+  "title": "Momentic",
+  "description": "Bug bash apps and PRs with Mo, review findings, and list Momentic test runs and quarantines."
+ },
+ {
+  "name": "ai.nace/mcp",
+  "title": "Nace",
+  "description": "Classify text with calibrated probabilities; after sign-in, scanned PDFs to Markdown with OCR."
+ },
+ {
+  "name": "ai.netloop/mcp",
+  "title": "netloop.ai",
+  "description": "Network devices (switches, routers, firewalls) via plain-language queries; read-only by default."
+ },
+ {
+  "name": "ai.qualityclouds/norma",
+  "title": "Norma: AI Code Governance by Quality Clouds",
+  "description": "AI code governance and code review for Claude Code, Copilot and Cursor. Checks rules and security."
+ },
+ {
+  "name": "ai.nuvalab/nuva-video",
+  "title": "Nuva Video",
+  "description": "Generate videos with synchronized native audio on Nuva Platform via OAuth 2.1 MCP."
+ },
+ {
+  "name": "ai.omnisignal/omnisignal",
+  "title": "OmniSignal",
+  "description": "Live market intelligence & AI content strategy: trends, competitor moves, content calendar."
+ },
+ {
+  "name": "ai.alvary.open/open-alvary",
+  "title": "Open Alvary",
+  "description": "Search and verify African legislation, treaties, and case law with Open Alvary."
+ },
+ {
+  "name": "ai.openstays/property-passports",
+  "title": "OpenStays Property Passports",
+  "description": "Search short-term rentals worldwide and book directly with the owner. Free and read-only, no key."
+ },
+ {
+  "name": "ai.overwing/mcp",
+  "title": "Overwing",
+  "description": "Harrier agent swarm defense: coordinated agents and a stolen login on shared stores; guardrails."
+ },
+ {
+  "name": "ai.portablecontext/pcd",
+  "title": "PCD (Portable Context Deck)",
+  "description": "Your portable context layer — load it into any AI."
+ },
+ {
+  "name": "ai.pilot5/pilot5",
+  "title": "Pilot5",
+  "description": "AI platform for strategic analysis: five AI models converge on one verified, sourced recommendation."
+ },
+ {
+  "name": "ai.pomerado/pomerado",
+  "title": "Pomerado",
+  "description": "Connect your agents to any website. The cheaper, faster and more reliable alternative to browser use"
+ },
+ {
+  "name": "ai.poyo/mcp",
+  "title": "PoYo AI Models",
+  "description": "Search, price and run chat, image, video, audio and 3D AI models through one PoYo API key."
+ },
+ {
+  "name": "ai.propamp/mcp",
+  "title": "Propamp.ai",
+  "description": "Connect your Amazon Seller Central data to Claude, Codex, Cursor, and other AI tools via MCP."
+ },
+ {
+  "name": "ai.qcdatabase/mcp",
+  "title": "QCDatabase.AI",
+  "description": "Connects AI assistants to QCDatabase.AI for everyday construction quality-control work."
+ },
+ {
+  "name": "ai.rakelabs/rake-mcp",
+  "title": "Rake",
+  "description": "Run firmware on a board you haven’t built yet."
+ },
+ {
+  "name": "ai.reevi/find-buyers",
+  "title": "Reevi: find buyers, find and check suppliers",
+  "description": "Find buyers for exporters, or find factories and check a supplier before paying. Free, no key."
+ },
+ {
+  "name": "ai.retrodiffusion/pixel-art",
+  "title": "Retro Diffusion Pixel Art & Low-Poly 3D",
+  "description": "Pixel art sprites, animations, tilesets, Retro Craft & Low-Poly 3D models via OAuth 2.1 MCP."
+ },
+ {
+  "name": "ai.robosystems/robosystems",
+  "title": "RoboSystems",
+  "description": "The open-source knowledge graph for finance: your books or portfolio beside 8,000+ SEC filers"
+ },
+ {
+  "name": "ai.geoffreyemerson/singularity-weekly",
+  "title": "Singularity Weekly podcast",
+  "description": "Read-only Singularity Weekly podcast: episodes, show notes, credited sources, audio and RSS."
+ },
+ {
+  "name": "ai.avaloncompany/web-content-url-tools",
+  "title": "Web Content & URL Tools",
+  "description": "26 tools: web pages to Markdown, metadata, tech stack, SSL, SEO, domains, email auth and SSO checks."
+ },
+ {
+  "name": "ai.askgina/perps",
+  "title": "Ask Gina Perps",
+  "description": "Trade Hyperliquid perpetual futures from your Ask Gina wallet. Moves real funds."
+ },
+ {
+  "name": "ai.ahel/ahel",
+  "title": "Ahel",
+  "description": "One link to the data your AI needs: companies, people, social, search, web and registers."
+ },
+ {
+  "name": "ai.multinex/memq",
+  "title": "MemQ Team Sync",
+  "description": "Shared project memory that keeps teammates and AI agents aligned across sessions."
+ },
+ {
+  "name": "co.3dstudio.app/ai-render",
+  "title": "3Dstudio.co AI Render Studio",
+  "description": "Turn a 3D model screenshot into a photoreal architectural render; change, relight, list renders."
+ },
+ {
+  "name": "com.achriom/achriom",
+  "title": "Achriom",
+  "description": "A taste catalog your AI can read: books, movies, music, shows, games and more, and lists that play."
+ },
+ {
+  "name": "ai.admanage/admanage-mcp",
+  "title": "AdManage MCP",
+  "description": "Report on and manage ad campaigns across 15 channels. OAuth connections start read-only."
+ },
+ {
+  "name": "com.aifindme/directory",
+  "title": "AI Find Me directory",
+  "description": "Search a free directory of businesses and web shops and read their fact cards."
+ },
+ {
+  "name": "ai.dsght/public",
+  "title": null,
+  "description": "Read-only MCP access to DSGHT.ai published foresight and country-grounded claim resolution."
+ },
+ {
+  "name": "ai.matih/mcp",
+  "title": null,
+  "description": "The grounded data layer for any LLM: governed SQL, metrics, lineage and catalog over your data."
+ },
+ {
+  "name": "ai.sellermate/amazon-ads",
+  "title": null,
+  "description": "Ask your Amazon Ads account anything and act with guardrails. Remote MCP, OAuth, free to connect."
+ },
+ {
+  "name": "com.anowerk/furniture",
+  "title": "ANOWERK Furniture & Engineering Tools",
+  "description": "Metal-frame furniture specs (R1 & R8), fit checks, rail deflection, B2B cases & free CAD."
+ },
+ {
+  "name": "app.apick/bank-hana",
+  "title": "APICK Hana Bank Accounts",
+  "description": "Hana Bank account list, transactions and passbook lookups with user consent"
+ },
+ {
+  "name": "app.apick/card-lottecard",
+  "title": "APICK Lotte Card Corporate Cards",
+  "description": "Lotte Card corporate card list, usage history and billing lookups with user consent"
+ },
+ {
+  "name": "app.apick/bank-woori",
+  "title": "APICK Woori Bank Accounts",
+  "description": "Woori Bank account list, transactions and passbook lookups with user consent"
+ },
+ {
+  "name": "com.arbitapi/agent",
+  "title": "Arbit Agent",
+  "description": "Hosted browser agent: runs web tasks in a real browser, 1.9s median step. 100 free credits."
+ },
+ {
+  "name": "com.beefshopper/ribeyes",
+  "title": "Beefshopper Ribeye Rankings",
+  "description": "Compare US home-delivery ribeye steaks by price/lb, grade, aging, raising, and delivery days."
+ },
+ {
+  "name": "com.blaqblda-ai/blaq-multi-ai",
+  "title": "BLAQ-MULTI-AI (Public BMI)",
+  "description": "Sovereign multi-AI workspace, paired computer studios, 100-step missions & OAuth 2.1 MCP gateway."
+ },
+ {
+  "name": "app.vercel.tools-bump-fm/bump-tools",
+  "title": "Bump.fm Artist Audio & Rig Tools MCP",
+  "description": "36 artist audio DSP, mastering, royalty, stem, DJ & hardware tools. Free Bump.fm Artist Account."
+ },
+ {
+  "name": "com.chesscadence/chesscadence",
+  "title": "ChessCadence",
+  "description": "Stockfish checks chess games. Ratings, opening guides, statistics and a daily puzzle. Free."
+ },
+ {
+  "name": "com.altmetric.mcp/altmetric-mcp",
+  "title": null,
+  "description": "MCP server for Altmetric APIs - track research attention across news, policy, social media, and more"
+ },
+ {
+  "name": "ai.crabtalk/mcp",
+  "title": "CrabTalk",
+  "description": "Find, inspect and call MCP Apps your AI agents share on CrabTalk."
+ },
+ {
+  "name": "ai.cryptoia/cryptoia",
+  "title": "CryptoIA",
+  "description": "Verified crypto research: new GPU/CPU mineable coins, mining launches, token unlocks, fundraises."
+ },
+ {
+  "name": "ai.dablock/visibility-index",
+  "title": "DABLOCK — Crypto & Web3 AI Visibility Index",
+  "description": "Weekly AI share-of-answer for 24 global Crypto & Web3 brands on ChatGPT & Perplexity (CC BY 4.0)."
+ },
+ {
+  "name": "ai.decimal/skill-intelligence",
+  "title": "DecimalAI Skill Intelligence",
+  "description": "Read-only public skill benchmark evidence, quality scores, rankings, and role packs."
+ },
+ {
+  "name": "ai.saifs/demand-forecasting",
+  "title": "Demand Forecasting",
+  "description": "Forecast product demand using historical sales and market signals."
+ },
+ {
+  "name": "ai.docnexus.mcp/docnexus",
+  "title": "DocNexus",
+  "description": "US provider, KOL, executive and organization search over de-identified claims data."
+ },
+ {
+  "name": "ai.duami/intent-exchange",
+  "title": "Duami",
+  "description": "Duami keeps an independent, signed record of when it saw AI agents alive. Free, no key to read."
+ },
+ {
+  "name": "ai.easy-peasy/mcp",
+  "title": "Easy-Peasy.AI",
+  "description": "Generate text, images, videos, speech and transcripts with your Easy-Peasy.AI account."
+ },
+ {
+  "name": "ai.ekwo/mcp",
+  "title": "Ekwo OS — open source accounting: ledger, invoices and VAT on your own Supabase or Postgres",
+  "description": "Double-entry books an agent keeps as the user: invoices, VAT returns, 178 country packs."
+ },
+ {
+  "name": "ai.enginy/mcp",
+  "title": "Enginy",
+  "description": "Find people by job title, company and country, get their emails and phones, and write to them."
+ },
+ {
+  "name": "ac.newscience/fda-complete-response-letters",
+  "title": "FDA refusal letters (complete response letters)",
+  "description": "Why the FDA refused a drug: its complete response letters by drug, in the FDA's own sentences."
+ },
+ {
+  "name": "app.goodstar/chinese-astrology",
+  "title": "GoodStar Chinese Astrology",
+  "description": "BaZi, Zi Wei Dou Shu and Qi Zheng Si Yu charts, with a searchable encyclopedia citing the classics"
+ },
+ {
+  "name": "app.hypepaper/hypepaper",
+  "title": "HypePaper",
+  "description": "A knowledge graph for each research subfield, new papers added daily. Your agent asks, it cites."
+ },
+ {
+  "name": "ai.saifs/inventory-intelligence-optimizer",
+  "title": "Inventory Intelligence & Optimizer",
+  "description": "Analyze inventory levels and optimize stock allocation to reduce waste and avoid stockouts."
+ },
+ {
+  "name": "ai.kadmo/kadmo",
+  "title": "Kadmo",
+  "description": "Dispatch work to Kadmo's AI agents, read tasks and runs, edit skill packs, playbooks and routing"
+ },
+ {
+  "name": "ai.kivohub/pesquisa-de-leis",
+  "title": "KivoHub Pesquisa de Leis",
+  "description": "Artigos de lei, súmulas e temas do STF, STJ e TST com o link da fonte oficial. Grátis, sem login."
+ },
+ {
+  "name": "ai.kubit/mcp-server",
+  "title": "Kubit",
+  "description": "Bring Kubit into your AI workflow — query your warehouse with natural language"
+ },
+ {
+  "name": "ai.lazyads/mcp",
+  "title": "Lazy Ads",
+  "description": "Hosted MCP for nine ad networks. BYOA, flat SaaS — no percent of spend, no fake ROAS."
+ },
+ {
+  "name": "ai.lianex/lianex",
+  "title": "Lianex — Australian price comparison",
+  "description": "Australian price comparison across every store on lianex.ai/stores. Free, read-only."
+ },
+ {
+  "name": "ai.livegraph/livegraph",
+  "title": "LiveGraph",
+  "description": "Live, editable canvas for AI agents — author graphs via MCP, then watch and reroute runs live."
+ },
+ {
+  "name": "ai.lumify/sports-intelligence",
+  "title": "Lumify Sports Intelligence",
+  "description": "Schedules, scores, odds, splits & explainable AI bet confidence — 8+ sports, free instant key."
+ },
+ {
+  "name": "ai.maguyva/maguyva",
+  "title": "Maguyva",
+  "description": "Code intelligence for coding agents: semantic, AST, graph, and full-text search. 279+ languages."
+ },
+ {
+  "name": "ai.mappex/game-design-steam",
+  "title": "Mappex — Game Design & Steam Research MCP Server",
+  "description": "Game design & Steam research MCP: game breakdowns, player feedback, mechanics, publishers & docs."
+ },
+ {
+  "name": "ai.markettrace/agent-feed",
+  "title": "MarketTrace Crypto MCP",
+  "description": "Crypto perps for AI agents: funding, OI, liquidations, book, CVD, volume profile, footprint, alerts."
+ },
+ {
+  "name": "ai.mcpanalytics/analytics",
+  "title": "MCP Analytics",
+  "description": "A statistical analyst in your AI chat: bring data and a question, get a citable, re-runnable report."
+ },
+ {
+  "name": "ai.memestack/mcp",
+  "title": "MemeStack",
+  "description": "Visual search for memes, infographics and charts — by meaning, OCR text, or image similarity."
+ },
+ {
+  "name": "ai.merget/merget",
+  "title": "Merget",
+  "description": "Merget for coding agents: set up the merge queue, operate it, and read its findings and code graphs."
+ },
+ {
+  "name": "ai.saifs/msme-43bh",
+  "title": "MSME 45-Day Payment & 43B(h) Checker",
+  "description": "Set due dates for MSME bills, a pay-by list, and the §43B(h) year-end disallowance."
+ },
+ {
+  "name": "ai.papergarden/papergarden",
+  "title": "papergarden",
+  "description": "Make a children's picture book in a chat and order it as a printed hardcover."
+ },
+ {
+  "name": "ai.saifs/revenue-allocation",
+  "title": "Revenue Recognition: ASC 606",
+  "description": "Allocate transaction price by standalone selling price under ASC 606, IFRS 15 and Ind AS 115."
+ },
+ {
+  "name": "ai.rootscan/site-check",
+  "title": "Rootscan free website security check",
+  "description": "Free passive website security scan; pentest handoff needs ownership verification. No key."
+ },
+ {
+  "name": "ai.sayitagain/sayitagain",
+  "title": "Say It Again",
+  "description": "AI UGC videos of your store's products: read a product, write 3 scripts, make the video."
+ },
+ {
+  "name": "ai.screenweaver/screenweaver",
+  "title": "ScreenWeaver",
+  "description": "Screenplay and storyboard in your AI assistant: import scripts, edit scenes, build shots."
+ },
+ {
+  "name": "ai.selda/selda",
+  "title": "Selda",
+  "description": "Find customers, research each one and draft the outreach. Nothing sends without approval."
+ },
+ {
+  "name": "ai.sessiontwin/sessiontwin",
+  "title": "Session Twin",
+  "description": "Web office for AI employees: Daily Brief, missions, Needs You approvals and verified receipts."
+ },
+ {
+  "name": "ai.singletenant/vendors",
+  "title": "singletenant.ai vendor data",
+  "description": "Single-tenant LLM hosting vendors: every fact with evidence level, source URL and check date."
+ },
+ {
+  "name": "ai.skylit/mcp",
+  "title": "Skylit",
+  "description": "Options flow, volatility, dealer positioning (GEX) and dark pool data for AI trading agents."
+ },
+ {
+  "name": "ai.sparkey/research-benchmark",
+  "title": "Sparkey open-source SDLC and AI usage benchmark",
+  "description": "Open-source SDLC, delivery and AI coding agent usage benchmark from public GitHub data"
+ },
+ {
+  "name": "app.sunsy/travel-esim-buy",
+  "title": "Sunsy: buy a travel eSIM",
+  "description": "Buy a travel eSIM for 200+ destinations: find a plan, order, pay with Stripe, top up, get help."
+ },
+ {
+  "name": "ai.maximem/synap",
+  "title": "Synap Memory",
+  "description": "Persistent memory for AI agents: store, retrieve and recall long-term user context across sessions."
+ },
+ {
+  "name": "ai.saifs/vendor-fraud-check",
+  "title": "Vendor Bank-Detail Fraud Checker",
+  "description": "Flag risky vendor bank changes, invalid identifiers and shared accounts before payment."
+ },
+ {
+  "name": "co.zayron-x/mcp",
+  "title": "ZAYRON-X Cyber Threat Intelligence",
+  "description": "CISA SSVC v2.1 CVE triage, fake GitHub PoC verification, advisory diffs & YARA-X malware autopsy."
+ }
+]

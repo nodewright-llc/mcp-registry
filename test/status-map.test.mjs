@@ -2,12 +2,15 @@
 // map.json, sitemap, escaping, and the public freeze on security signals.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { inflateSync } from "node:zlib";
 
 import { OG_IMAGE, ORIGIN, SECURITY_SIGNALS_PUBLIC } from "../status/src/config.mjs";
 import { classifyServer, isMapCategory, MAP_CATEGORY_IDS } from "../status/src/map-categories.mjs";
 import { buildMapModel, publicMapJson } from "../status/src/map-data.mjs";
+import { faviconResponse, isFaviconHost, TRANSPARENT_PNG } from "../status/src/map-favicon.mjs";
 import { mapSeoTitle, renderMap } from "../status/src/map-page.mjs";
 import { renderOverview } from "../status/src/pages.mjs";
 import { handleStatusRequest, sitemapStatus } from "../status/src/routes.mjs";
@@ -93,6 +96,61 @@ test("every tracked server maps to a valid category, and known vendors land in s
   assert.equal(classifyServer({ name: "io.github.x/thin", title: "Thin", description: "short" }), "other");
 });
 
+test("map hints and phrases respect token boundaries in registry names and prose", () => {
+  const cases = [
+    ["io.github.Zoominfo/zoominfo-mcp", "ZoomInfo", "analytics"],
+    ["ai.centralcity/central-city", "Central City", "other"],
+    ["io.github.zoom/zoom-canvas", "Zoom Canvas MCP Server", "communication"],
+    ["ai.saifs/indian-railways-irctc", "Indian Railways IRCTC", "other"],
+    ["ai.example/hexagram", "Hexagrams", "other"],
+    ["academy.apexai/apex-ai-academy", "Apex AI Academy", "other"],
+    ["com.googleapis.bigtableadmin/mcp", null, "databases"],
+    ["io.github.PostHog/mcp", null, "analytics"],
+    ["io.github.demo/tool_exa", null, "ai"],
+    ["io.github.demo/pull-request", null, "developer"],
+    ["io.github.demo/tool", "Source controllers", "other"],
+  ];
+  for (const [name, title, expected] of cases) {
+    assert.equal(classifyServer({ name, title }), expected, name);
+  }
+  assert.equal(classifyServer({ title: "Central City", description: "Agents meet and work together." }), "communication");
+  assert.equal(classifyServer({ title: "Indian Railways IRCTC", description: "Track trains and schedules." }), "design");
+});
+
+test("categorization substantially reduces Other on a representative live sample", () => {
+  const sample = JSON.parse(readFileSync(new URL("./fixtures/map-category-sample.json", import.meta.url), "utf8"));
+  assert.ok(sample.length >= 100, "sample should be representative");
+  const other = sample.filter((row) => classifyServer(row) === "other").length;
+  // Live map on Dec 27 put about 57% of servers in Other. This every-8th-server
+  // sample had 78 of 133 in Other before the fix.
+  assert.ok(other / sample.length < 0.25, `Other share ${other}/${sample.length} should be under 25%`);
+  assert.ok(other < 78 / 2, `Other ${other} should be less than half of the previous 78`);
+  const counts = new Map();
+  for (const row of sample) {
+    const id = classifyServer(row);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  const largest = Math.max(...[...counts.entries()].filter(([id]) => id !== "other").map(([, n]) => n));
+  assert.ok(largest / sample.length < 0.35, `largest category ${largest}/${sample.length} should stay balanced`);
+});
+
+test("map recovers nine distinct categories from live titles previously in Other", () => {
+  const sample = [
+    ["Mathematical Code Execution", "developer"],
+    ["Atlaso Memory", "databases"],
+    ["Quiet Robot Sandboxes", "cloud"],
+    ["Fodda Deep Research", "ai"],
+    ["Media Generator — Images, Videos & Audios", "design"],
+    ["RiskState — Crypto Risk Engine", "finance"],
+    ["Live Sports Scores & Betting Odds MCP Server", "analytics"],
+    ["Heyly (Business Phone MCP)", "communication"],
+    ["AgentAvow Trust", "security"],
+  ];
+  for (const [title, expected] of sample) {
+    assert.equal(classifyServer({ title }), expected, title);
+  }
+});
+
 test("map model classifies, sorts active official servers first, and omits opted-out rows", () => {
   const model = buildMapModel({
     nowMs: NOW,
@@ -144,6 +202,35 @@ test("map HTML escapes hostile titles, has search, add-server, and social tags",
   assert.match(overview, /Ecosystem Map/);
 });
 
+test("map uses validated remote or namespace icons and provides accessible details", () => {
+  const model = buildMapModel({
+    nowMs: NOW,
+    servers: [
+      { name: "com.example/demo", slug: "demo", title: "Demo Star", remotes: [{ host: "api.example.com" }, { host: "ignored.example" }] },
+      { name: "app.linear/demo", slug: "linear" },
+      { name: "com.stripe/demo", slug: "stripe" },
+      { name: "io.github.example/demo", slug: "github" },
+      { name: "app.example/bad", slug: "bad", remotes: [{ host: 'bad.example" onerror="alert(1)' }] },
+      { name: "app.example/path", slug: "path", remotes: [{ host: "bad.example/path" }] },
+    ],
+  });
+  const { html } = renderMap({ model, nowMs: NOW });
+  assert.deepEqual([...html.matchAll(/<img src="\/status\/map\/favicon\/([^"]+)" loading="lazy" decoding="async" alt=""/g)].map(m => m[1]).sort(),
+    ["api.example.com", "github.com", "linear.app", "stripe.com"]);
+  assert.doesNotMatch(html, /bad\.example|ignored\.example|\son\w+\s*=/i);
+  assert.match(html, /<span hidden>DS<\/span>/);
+  assert.match(html, /document\.addEventListener\("error", [^\n]+, true\)/);
+  assert.match(html, /data-title="Demo Star" data-id="com.example\/demo" data-host="api.example.com"/);
+  assert.match(html, /data-category="[^"]+" data-uptime="n\/a" data-latency="n\/a"/);
+  assert.match(html, /<button class="category">/);
+  assert.match(html, /Back to all categories/);
+  assert.match(html, /id="map-tip" hidden role="tooltip"/);
+  assert.match(html, /<dialog id="drawer"/);
+  assert.match(html, /id="copy"[^>]*>Copy/);
+  assert.match(html, /View status page/);
+  assert.doesNotMatch(JSON.stringify(publicMapJson(model, "")), /remoteHost|api\.example\.com|bad\.example/);
+});
+
 test("sitemap-status.xml lists /status/map", () => {
   const xml = sitemapStatus([]);
   assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/map<\/loc>/);
@@ -156,7 +243,13 @@ test("GET /status/map and /status/api/map.json return every visible server witho
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
   assert.equal(page.res.headers.get("cache-control"), "public, max-age=300");
-  assert.match(page.res.headers.get("content-security-policy"), /script-src 'unsafe-inline'/);
+  const script = page.body.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const hash = createHash("sha256").update(script).digest("base64");
+  const directives = page.res.headers.get("content-security-policy").split("; ");
+  assert.equal(directives.find((item) => item.startsWith("script-src ")), `script-src 'sha256-${hash}'`);
+  assert.ok(directives.includes("img-src 'self' data:"));
+  assert.equal(page.body.match(/<script>/g).length, 1);
+  assert.ok(page.body.includes("/status/map/favicon/mcp.figma.com"));
   assert.match(page.body, /Live MCP Ecosystem Map/);
   assert.match(page.body, /Find an MCP server/);
   assert.match(page.body, /\+ Add a server/);
@@ -213,4 +306,140 @@ test("map.json is not capped at 500 servers", { skip }, async () => {
   const html = (await get(d, "/status/map")).body;
   assert.match(html, /Live MCP Ecosystem Map: 501 Monitored MCP Servers/);
   assert.match(html, /href="\/status\/com-example--s500"/);
+});
+
+test("map favicon proxy always answers 200 with an image and never fetches a caller URL", async () => {
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    globalThis.fetch = async (url) => {
+      calls.push(String(url));
+      if (String(url).includes("icons.duckduckgo.com/ip3/linear.app.ico")) {
+        return new Response(new Uint8Array([0, 0, 1, 0, 1, 0]), { status: 200, headers: { "content-type": "image/x-icon" } });
+      }
+      if (String(url).includes("icons.duckduckgo.com")) return new Response("missing", { status: 404 });
+      if (String(url).includes("google.com/s2/favicons?domain=askgina.ai")) {
+        return new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]), { status: 200, headers: { "content-type": "image/png" } });
+      }
+      return new Response("missing", { status: 404, headers: { "content-type": "text/html" } });
+    };
+    const hit = await faviconResponse("linear.app");
+    assert.equal(hit.status, 200);
+    assert.equal(hit.headers.get("content-type"), "image/x-icon");
+    const fallbackIcon = await faviconResponse("askgina.ai");
+    assert.equal(fallbackIcon.status, 200);
+    assert.equal(fallbackIcon.headers.get("content-type"), "image/png");
+    const missing = await faviconResponse("no-icon.example");
+    assert.equal(missing.status, 200);
+    assert.equal(missing.headers.get("content-type"), "image/png");
+    assert.equal((await missing.arrayBuffer()).byteLength, 68);
+    const before = calls.length;
+    const bad = await faviconResponse("127.0.0.1");
+    assert.equal(bad.status, 200);
+    const bad2 = await faviconResponse("evil.example/../../x");
+    assert.equal(bad2.status, 200);
+    assert.equal(calls.length, before, "invalid hosts must not trigger a fetch");
+    assert.ok(calls.every((u) => u.startsWith("https://icons.duckduckgo.com/ip3/") || u.startsWith("https://www.google.com/s2/favicons?domain=")));
+    assert.equal(isFaviconHost("linear.app"), true);
+    assert.equal(isFaviconHost("localhost"), false);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("transparent favicon is a complete 1x1 RGBA PNG with valid chunk checksums", () => {
+  const png = Buffer.from(TRANSPARENT_PNG);
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const types = [];
+  const data = [];
+  let offset = 8;
+  while (offset < png.length) {
+    const length = png.readUInt32BE(offset);
+    const type = png.toString("ascii", offset + 4, offset + 8);
+    types.push(type);
+    const end = offset + 8 + length;
+    const payload = png.subarray(offset + 8, end);
+    // Node 18 lacks zlib.crc32. PNG checksums cover the type and payload.
+    let crc = 0xffffffff;
+    for (const byte of png.subarray(offset + 4, end)) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+    }
+    assert.equal(~crc >>> 0, png.readUInt32BE(end), type);
+    offset = end + 4;
+    if (type === "IHDR") {
+      assert.equal(payload.readUInt32BE(0), 1);
+      assert.equal(payload.readUInt32BE(4), 1);
+      assert.deepEqual([...payload.subarray(8)], [8, 6, 0, 0, 0]);
+    }
+    if (type === "IDAT") data.push(payload);
+    if (type === "IEND") {
+      assert.equal(length, 0);
+      assert.equal(offset, png.length);
+    }
+  }
+  assert.equal(types[0], "IHDR");
+  assert.equal(types.at(-1), "IEND");
+  assert.ok(data.length);
+  const row = inflateSync(Buffer.concat(data));
+  assert.equal(row.length, 5);
+  assert.equal(row[4], 0);
+});
+
+function iconReply(body, type = "image/png", status = 200) {
+  return new Response(body, { status, headers: { "content-type": type } });
+}
+
+async function checkFavicon(replies, hit = false) {
+  const original = globalThis.fetch;
+  const hosts = [];
+  try {
+    globalThis.fetch = async (url) => {
+      hosts.push(new URL(url).hostname);
+      return replies[hosts.length - 1];
+    };
+    const response = await faviconResponse("sprout.example");
+    assert.deepEqual(hosts, ["icons.duckduckgo.com", "www.google.com"].slice(0, replies.length));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.match(response.headers.get("cache-control"), hit ? /max-age=604800\b/ : /max-age=86400\b/);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), TRANSPARENT_PNG);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test("favicon falls back after DuckDuckGo 429 and Google 502", async () => {
+  await checkFavicon([iconReply("busy", "text/plain", 429), iconReply("error", "text/plain", 502)]);
+});
+
+test("favicon rejects HTML and empty images", async () => {
+  await checkFavicon([iconReply("<html/>", "text/html"), iconReply(new Uint8Array())]);
+});
+
+test("favicon rejects SVG from both providers", async () => {
+  await checkFavicon([iconReply("<svg/>", "image/svg+xml"), iconReply("<svg/>", "image/svg+xml")]);
+});
+
+test("favicon caches Google PNG for a week after DuckDuckGo 429", async () => {
+  await checkFavicon([iconReply("busy", "text/plain", 429), iconReply(TRANSPARENT_PNG)], true);
+});
+
+test("favicon caches DuckDuckGo PNG for a week without calling Google", async () => {
+  await checkFavicon([iconReply(TRANSPARENT_PNG)], true);
+});
+
+test("favicon cancels oversized stream before reading the rest", async () => {
+  let cancelled = false;
+  let chunks = 0;
+  const stream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(100_000));
+      if (++chunks === 6) controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  await checkFavicon([iconReply(stream), iconReply("missing", "text/plain", 404)]);
+  assert.ok(cancelled);
+  assert.ok(chunks < 6);
 });
