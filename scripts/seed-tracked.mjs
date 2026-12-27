@@ -23,8 +23,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   OFFICIAL_NAMESPACES,
+  isTestOrTemplateName,
   namespaceSearchesFor,
   officialVendorsOf,
+  repoOwnerMismatch,
   publisherOf,
   registryFetch,
   setPackageVersion,
@@ -125,8 +127,19 @@ export function buildSeedSql(tracked, nowIso) {
     `-- ${servers.length} servers, generated ${nowIso}.`,
   ];
   for (const s of servers) {
-    const vendorKeys = s.repoOwnerMatch === false ? [] : officialVendorsOf(s.name, s.repositoryUrl);
-    const tier = [1, 2, 3].includes(s.tier) ? s.tier : 3;
+    // Recompute from the stored repository URL too, so entries written before
+    // the repoOwnerMatch flag existed are still caught.
+    const mismatched = s.repoOwnerMatch === false || repoOwnerMismatch(s.name, s.repositoryUrl);
+    const vendorKeys = mismatched ? [] : officialVendorsOf(s.name, s.repositoryUrl);
+    let tier = [1, 2, 3].includes(s.tier) ? s.tier : 3;
+    // A stale tier 1 on a mismatched entry would give a non-official server
+    // the official monitoring priority. Demote it the way tierFor would.
+    if (tier === 1 && mismatched) {
+      const updated = Date.parse(s.updatedAt ?? "");
+      const nowMs = Date.parse(nowIso);
+      const fresh = Number.isFinite(updated) && Number.isFinite(nowMs) && nowMs - updated <= TIER2_MAX_AGE_DAYS * 24 * 3600_000;
+      tier = fresh && s.repositoryUrl && (s.title || s.description) && !isTestOrTemplateName(s.name) ? 2 : 3;
+    }
     const values = [
       s.name,
       slugs.get(s.name),

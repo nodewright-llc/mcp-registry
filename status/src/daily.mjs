@@ -268,7 +268,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
   const [metaRows, serverRows, remoteRows, remoteCount] = await Promise.all([
     db.prepare("SELECT key, value FROM meta WHERE key IN ('sync_updated_since', 'sync_cursor')").all(),
-    db.prepare("SELECT name, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, removed_at, meta_updated_at FROM servers").all(),
+    db.prepare("SELECT name, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, removed_at, meta_updated_at, tier FROM servers").all(),
     db.prepare("SELECT server_name, url FROM remotes").all(),
     db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
   ]);
@@ -280,6 +280,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   let remotesLeft = MAX_TRACKED_REMOTES - (remoteCount?.n ?? 0);
 
   const updates = [];
+  const tierDemotions = [];
   const newRemotes = [];
   let pages = 0;
   let done = false;
@@ -302,6 +303,13 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
           removed_at: removedAt,
           meta_updated_at: new Date(nowMs).toISOString(),
         });
+      }
+      // Tier 1 is the official monitoring tier. A server whose repository now
+      // belongs to a different GitHub owner is no longer official, so it
+      // loses tier 1 and takes the tier discovery would give it (2 or 3).
+      if (current.tier === 1 && m.repoOwnerMatch === false) {
+        const tier = tierFor(item, nowMs);
+        tierDemotions.push({ name, tier: tier === 2 ? 2 : 3 });
       }
       if (!m.deleted) {
         for (const r of m.remotes) {
@@ -327,6 +335,12 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
 
   const statements = [];
   if (updates.length) statements.push(db.prepare(UPDATE_META_SQL).bind(JSON.stringify(updates)));
+  if (tierDemotions.length) {
+    statements.push(
+      db.prepare(`UPDATE servers SET tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name') AND servers.tier = 1`)
+        .bind(JSON.stringify(tierDemotions)),
+    );
+  }
   // INSERT OR IGNORE: remotes already tracked (same server and URL) are untouched.
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
   statements.push(
