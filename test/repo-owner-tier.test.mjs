@@ -89,3 +89,20 @@ test("seed SQL demotes a stale tier 1 tracked entry whose repository owner misma
   assert.notEqual(tierOf("io.github.acme/tools"), "1", "flagged stale tier 1 must be demoted");
   assert.equal(tierOf(matchingName), "1", "matching tier 1 stays tier 1");
 });
+
+test("daily job reclassifies stored mismatches even when the registry sync returns no updates", { skip }, async () => {
+  const { runDaily } = await import("../status/src/daily.mjs");
+  const d = createFakeD1(sqlite);
+  insertTier1(d, mismatchedName, "nw--mcp-registry", "https://github.com/zorp/mcp-registry");
+  insertTier1(d, matchingName, "stripe-labs--agent-toolkit", "https://github.com/stripe-labs/agent-toolkit");
+  // Stored before this check existed: still marked official, tier 1.
+  d.raw.prepare("UPDATE servers SET vendor_keys = ',nodewright,' WHERE name = ?").run(mismatchedName);
+  await runDaily(d, { now: () => T0, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  const bad = d.raw.prepare("SELECT official, vendor_keys, tier FROM servers WHERE name = ?").get(mismatchedName);
+  assert.equal(bad.official, 0, "stored mismatch loses official");
+  assert.equal(bad.vendor_keys, "");
+  assert.notEqual(bad.tier, 1, "stored mismatch loses tier 1");
+  const good = d.raw.prepare("SELECT official, tier FROM servers WHERE name = ?").get(matchingName);
+  assert.equal(good.official, 1);
+  assert.equal(good.tier, 1);
+});

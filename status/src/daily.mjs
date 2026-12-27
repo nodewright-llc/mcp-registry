@@ -6,8 +6,8 @@
 // times, so <= 15 fetches).
 
 import { blockedReason } from "../../lib/health.mjs";
-import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, serverOf, toListRelease } from "./core-bridge.mjs";
-import { registryStatus, tierFor } from "./classify.mjs";
+import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, repoOwnerMismatch, serverOf, toListRelease } from "./core-bridge.mjs";
+import { registryStatus, tierFor, TIER2_MAX_AGE_DAYS } from "./classify.mjs";
 import {
   CHECKS_RETENTION_DAYS,
   DISCOVER_BACKFILL_MAX_PAGES,
@@ -581,6 +581,41 @@ async function pruneSecurityEvents(db, bucket, nowMs) {
   }
 }
 
+
+// The incremental sync only sees servers the registry reports as updated, so a
+// stored server whose repository owner differs from its namespace owner would
+// keep its official badge and tier 1 until its upstream metadata changes.
+// Re-check every stored row from its saved repository_url on each daily run.
+export async function reclassifyStoredOwnerMismatches(db, nowMs) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT s.name, s.repository_url, s.title, s.description, s.registry_updated_at, s.tier, s.official, s.vendor_keys,
+              EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = s.name) AS has_remotes
+       FROM servers s
+       WHERE s.name LIKE 'io.github.%' AND s.repository_url IS NOT NULL`,
+    )
+    .all();
+  const updates = [];
+  for (const row of results) {
+    if (!repoOwnerMismatch(row.name, row.repository_url)) continue;
+    let tier = row.tier;
+    if (tier === 1) {
+      const updated = Date.parse(row.registry_updated_at ?? "");
+      const fresh = Number.isFinite(updated) && nowMs - updated <= TIER2_MAX_AGE_DAYS * 24 * 3600_000;
+      const tier2 = row.has_remotes && fresh && row.repository_url && (row.title || row.description) && !isTestOrTemplateName(row.name);
+      tier = tier2 ? 2 : 3;
+    }
+    if (row.official !== 0 || row.vendor_keys !== "" || tier !== row.tier) updates.push({ name: row.name, tier });
+  }
+  if (updates.length) {
+    await db
+      .prepare(`UPDATE servers SET official = 0, vendor_keys = '', tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name')`)
+      .bind(JSON.stringify(updates))
+      .run();
+  }
+  return updates.length;
+}
+
 export async function runDaily(db, options = {}) {
   const nowMs = (options.now ?? (() => Date.now()))();
   let sync = null;
@@ -629,6 +664,7 @@ export async function runDaily(db, options = {}) {
       console.error("mcp-status: security archive failed:", err instanceof Error ? err.message : String(err));
     }
   }
+  await reclassifyStoredOwnerMismatches(db, nowMs);
   await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
