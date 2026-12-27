@@ -83,7 +83,7 @@ export function communityInstallStrip(details = "") {
 <p class="muted" style="margin:.2rem 0">Claude Code: <code>${esc(links.claudeCode)}</code></p>
 <p class="muted" style="margin:0 0 .2rem">Config: <code>${esc(links.json)}</code></p>`;
   if (details) {
-    return `<nav aria-label="Install NodeWright"><details id="install"><summary>Install NodeWright</summary>
+    return `<nav aria-label="Install NodeWright"><details id="nav-install"><summary>Install NodeWright</summary>
 ${commands}
 ${details}
 </details></nav>`;

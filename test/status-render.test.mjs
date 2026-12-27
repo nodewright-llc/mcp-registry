@@ -425,7 +425,7 @@ test("overview keeps one install disclosure, flat tabs and dotted table states",
   for (const label of ['aria-label="Install NodeWright"', "Add to Cursor", "Install in VS Code", "claude mcp add"]) {
     assert.equal(html.split(label).length - 1, 1, label);
   }
-  assert.match(html, /<details id="install">[\s\S]*Add custom connector[\s\S]*mcp-remote/);
+  assert.match(html, /<details id="nav-install">[\s\S]*Add custom connector[\s\S]*mcp-remote/);
   assert.match(html, /<td><span class="s s-degraded">Degraded<\/span><td>/);
   assert.match(html, /\.s::before\{[^}]*width:8px;height:8px/);
   assert.doesNotMatch(html, /(?:\.view-tabs|\.s\b)[^{}]*\{[^}]*border-radius:(?:9999?px|1rem)/);
@@ -450,4 +450,29 @@ test("secondary status pages start with inactive tabs and share the dark theme",
 test("breaking changes scroll within the overview", () => {
   const { html } = renderOverview({ servers: [server({ state: "up", breakingChange: true })], nowMs: NOW });
   assert.match(html, /Breaking tool-list changes<\/h2>\s*<div class="scroll"><table>[\s\S]*?<\/table><\/div>/);
+});
+
+test("detail pages have unique IDs and separate navigation and install targets", () => {
+  for (const html of [
+    page(), page({ opted_out: 1 }), renderAbout().html, renderCorrections().html,
+    renderVendorPage({ key: "stripe", servers: [server()], nowMs: NOW }).html,
+    renderNotFound(),
+  ]) {
+    const ids = Array.from(html.matchAll(/\sid="([^"]*)"/g), match => match[1]);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.match(html, /<section class="box" id="install">/);
+    assert.match(html, /<details id="nav-install">/);
+  }
+});
+
+test("About explains aggregate page views without cookies", () => {
+  const html = renderAbout().html;
+  assert.match(html, /Status pages use no cookies\. Cloudflare Web Analytics counts page views in aggregate without cookies, and we do not store personal data or raw IP addresses\./);
+  assert.doesNotMatch(html, /do not count visitors/i);
+});
+
+test("mobile Registry data wraps while compact tables stay on one line", () => {
+  const html = page();
+  assert.match(html, /<table class="kv"><tbody>\s*<tr><th>Registry name<\/th>/);
+  assert.match(html, /@media\(max-width:760px\)\{\s*\.detail \.scroll table:not\(\.kv\)\{min-width:max-content\}\s*\.detail \.scroll table:not\(\.kv\) td\{white-space:nowrap\}[^@]*?\.detail \.scroll \.kv td\{white-space:normal;overflow-wrap:anywhere\}/);
 });
