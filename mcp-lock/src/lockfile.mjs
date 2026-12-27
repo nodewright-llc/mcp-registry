@@ -30,10 +30,19 @@ export function toPinnedEntry(record) {
 }
 
 export function buildLockfile({ api, records, generatedAt = new Date().toISOString() }) {
-  const sorted = [...records].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  // Count how many records share each server id so multi-endpoint servers keep distinct keys
+  const counts = new Map();
+  for (const rec of records) {
+    counts.set(rec.id, (counts.get(rec.id) ?? 0) + 1);
+  }
+  const keyed = records.map((rec) => ({
+    key: (counts.get(rec.id) ?? 0) > 1 && rec.remote_url ? `${rec.id}#${rec.remote_url}` : rec.id,
+    entry: toPinnedEntry(rec),
+  }));
+  keyed.sort((a, b) => a.key.localeCompare(b.key));
   const servers = {};
-  for (const rec of sorted) {
-    servers[rec.id] = toPinnedEntry(rec);
+  for (const { key, entry } of keyed) {
+    servers[key] = entry;
   }
   return {
     lockfileVersion: LOCKFILE_VERSION,
@@ -59,7 +68,11 @@ export function validateLockfile(data, sourcePath = DEFAULT_LOCKFILE) {
   if (!data.servers || typeof data.servers !== "object" || Array.isArray(data.servers)) {
     throw new LockfileError(`Lockfile ${sourcePath} is missing a valid "servers" object.`);
   }
-  for (const [key, entry] of Object.entries(data.servers)) {
+  const entries = Object.entries(data.servers);
+  if (entries.length === 0) {
+    throw new LockfileError(`Lockfile ${sourcePath} contains no pinned servers. Run "mcp-lock init" first.`);
+  }
+  for (const [key, entry] of entries) {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
       throw new LockfileError(`Lockfile ${sourcePath} has a malformed server entry for "${key}".`);
     }

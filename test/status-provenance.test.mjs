@@ -17,10 +17,13 @@ async function req(db, path, { method = "GET", cache = null } = {}) {
   return { status: res.status, headers: res.headers, body: await res.text() };
 }
 
-test("parseProvenanceQuery and provenanceCacheSuffix validate and canonicalize queries", () => {
+test("parseProvenanceQuery and provenanceCacheSuffix validate, reject credentials, and canonicalize queries", () => {
   assert.equal(normalizeRemoteUrl("HTTPS://MCP.Stripe.COM/v1/"), "https://mcp.stripe.com/v1");
   assert.equal(normalizeRemoteUrl("javascript:alert(1)"), null);
   assert.equal(normalizeRemoteUrl("ftp://example.com"), null);
+  // Shift-left regression: reject URLs with embedded credentials
+  assert.equal(normalizeRemoteUrl("https://user:secret@mcp.stripe.com/v1"), null);
+  assert.equal(normalizeRemoteUrl("https://token@mcp.stripe.com/v1"), null);
 
   const missing = parseProvenanceQuery(new URL("https://mcp.nodewright.com/status/api/provenance.json"));
   assert.equal(missing.error, "missing_query");
@@ -58,7 +61,7 @@ function seedFixture(d) {
       ('com.stripe/mcp', 'com-stripe--mcp', 'Stripe MCP', 'Official Stripe MCP server', 'stripe.com', 1, ',stripe,', '1.2.0', 'https://github.com/stripe/agent-toolkit', 1, 0, '${now}'),
       ('io.github.alice/spoof', 'io-github-alice--spoof', 'Spoofed Server', 'Mismatched repo owner', 'github.com/alice', 1, '', '0.1.0', 'https://github.com/mallory/spoof', 3, 0, '${now}'),
       ('io.github.bob/opted-out', 'io-github-bob--opted-out', 'Opted Out', 'Opted out server', 'github.com/bob', 0, '', '0.1.0', 'https://github.com/bob/opted-out', 3, 1, '${now}'),
-      ('io.github.carol/host-oo', 'io-github-carol--host-oo', 'Host Opted Out', 'Host opt out', 'github.com/carol', 0, '', '0.1.0', 'https://github.com/carol/host-oo', 3, 0, '${now}');
+      ('io.github.carol/partial-oo', 'io-github-carol--partial-oo', 'Partial Opted Out', 'One host opted out, one visible', 'github.com/carol', 0, '', '0.1.0', 'https://github.com/carol/partial-oo', 3, 0, '${now}');
 
     INSERT INTO slug_aliases (old_slug, name) VALUES ('stripe-legacy', 'com.stripe/mcp');
     INSERT INTO optouts (host, added_at, note) VALUES ('blocked.example.com', '${now}', 'owner request');
@@ -68,7 +71,8 @@ function seedFixture(d) {
       (1, 'com.stripe/mcp', 'https://mcp.stripe.com', 'streamable-http', 'mcp.stripe.com', 'up', '${recent}', '${recent}', '${recent}', 200, 120, 'oauth', '${now}', '2025-03-26', 24, 'sha256:abc123', '${recent}', '[{"rule_id":"secret_pattern","severity":"high"}]', '${recent}'),
       (2, 'io.github.alice/spoof', 'https://spoof.example.com/mcp', 'streamable-http', 'spoof.example.com', 'up', '${recent}', '${recent}', '${recent}', 200, 95, 'none', '${now}', '2025-03-26', 3, 'sha256:def456', '${recent}', '[{"rule_id":"prompt_injection","severity":"high"}]', '${recent}'),
       (3, 'io.github.bob/opted-out', 'https://bob.example.com/mcp', 'streamable-http', 'bob.example.com', 'up', '${recent}', '${recent}', '${recent}', 200, 50, 'none', '${now}', '2025-03-26', 1, 'sha256:bob111', '${recent}', NULL, NULL),
-      (4, 'io.github.carol/host-oo', 'https://api.blocked.example.com/mcp', 'streamable-http', 'api.blocked.example.com', 'up', '${recent}', '${recent}', '${recent}', 200, 50, 'none', '${now}', '2025-03-26', 2, 'sha256:carol1', '${recent}', NULL, NULL);
+      (4, 'io.github.carol/partial-oo', 'https://api.blocked.example.com/mcp', 'streamable-http', 'api.blocked.example.com', 'up', '${recent}', '${recent}', '${recent}', 200, 50, 'none', '${now}', '2025-03-26', 2, 'sha256:carol1', '${recent}', NULL, NULL),
+      (5, 'io.github.carol/partial-oo', 'https://visible.carol.example.com/mcp', 'streamable-http', 'visible.carol.example.com', 'up', '${recent}', '${recent}', '${recent}', 200, 50, 'none', '${now}', '2025-03-26', 2, 'sha256:carol2', '${recent}', NULL, NULL);
 
     INSERT INTO tool_changes (id, remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count, fields_json)
     VALUES
@@ -86,7 +90,6 @@ test("GET /status/api/provenance.json supports server, slug, alias, url, and bat
   const d = createFakeD1(sqlite);
   seedFixture(d);
 
-  // 1. Lookup by server name
   const byName = await req(d, "/status/api/provenance.json?server=com.stripe/mcp");
   assert.equal(byName.status, 200);
   assert.equal(byName.headers.get("access-control-allow-origin"), "*");
@@ -109,21 +112,22 @@ test("GET /status/api/provenance.json supports server, slug, alias, url, and bat
   // Guardrail: zero private security-signal leakage anywhere in JSON body
   assert.doesNotMatch(byName.body, /security_flags|security_checked_at|security_events|secret_pattern|prompt_injection/i);
 
-  // 2. Lookup by slug and legacy alias
-  const bySlug = await req(d, "/status/api/provenance.json?server=com-stripe--mcp");
-  assert.equal(bySlug.status, 200);
-  assert.equal(JSON.parse(bySlug.body).server.id, "com.stripe/mcp");
+  // Lookup by slug and legacy alias
+  assert.equal(JSON.parse((await req(d, "/status/api/provenance.json?server=com-stripe--mcp")).body).server.id, "com.stripe/mcp");
+  assert.equal(JSON.parse((await req(d, "/status/api/provenance.json?server=stripe-legacy")).body).server.id, "com.stripe/mcp");
 
-  const byAlias = await req(d, "/status/api/provenance.json?server=stripe-legacy");
-  assert.equal(byAlias.status, 200);
-  assert.equal(JSON.parse(byAlias.body).server.id, "com.stripe/mcp");
-
-  // 3. Lookup by remote URL (trailing slash + uppercase host normalized)
+  // Lookup by remote URL (trailing slash + uppercase host normalized)
   const byUrl = await req(d, "/status/api/provenance.json?url=HTTPS://MCP.STRIPE.COM/");
   assert.equal(byUrl.status, 200);
   assert.equal(JSON.parse(byUrl.body).server.id, "com.stripe/mcp");
 
-  // 4. Repo-owner mismatch server: repo_owner_mismatch=true and official=false even if DB official=1
+  // Shift-left regression: partial host opt-out on ?url= returns opted_out instead of falling back to another remote
+  const partialOo = await req(d, "/status/api/provenance.json?url=https://api.blocked.example.com/mcp");
+  assert.equal(partialOo.status, 200);
+  assert.equal(JSON.parse(partialOo.body).server.opted_out, true);
+  assert.equal("remote_url" in JSON.parse(partialOo.body).server, false);
+
+  // Repo-owner mismatch server: repo_owner_mismatch=true and official=false even if DB official=1
   const spoof = await req(d, "/status/api/provenance.json?server=io.github.alice/spoof");
   assert.equal(spoof.status, 200);
   const spoofData = JSON.parse(spoof.body);
@@ -131,22 +135,28 @@ test("GET /status/api/provenance.json supports server, slug, alias, url, and bat
   assert.equal(spoofData.server.official, false);
   assert.doesNotMatch(spoof.body, /security_flags|prompt_injection/i);
 
-  // 5. Batch lookup with missing item and opted-out server
-  const batch = await req(d, "/status/api/provenance.json?servers=com.stripe/mcp,io.github.bob/opted-out,io.github.carol/host-oo,missing/server");
+  // Batch lookup with missing item and opted-out server
+  const batch = await req(d, "/status/api/provenance.json?servers=com.stripe/mcp,io.github.bob/opted-out,missing/server");
   assert.equal(batch.status, 200);
   const batchData = JSON.parse(batch.body);
-  assert.equal(batchData.servers.length, 3);
+  assert.equal(batchData.servers.length, 2);
   assert.deepEqual(batchData.not_found, ["missing/server"]);
   const bob = batchData.servers.find((s) => s.id === "io.github.bob/opted-out");
   assert.equal(bob.opted_out, true);
   assert.equal("schema_hash" in bob, false);
-  const carol = batchData.servers.find((s) => s.id === "io.github.carol/host-oo");
-  assert.equal(carol.opted_out, true);
 
-  // 6. Error handling & SQL injection safety
+  // Shift-left regression: 404 never echoes raw query/URL and URL 404 is no-store; credentials in ?url= return 400
+  const credUrl = await req(d, "/status/api/provenance.json?url=https://user:topsecret@mcp.stripe.com");
+  assert.equal(credUrl.status, 400);
+  assert.doesNotMatch(credUrl.body, /topsecret/);
+
+  const missUrl = await req(d, "/status/api/provenance.json?url=https://unknown.example.com/secret-path");
+  assert.equal(missUrl.status, 404);
+  assert.equal(missUrl.headers.get("cache-control"), "no-store");
+  assert.doesNotMatch(missUrl.body, /secret-path/);
+
   assert.equal((await req(d, "/status/api/provenance.json")).status, 400);
   assert.equal((await req(d, "/status/api/provenance.json?url=javascript:alert(1)")).status, 400);
-  assert.equal((await req(d, "/status/api/provenance.json?server=does-not-exist")).status, 404);
   assert.equal((await req(d, "/status/api/provenance.json?server=' OR '1'='1")).status, 404);
   const preflight = await req(d, "/status/api/provenance.json", { method: "OPTIONS" });
   assert.equal(preflight.status, 204);

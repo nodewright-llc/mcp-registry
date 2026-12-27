@@ -3,7 +3,44 @@
 import { normalizeUrl } from "./discover.mjs";
 
 function normUrl(v) {
-  return typeof v === "string" ? normalizeUrl(v) ?? v.trim() : null;
+  return typeof v === "string" ? normalizeUrl(v) ?? v.trim().replace(/\/+$/, "").toLowerCase() : null;
+}
+
+export function selectLiveEndpoint(live, pinnedRemoteUrl) {
+  const remotes = Array.isArray(live?.remotes) ? live.remotes : [];
+  const pinnedNorm = normUrl(pinnedRemoteUrl);
+  if (pinnedNorm && remotes.length > 0) {
+    const exact = remotes.find((r) => normUrl(r?.url) === pinnedNorm);
+    if (exact) {
+      return {
+        matched: true,
+        remote_url: exact.url,
+        auth_mode: exact.auth_mode ?? null,
+        tool_count: typeof exact.tool_count === "number" ? exact.tool_count : null,
+        schema_hash: exact.schema_hash ?? null,
+        spec_version: exact.spec_version ?? null,
+        observed_at: exact.tools_checked_at ?? exact.last_checked_at ?? live.observed_at ?? null,
+      };
+    }
+    return {
+      matched: false,
+      remote_url: live.remote_url ?? remotes[0]?.url ?? null,
+      auth_mode: live.auth_mode ?? null,
+      tool_count: typeof live.tool_count === "number" ? live.tool_count : null,
+      schema_hash: live.schema_hash ?? null,
+      spec_version: live.spec_version ?? null,
+      observed_at: live.observed_at ?? null,
+    };
+  }
+  return {
+    matched: normUrl(pinnedRemoteUrl) === normUrl(live?.remote_url),
+    remote_url: live?.remote_url ?? null,
+    auth_mode: live?.auth_mode ?? null,
+    tool_count: typeof live?.tool_count === "number" ? live.tool_count : null,
+    schema_hash: live?.schema_hash ?? null,
+    spec_version: live?.spec_version ?? null,
+    observed_at: live?.observed_at ?? null,
+  };
 }
 
 export function compareServer(pinned, live) {
@@ -18,7 +55,7 @@ export function compareServer(pinned, live) {
       live: null,
       message: `Server "${pinned.id}" was not found in the provenance API.`,
     });
-    return { id: pinned.id, ok: false, drifts };
+    return { id: pinned.id, remote_url: pinned.remote_url ?? null, ok: false, drifts };
   }
 
   if (live.opted_out) {
@@ -30,8 +67,10 @@ export function compareServer(pinned, live) {
       live: true,
       message: `Server "${pinned.id}" opted out of monitoring and cannot be verified.`,
     });
-    return { id: pinned.id, ok: false, drifts };
+    return { id: pinned.id, remote_url: pinned.remote_url ?? null, ok: false, drifts };
   }
+
+  const endpoint = selectLiveEndpoint(live, pinned.remote_url);
 
   if (live.repo_owner_mismatch) {
     drifts.push({
@@ -66,53 +105,54 @@ export function compareServer(pinned, live) {
     });
   }
 
-  if (normUrl(pinned.remote_url) !== normUrl(live.remote_url)) {
+  if (!endpoint.matched) {
     drifts.push({
       field: "remote_url",
       code: "remote_url_changed",
       severity: "high",
       pinned: pinned.remote_url ?? null,
-      live: live.remote_url ?? null,
-      message: `Remote URL changed from ${pinned.remote_url ?? "none"} to ${live.remote_url ?? "none"}.`,
+      live: endpoint.remote_url ?? null,
+      message: `Remote URL changed from ${pinned.remote_url ?? "none"} to ${endpoint.remote_url ?? "none"}.`,
     });
   }
 
-  if ((pinned.schema_hash ?? null) !== (live.schema_hash ?? null)) {
+  if ((pinned.schema_hash ?? null) !== (endpoint.schema_hash ?? null)) {
     drifts.push({
       field: "schema_hash",
       code: "schema_hash_changed",
       severity: "high",
       pinned: pinned.schema_hash ?? null,
-      live: live.schema_hash ?? null,
-      message: `Tool schema hash changed from ${pinned.schema_hash ?? "none"} to ${live.schema_hash ?? "none"}.`,
+      live: endpoint.schema_hash ?? null,
+      message: `Tool schema hash changed from ${pinned.schema_hash ?? "none"} to ${endpoint.schema_hash ?? "none"}.`,
     });
   }
 
-  if ((pinned.tool_count ?? null) !== (live.tool_count ?? null)) {
+  if ((pinned.tool_count ?? null) !== (endpoint.tool_count ?? null)) {
     drifts.push({
       field: "tool_count",
       code: "tool_count_changed",
       severity: "medium",
       pinned: pinned.tool_count ?? null,
-      live: live.tool_count ?? null,
-      message: `Tool count changed from ${pinned.tool_count ?? "unknown"} to ${live.tool_count ?? "unknown"}.`,
+      live: endpoint.tool_count ?? null,
+      message: `Tool count changed from ${pinned.tool_count ?? "unknown"} to ${endpoint.tool_count ?? "unknown"}.`,
     });
   }
 
-  if ((pinned.auth_mode ?? null) !== (live.auth_mode ?? null)) {
+  if ((pinned.auth_mode ?? null) !== (endpoint.auth_mode ?? null)) {
     drifts.push({
       field: "auth_mode",
       code: "auth_mode_changed",
       severity: "high",
       pinned: pinned.auth_mode ?? null,
-      live: live.auth_mode ?? null,
-      message: `Auth mode changed from ${pinned.auth_mode ?? "none"} to ${live.auth_mode ?? "none"}.`,
+      live: endpoint.auth_mode ?? null,
+      message: `Auth mode changed from ${pinned.auth_mode ?? "none"} to ${endpoint.auth_mode ?? "none"}.`,
     });
   }
 
   return {
     id: pinned.id,
     slug: pinned.slug,
+    remote_url: pinned.remote_url ?? null,
     ok: drifts.length === 0,
     drifts,
     recent_changes: Array.isArray(live.recent_changes) ? live.recent_changes.slice(0, 5) : [],
@@ -149,10 +189,11 @@ export function compareLockfile(lockfile, liveByKey) {
 export function formatCheckReport(report) {
   const lines = [];
   for (const item of report.results) {
+    const label = item.remote_url ? `${item.id} (${item.remote_url})` : item.id;
     if (item.ok) {
-      lines.push(`OK    ${item.id}`);
+      lines.push(`OK    ${label}`);
     } else {
-      lines.push(`DRIFT ${item.id}`);
+      lines.push(`DRIFT ${label}`);
       for (const d of item.drifts) {
         lines.push(`  [${d.severity.toUpperCase()}] ${d.message}`);
       }

@@ -22,6 +22,7 @@ export function normalizeRemoteUrl(raw) {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
     parsed.hash = "";
     const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
     return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
@@ -62,9 +63,9 @@ export function parseProvenanceQuery(url) {
   if (urlRaw !== null) {
     const normalizedUrl = normalizeRemoteUrl(urlRaw);
     if (!normalizedUrl) {
-      return { error: "invalid_url", status: 400, message: "Provide a valid http or https remote URL." };
+      return { error: "invalid_url", status: 400, message: "Provide a valid http or https remote URL without embedded credentials." };
     }
-    return { mode: "url", query: urlRaw.trim(), normalizedUrl };
+    return { mode: "url", query: normalizedUrl, normalizedUrl };
   }
 
   const rawParts = serversRaw.split(",").map((s) => s.trim()).filter(Boolean);
@@ -208,7 +209,7 @@ async function resolveServerByUrl(db, normalizedUrl) {
   const { results = [] } = await db
     .prepare(
       `SELECT s.name, s.slug, s.title, s.publisher, s.official, s.version, s.repository_url,
-              s.registry_updated_at, s.tier, s.opted_out, r.url AS matched_url
+              s.registry_updated_at, s.tier, s.opted_out, r.url AS matched_url, r.host AS matched_host
        FROM remotes r
        JOIN servers s ON s.name = r.server_name
        WHERE lower(r.host) = ?1 AND s.removed_at IS NULL
@@ -219,8 +220,8 @@ async function resolveServerByUrl(db, normalizedUrl) {
 
   for (const row of results) {
     if (normalizeRemoteUrl(row.matched_url) === normalizedUrl) {
-      const { matched_url, ...server } = row;
-      return { server, matchedUrl: matched_url };
+      const { matched_url, matched_host, ...server } = row;
+      return { server, matchedUrl: matched_url, matchedHost: matched_host };
     }
   }
   return null;
@@ -251,16 +252,23 @@ async function loadRecentChangesForServers(db, serverNames, optouts, hasToolWatc
   try {
     const { results = [] } = await db
       .prepare(
-        `SELECT c.server_name, c.seen_at, c.spec_version, c.change_type, c.tool_name,
-                c.tool_hash, c.previous_hash, c.list_hash, c.previous_list_hash,
-                c.tool_count, c.fields_json, r.host
-         FROM tool_changes c
-         JOIN remotes r ON r.id = c.remote_id
-         WHERE c.server_name IN (SELECT value FROM json_each(?1))
-         ORDER BY c.seen_at DESC, c.id DESC
-         LIMIT ?2`,
+        `WITH ranked AS (
+           SELECT c.server_name, c.seen_at, c.spec_version, c.change_type, c.tool_name,
+                  c.tool_hash, c.previous_hash, c.list_hash, c.previous_list_hash,
+                  c.tool_count, c.fields_json, r.host,
+                  ROW_NUMBER() OVER (PARTITION BY c.server_name ORDER BY c.seen_at DESC, c.id DESC) AS rn
+           FROM tool_changes c
+           JOIN remotes r ON r.id = c.remote_id
+           WHERE c.server_name IN (SELECT value FROM json_each(?1))
+         )
+         SELECT server_name, seen_at, spec_version, change_type, tool_name,
+                tool_hash, previous_hash, list_hash, previous_list_hash,
+                tool_count, fields_json, host
+         FROM ranked
+         WHERE rn <= ?2
+         ORDER BY server_name, rn`,
       )
-      .bind(JSON.stringify(serverNames), Math.min(1000, serverNames.length * PROVENANCE_MAX_CHANGES))
+      .bind(JSON.stringify(serverNames), PROVENANCE_MAX_CHANGES)
       .all();
 
     for (const row of results) {
@@ -286,12 +294,12 @@ async function loadRecentChangesForServers(db, serverNames, optouts, hasToolWatc
   return byServer;
 }
 
-function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, preferredUrl = null) {
+function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, preferredUrl = null, forceOptedOut = false) {
   const all = rawRemotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
   const visible = all.filter((r) => !isOptedOut(r.host, optouts));
   const hostOptedOut = all.length > 0 && visible.length === 0;
 
-  if (server.opted_out || hostOptedOut) {
+  if (forceOptedOut || server.opted_out || hostOptedOut) {
     return {
       id: server.name,
       slug: server.slug,
@@ -360,7 +368,7 @@ export async function queryProvenance(db, parsed, nowMs) {
   if (parsed.mode === "server") {
     const server = await resolveServerByIdentifier(db, parsed.query);
     if (!server) {
-      return { status: 404, maxAge: 60, body: { error: "not_found", query: parsed.query } };
+      return { status: 404, maxAge: 60, body: { error: "not_found" } };
     }
     const [remotesMap, changesMap] = await Promise.all([
       loadRemotesForServers(db, [server.name], hasToolWatch),
@@ -388,12 +396,15 @@ export async function queryProvenance(db, parsed, nowMs) {
   if (parsed.mode === "url") {
     const found = await resolveServerByUrl(db, parsed.normalizedUrl);
     if (!found) {
-      return { status: 404, maxAge: 60, body: { error: "not_found", query: parsed.query } };
+      return { status: 404, maxAge: 0, body: { error: "not_found" } };
     }
-    const [remotesMap, changesMap] = await Promise.all([
-      loadRemotesForServers(db, [found.server.name], hasToolWatch),
-      loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch),
-    ]);
+    const matchedOptedOut = isOptedOut(found.matchedHost, optouts);
+    const [remotesMap, changesMap] = matchedOptedOut
+      ? [new Map(), new Map()]
+      : await Promise.all([
+          loadRemotesForServers(db, [found.server.name], hasToolWatch),
+          loadRecentChangesForServers(db, [found.server.name], optouts, hasToolWatch),
+        ]);
     const record = serializeProvenance(
       found.server,
       remotesMap.get(found.server.name) ?? [],
@@ -401,6 +412,7 @@ export async function queryProvenance(db, parsed, nowMs) {
       optouts,
       nowMs,
       found.matchedUrl,
+      matchedOptedOut,
     );
     return {
       status: 200,

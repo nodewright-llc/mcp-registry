@@ -10,19 +10,75 @@ export const DEFAULT_CONFIG_PATHS = [
   "claude_desktop_config.json",
 ];
 
-export function normalizeUrl(raw) {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-    parsed.hash = "";
-    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}${parsed.search}`;
-  } catch {
-    return null;
+function isPrivateOrLocalHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".lan")
+  ) {
+    return true;
   }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  if (/^(fc|fd|fe80)/i.test(host) && host.includes(":")) return true;
+  return false;
+}
+
+export function redactUrl(raw) {
+  try {
+    const parsed = new URL(String(raw).trim());
+    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`;
+  } catch {
+    return "<invalid-url>";
+  }
+}
+
+export function validatePublicRemoteUrl(raw) {
+  if (typeof raw !== "string") return { ok: false, reason: "URL must be a string" };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, reason: "URL is empty" };
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: "URL is malformed" };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    return { ok: false, reason: "URL must use http or https" };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "URL contains embedded credentials and will not be sent to the provenance API" };
+  }
+  if (parsed.search) {
+    return { ok: false, reason: "URL contains query parameters (possible tokens) and will not be sent to the provenance API" };
+  }
+  if (isPrivateOrLocalHost(parsed.hostname)) {
+    return { ok: false, reason: "URL points to a local or private network address and will not be sent to the provenance API" };
+  }
+  parsed.hash = "";
+  const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+  return {
+    ok: true,
+    normalizedUrl: `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`,
+  };
+}
+
+export function normalizeUrl(raw) {
+  const check = validatePublicRemoteUrl(raw);
+  return check.ok ? check.normalizedUrl : null;
 }
 
 export function extractRemoteEntriesFromConfig(configObj, sourcePath = "<config>") {
@@ -33,6 +89,7 @@ export function extractRemoteEntriesFromConfig(configObj, sourcePath = "<config>
     (c) => c && typeof c === "object" && !Array.isArray(c),
   );
   const found = [];
+  const skipped = [];
   for (const map of containers) {
     for (const [alias, entry] of Object.entries(map)) {
       if (!entry || typeof entry !== "object") continue;
@@ -45,23 +102,27 @@ export function extractRemoteEntriesFromConfig(configObj, sourcePath = "<config>
               ? entry.remote.url
               : null;
       if (!rawUrl) continue;
-      const normalized = normalizeUrl(rawUrl);
-      if (!normalized) continue;
+      const check = validatePublicRemoteUrl(rawUrl);
+      if (!check.ok) {
+        skipped.push({ alias, redactedUrl: redactUrl(rawUrl), reason: check.reason, source: sourcePath });
+        continue;
+      }
       found.push({
         alias,
-        url: rawUrl.trim(),
-        normalizedUrl: normalized,
+        url: check.normalizedUrl,
+        normalizedUrl: check.normalizedUrl,
         source: sourcePath,
       });
     }
   }
-  return found;
+  return { found, skipped };
 }
 
 export function discoverFromConfigs({ cwd = process.cwd(), configPaths = [] } = {}) {
   const explicit = configPaths.length > 0;
   const candidates = explicit ? configPaths : DEFAULT_CONFIG_PATHS;
   const entries = [];
+  const skipped = [];
   const seenUrls = new Set();
   const scannedFiles = [];
 
@@ -80,12 +141,14 @@ export function discoverFromConfigs({ cwd = process.cwd(), configPaths = [] } = 
       throw new Error(`Failed to parse JSON in ${rel}: ${err instanceof Error ? err.message : String(err)}`);
     }
     scannedFiles.push(rel);
-    for (const item of extractRemoteEntriesFromConfig(parsed, rel)) {
+    const extracted = extractRemoteEntriesFromConfig(parsed, rel);
+    skipped.push(...extracted.skipped);
+    for (const item of extracted.found) {
       if (!seenUrls.has(item.normalizedUrl)) {
         seenUrls.add(item.normalizedUrl);
         entries.push(item);
       }
     }
   }
-  return { entries, scannedFiles };
+  return { entries, skipped, scannedFiles };
 }

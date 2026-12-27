@@ -13,8 +13,8 @@ import {
   fetchProvenanceByUrl,
   normalizeApiBase,
 } from "./api.mjs";
-import { compareLockfile, formatCheckReport } from "./diff.mjs";
-import { discoverFromConfigs } from "./discover.mjs";
+import { compareLockfile, formatCheckReport, selectLiveEndpoint } from "./diff.mjs";
+import { discoverFromConfigs, redactUrl } from "./discover.mjs";
 import {
   DEFAULT_LOCKFILE,
   LockfileError,
@@ -86,7 +86,10 @@ export function parseArgs(argv) {
       else if (token === "--server") flags.servers.push(value);
       else if (token === "--url") flags.urls.push(value);
       else if (token === "--lockfile") flags.lockfile = value;
-      else if (token === "--api") { flags.api = value; flags.apiExplicit = true; }
+      else if (token === "--api") {
+        flags.api = value;
+        flags.apiExplicit = true;
+      }
     } else {
       throw new UsageError(`Unknown option: ${token}. Run "mcp-lock --help" for usage.`);
     }
@@ -126,40 +129,61 @@ export async function runCli(argv, io = {}) {
       const shouldScanConfigs = flags.configs.length > 0 || (flags.servers.length === 0 && flags.urls.length === 0);
       const discovered = shouldScanConfigs
         ? discoverFromConfigs({ cwd, configPaths: flags.configs })
-        : { entries: [], scannedFiles: [] };
+        : { entries: [], skipped: [], scannedFiles: [] };
+
+      for (const s of discovered.skipped) {
+        if (!flags.json) {
+          stderr(`Warning: skipped "${s.alias}" (${s.redactedUrl}) from ${s.source}: ${s.reason}`);
+        }
+      }
 
       const urlsToLookup = [...new Set([...discovered.entries.map((e) => e.url), ...flags.urls])];
       const serversToLookup = [...new Set(flags.servers)];
 
       if (urlsToLookup.length === 0 && serversToLookup.length === 0) {
         throw new UsageError(
-          "No remote MCP servers found. Pass --config <path>, --server <id-or-slug>, or --url <remote-url>.",
+          "No safe public remote MCP servers found. Pass --config <path>, --server <id-or-slug>, or --url <remote-url>.",
         );
       }
 
-      const recordsById = new Map();
+      const recordsByKey = new Map();
       const missing = [];
 
       if (serversToLookup.length > 0) {
         const batch = await fetchProvenanceBatch(apiBase, serversToLookup, { fetchImpl });
+        const notFoundLower = new Set(batch.notFound.map((x) => x.toLowerCase()));
         for (const id of serversToLookup) {
-          const found = batch.matched.get(id.toLowerCase());
-          if (found) recordsById.set(found.id, found);
-          else missing.push(id);
+          let found = batch.matched.get(id.toLowerCase()) ?? null;
+          // Handle historical slug aliases that resolved on the Worker under their canonical id/slug
+          if (!found && !notFoundLower.has(id.toLowerCase())) {
+            found = await fetchProvenanceByServer(apiBase, id, { fetchImpl });
+          }
+          if (!found) {
+            missing.push(id);
+          } else if (found.opted_out) {
+            throw new UsageError(`Cannot pin server "${found.id}": the owner opted out of monitoring.`);
+          } else {
+            recordsByKey.set(`${found.id}#${found.remote_url ?? ""}`, found);
+          }
         }
       }
 
       for (const remoteUrl of urlsToLookup) {
         const found = await fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl });
-        if (found) recordsById.set(found.id, found);
-        else missing.push(remoteUrl);
+        if (!found) {
+          missing.push(redactUrl(remoteUrl));
+        } else if (found.opted_out) {
+          throw new UsageError(`Cannot pin server "${found.id}" (${redactUrl(remoteUrl)}): the owner opted out of monitoring.`);
+        } else {
+          recordsByKey.set(`${found.id}#${found.remote_url ?? ""}`, found);
+        }
       }
 
-      if (recordsById.size === 0) {
+      if (recordsByKey.size === 0) {
         throw new UsageError(`None of the requested servers were found in the provenance API: ${missing.join(", ")}`);
       }
 
-      const records = [...recordsById.values()];
+      const records = [...recordsByKey.values()];
       const lockfile = buildLockfile({ api: apiBase, records });
       writeLockfile(lockPath, lockfile);
 
@@ -171,6 +195,7 @@ export async function runCli(argv, io = {}) {
               lockfile: flags.lockfile,
               pinned: records.length,
               missing,
+              skipped: discovered.skipped,
               warnings: mismatches.map((id) => `repo_owner_mismatch:${id}`),
             },
             null,
@@ -192,8 +217,8 @@ export async function runCli(argv, io = {}) {
     if (command === "check") {
       const lockfile = readLockfile(lockPath);
       const effectiveApi = flags.apiExplicit || !lockfile.api ? apiBase : normalizeApiBase(lockfile.api);
-      const ids = Object.values(lockfile.servers).map((s) => s.id);
-      const { matched } = ids.length > 0 ? await fetchProvenanceBatch(effectiveApi, ids, { fetchImpl }) : { matched: new Map() };
+      const ids = [...new Set(Object.values(lockfile.servers).map((s) => s.id))];
+      const { matched } = await fetchProvenanceBatch(effectiveApi, ids, { fetchImpl });
       const report = compareLockfile(lockfile, matched);
 
       if (flags.json) {
@@ -207,16 +232,30 @@ export async function runCli(argv, io = {}) {
     if (command === "update") {
       const existing = readLockfile(lockPath);
       const effectiveApi = flags.apiExplicit || !existing.api ? apiBase : normalizeApiBase(existing.api);
-      const ids = Object.values(existing.servers).map((s) => s.id);
-      const { matched } = ids.length > 0 ? await fetchProvenanceBatch(effectiveApi, ids, { fetchImpl }) : { matched: new Map() };
+      const ids = [...new Set(Object.values(existing.servers).map((s) => s.id))];
+      const { matched } = await fetchProvenanceBatch(effectiveApi, ids, { fetchImpl });
 
       const updatedRecords = [];
       const missing = [];
       for (const pinned of Object.values(existing.servers)) {
         const live = matched.get(pinned.id.toLowerCase()) ?? matched.get(pinned.slug.toLowerCase());
-        if (live?.opted_out) throw new ApiError(`Cannot update lockfile: server "${pinned.id}" opted out of monitoring.`);
-        if (live) updatedRecords.push(live);
-        else missing.push(pinned.id);
+        if (!live) {
+          missing.push(pinned.id);
+          continue;
+        }
+        if (live.opted_out) {
+          throw new ApiError(`Cannot update lockfile: server "${pinned.id}" opted out of monitoring.`);
+        }
+        const endpoint = selectLiveEndpoint(live, pinned.remote_url);
+        updatedRecords.push({
+          ...live,
+          remote_url: endpoint.remote_url,
+          auth_mode: endpoint.auth_mode,
+          tool_count: endpoint.tool_count,
+          schema_hash: endpoint.schema_hash,
+          spec_version: endpoint.spec_version,
+          observed_at: endpoint.observed_at,
+        });
       }
 
       if (missing.length > 0) {

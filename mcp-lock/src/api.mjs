@@ -1,6 +1,8 @@
 // HTTP client for the NodeWright MCP provenance API (/status/api/provenance.json).
 // Uses Node 18+ built-in fetch with zero external dependencies.
 
+import { redactUrl, validatePublicRemoteUrl } from "./discover.mjs";
+
 export const DEFAULT_API_BASE = "https://mcp.nodewright.com";
 const REQUEST_TIMEOUT_MS = 15_000;
 const BATCH_SIZE = 50;
@@ -19,15 +21,19 @@ export function normalizeApiBase(raw) {
   try {
     parsed = new URL(value);
   } catch {
-    throw new ApiError(`Invalid API base URL: ${raw}`);
+    throw new ApiError(`Invalid API base URL: ${redactUrl(raw)}`);
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new ApiError(`API base URL must use http or https: ${raw}`);
+    throw new ApiError(`API base URL must use http or https: ${redactUrl(raw)}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new ApiError("API base URL must not contain embedded credentials.");
   }
   return value;
 }
 
 async function fetchJson(url, fetchImpl = globalThis.fetch) {
+  const safeDisplay = redactUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -44,15 +50,15 @@ async function fetchJson(url, fetchImpl = globalThis.fetch) {
     try {
       data = text ? JSON.parse(text) : null;
     } catch {
-      throw new ApiError(`Invalid JSON response from ${url} (HTTP ${res.status})`, { status: res.status });
+      throw new ApiError(`Invalid JSON response from ${safeDisplay} (HTTP ${res.status})`, { status: res.status });
     }
     return { status: res.status, ok: res.ok, data };
   } catch (err) {
     if (err instanceof ApiError) throw err;
     if (err?.name === "AbortError") {
-      throw new ApiError(`Request timed out after ${REQUEST_TIMEOUT_MS}ms: ${url}`);
+      throw new ApiError(`Request timed out after ${REQUEST_TIMEOUT_MS}ms: ${safeDisplay}`);
     }
-    throw new ApiError(`Network error requesting ${url}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new ApiError(`Network error requesting ${safeDisplay}: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     clearTimeout(timer);
   }
@@ -71,13 +77,17 @@ export async function fetchProvenanceByServer(apiBase, serverId, { fetchImpl } =
 }
 
 export async function fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl } = {}) {
+  const check = validatePublicRemoteUrl(remoteUrl);
+  if (!check.ok) {
+    throw new ApiError(`Refusing to query unsafe remote URL (${redactUrl(remoteUrl)}): ${check.reason}`);
+  }
   const base = normalizeApiBase(apiBase);
-  const endpoint = `${base}/status/api/provenance.json?url=${encodeURIComponent(remoteUrl)}`;
+  const endpoint = `${base}/status/api/provenance.json?url=${encodeURIComponent(check.normalizedUrl)}`;
   const res = await fetchJson(endpoint, fetchImpl);
   if (res.status === 404) return null;
   if (!res.ok) {
     const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-    throw new ApiError(`Provenance API error for URL "${remoteUrl}": ${msg}`, { status: res.status });
+    throw new ApiError(`Provenance API error for URL "${check.normalizedUrl}": ${msg}`, { status: res.status });
   }
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }
