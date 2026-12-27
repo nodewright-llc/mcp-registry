@@ -90,13 +90,14 @@ const unreachable = () => {
 test("migrations create every table and index", { skip }, () => {
   const d = db();
   const names = d.raw.prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => `${r.type}:${r.name}`);
-  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "table:state_transitions", "index:remotes_due", "index:remotes_server", "index:runs_started", "index:idx_state_transitions_remote_time", "index:idx_state_transitions_time"]) {
+  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "table:state_transitions", "index:remotes_due", "index:remotes_server", "index:runs_started", "index:idx_checks_checked_at", "index:idx_state_transitions_remote_time", "index:idx_state_transitions_time"]) {
     assert.ok(names.includes(want), want);
   }
   const dailyCols = d.raw.prepare("PRAGMA table_info(daily)").all().map((c) => c.name);
   for (const col of ["auth_fail", "timeout", "http_5xx", "other_fail", "p95_latency_ms"]) {
     assert.ok(dailyCols.includes(col), col);
   }
+  assert.equal(d.raw.prepare("PRAGMA table_info(state_transitions)").all().find((c) => c.name === "remote_id").type, "INTEGER");
   assert.ok(migrationFiles().every((f) => /^\d{4}_/.test(f.name)));
 });
 
@@ -2237,12 +2238,12 @@ test("daily opt-out cleanup matches underscore hosts literally", { skip }, async
     .prepare(
       "INSERT INTO state_transitions (remote_id, server_name, from_state, to_state, changed_at) VALUES (?, ?, 'unknown', 'up', ?)",
     )
-    .run(String(ids["hide/under"]), "hide/under", iso(T0));
+    .run(ids["hide/under"], "hide/under", iso(T0));
   d.raw
     .prepare(
       "INSERT INTO state_transitions (remote_id, server_name, from_state, to_state, changed_at) VALUES (?, ?, 'unknown', 'up', ?)",
     )
-    .run(String(ids["keep/plain"]), "keep/plain", iso(T0));
+    .run(ids["keep/plain"], "keep/plain", iso(T0));
   await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'hide/under'").get().n, 0);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'keep/plain'").get().n, 1);
@@ -2451,18 +2452,34 @@ test("an expired lease fences out the earlier run even if it finishes first", { 
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
 });
 
-function mockArchiveBucket({ fail = false } = {}) {
+async function readArchiveBody(body) {
+  if (body && typeof body.getReader === "function") {
+    return new Uint8Array(await new Response(body).arrayBuffer());
+  }
+  if (body instanceof Uint8Array) return body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  return new Uint8Array(body);
+}
+
+function mockArchiveBucket({ fail = false, putNull = false, seed = null } = {}) {
   const store = new Map();
+  const puts = [];
+  if (seed) store.set(seed.key, seed);
   return {
     store,
+    puts,
     async head(key) {
-      return store.has(key) ? { key, size: store.get(key).byteLength } : null;
+      const row = store.get(key);
+      if (!row) return null;
+      return { key, size: row.size ?? row.bytes?.byteLength ?? 0, customMetadata: row.customMetadata ?? {} };
     },
-    async put(key, body) {
+    async put(key, body, opts = {}) {
+      puts.push(key);
       if (fail) throw new Error("r2 put failed");
-      const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
-      store.set(key, bytes);
-      return { key };
+      if (putNull) return null;
+      const bytes = await readArchiveBody(body);
+      store.set(key, { bytes, size: bytes.byteLength, customMetadata: opts.customMetadata ?? {} });
+      return { key, size: bytes.byteLength };
     },
   };
 }
@@ -2518,7 +2535,7 @@ test("state_transitions record changes, stay idempotent, persist, and purge on l
   const oldAt = iso(T0 - 120 * 24 * HOUR);
   d.raw
     .prepare("INSERT INTO state_transitions (remote_id, server_name, from_state, to_state, changed_at) VALUES (?, 'tr/live', 'up', 'degraded', ?)")
-    .run(String(live.id), oldAt);
+    .run(live.id, oldAt);
   d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('my_host.example', ?), ('my%host.example', ?)").run(iso(T0), iso(T0));
   await d.batch(maintenanceStatements(d, T0 + 3 * HOUR));
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/live' AND changed_at = ?").get(oldAt).n, 1);
@@ -2539,7 +2556,7 @@ test("R2 archive writes gzipped NDJSON, prunes only after success, and keeps che
   insert.run(`${oldDay}T02:00:00.000Z`, "timeout", null, 4000, 0, null, null, null);
   insert.run(`${recentDay}T03:00:00.000Z`, "oauth", 401, 50, 1, null, null, null);
   const expectedOld = d.raw
-    .prepare("SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash FROM checks WHERE checked_at >= ? AND checked_at < ? ORDER BY remote_id, checked_at")
+    .prepare("SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash FROM checks WHERE checked_at >= ? AND checked_at < ? ORDER BY checked_at, remote_id")
     .all(`${oldDay}T00:00:00.000Z`, "2026-11-11T00:00:00.000Z")
     .map((r) => ({ ...r }));
 
@@ -2548,17 +2565,82 @@ test("R2 archive writes gzipped NDJSON, prunes only after success, and keeps che
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(`${oldDay}T23:59:59.000Z`).n, 2);
   assert.equal(failing.store.size, 0);
 
+  const nullPut = mockArchiveBucket({ putNull: true });
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: nullPut });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(`${oldDay}T23:59:59.000Z`).n, 2);
+
+  const emptyHead = mockArchiveBucket({
+    putNull: true,
+    seed: { key: `checks/2026/11/${oldDay}.ndjson.gz`, bytes: new Uint8Array(), size: 0, customMetadata: { row_count: "2", day: oldDay } },
+  });
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: emptyHead });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(`${oldDay}T23:59:59.000Z`).n, 2);
+
+  const mismatchHead = mockArchiveBucket({
+    putNull: true,
+    seed: { key: `checks/2026/11/${oldDay}.ndjson.gz`, bytes: new Uint8Array([1, 2, 3]), size: 3, customMetadata: { row_count: "99", day: oldDay } },
+  });
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: mismatchHead });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(`${oldDay}T23:59:59.000Z`).n, 2);
+
   const bucket = mockArchiveBucket();
   await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: bucket });
   const key = `checks/2026/11/${oldDay}.ndjson.gz`;
   assert.ok(bucket.store.has(key), key);
-  const text = gunzipSync(bucket.store.get(key)).toString("utf8");
+  const text = gunzipSync(bucket.store.get(key).bytes).toString("utf8");
   const lines = text.trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(lines, expectedOld);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ? AND checked_at < ?").get(`${oldDay}T00:00:00.000Z`, "2026-11-11T00:00:00.000Z").n, 0);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ?").get(`${recentDay}T00:00:00.000Z`).n, 1);
-  const again = mockArchiveBucket();
-  again.store.set(key, bucket.store.get(key));
-  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: again });
-  assert.equal(again.store.get(key), bucket.store.get(key));
+
+  const recentKey = `checks/2026/12/${recentDay}.ndjson.gz`;
+  const skip = mockArchiveBucket({
+    seed: {
+      key: recentKey,
+      bytes: bucket.store.get(recentKey).bytes,
+      size: bucket.store.get(recentKey).size,
+      customMetadata: { row_count: "1", day: recentDay },
+    },
+  });
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: skip });
+  assert.equal(skip.puts.includes(recentKey), false);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ?").get(`${recentDay}T00:00:00.000Z`).n, 1);
+});
+
+test("a failed status batch does not advance remotes.state without a state_transitions row", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "atom/tr", slug: "atom--tr", remotes: ["https://atom-tr.example.com/mcp"] });
+  const before = remotesOf(d, "atom/tr")[0];
+  assert.equal(before.state, "unknown");
+  const real = d.batch.bind(d);
+  d.batch = async (statements) => {
+    if (statements.some((statement) => statement.sql.includes("INSERT OR IGNORE INTO state_transitions"))) {
+      throw new Error("transition batch failed");
+    }
+    return real(statements);
+  };
+  await assert.rejects(
+    () =>
+      runProbeCycle(d, {
+        now: () => T0,
+        rng,
+        probe: async (targets) => ({
+          results: targets.map((remote) => ({
+            url: remote.url,
+            transport: "streamable-http",
+            reachable: true,
+            httpStatus: 200,
+            latencyMs: 5,
+            authHint: "open",
+            redirectHost: null,
+          })),
+        }),
+      }),
+    /transition batch failed/,
+  );
+  const after = remotesOf(d, "atom/tr")[0];
+  assert.equal(after.state, "unknown");
+  assert.equal(after.last_checked_at, before.last_checked_at);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks").get().n, 0);
 });

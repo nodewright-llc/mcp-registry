@@ -223,7 +223,7 @@ SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'),
 FROM json_each(?1)
 WHERE EXISTS (
   SELECT 1 FROM remotes
-  WHERE id = CAST(json_extract(value, '$.remote_id') AS INTEGER)
+  WHERE id = json_extract(value, '$.remote_id')
     AND last_checked_at = json_extract(value, '$.changed_at')
     AND state = json_extract(value, '$.to_state')
 )`;
@@ -359,7 +359,7 @@ function checkBindValues(check, watchReady) {
 
 // Batch 1: each guarded status UPDATE is followed immediately by its check
 // insert, which runs only when changes() = 1. The runs row closes the batch.
-async function commitStatusBatch(db, { updates, checks, watchReady, runRow }) {
+async function commitStatusBatch(db, { updates, checks, watchReady, runRow, transitions = [], transitionsReady = false }) {
   const checkById = new Map(checks.map((row) => [row.remote_id, row]));
   const statements = [];
   const updateIndexes = [];
@@ -372,6 +372,11 @@ async function commitStatusBatch(db, { updates, checks, watchReady, runRow }) {
         db.prepare(watchReady ? INSERT_CHECK_IF_APPLIED_SQL : INSERT_CHECK_IF_APPLIED_LEGACY_SQL).bind(...checkBindValues(check, watchReady)),
       );
     }
+  }
+  // Same batch as the remotes UPDATE so a failed write cannot advance state
+  // without recording the transition. EXISTS gates on the applied row.
+  if (transitionsReady && transitions.length) {
+    statements.push(db.prepare(INSERT_STATE_TRANSITION_SQL).bind(JSON.stringify(transitions)));
   }
   statements.push(db.prepare(INSERT_RUN_SQL).bind(...runRow));
   const results = await db.batch(statements);
@@ -512,7 +517,7 @@ export async function runProbeCycle(db, options = {}) {
     const prevState = remote.state || "unknown";
     if (transitionsReady && update.state !== prevState) {
       transitions.push({
-        remote_id: String(remote.id),
+        remote_id: remote.id,
         server_name: remote.server_name,
         from_state: prevState,
         to_state: update.state,
@@ -562,6 +567,8 @@ export async function runProbeCycle(db, options = {}) {
     updates,
     checks,
     watchReady,
+    transitions,
+    transitionsReady,
     runRow: [
       startedAt,
       finishedAt,
@@ -574,14 +581,6 @@ export async function runProbeCycle(db, options = {}) {
       breaker.reason,
     ],
   });
-  const freshTransitions = transitions.filter((row) => applied.has(Number(row.remote_id)));
-  if (transitionsReady && freshTransitions.length) {
-    try {
-      await db.prepare(INSERT_STATE_TRANSITION_SQL).bind(JSON.stringify(freshTransitions)).run();
-    } catch (err) {
-      console.error("mcp-status: state transition write failed:", err instanceof Error ? err.message : String(err));
-    }
-  }
   const freshChecks = checks.filter((row) => applied.has(row.remote_id));
   const freshToolStates = toolStates.filter((row) => applied.has(row.id));
   const freshSnapshots = snapshots.filter((row) => applied.has(row.remote_id));

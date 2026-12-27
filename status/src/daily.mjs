@@ -39,11 +39,7 @@ const OPTED_OUT_REMOTE = `remote_id IN (
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
-const PURGE_OPTED_OUT_TRANSITIONS_SQL = `DELETE FROM state_transitions WHERE
-  CAST(remote_id AS INTEGER) IN (
-    SELECT r.id FROM remotes r
-    WHERE ${OPTOUT_HOST_SQL("r.host")}
-  ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
+const PURGE_OPTED_OUT_TRANSITIONS_SQL = `DELETE FROM state_transitions WHERE ${OPTED_OUT_REMOTE}`;
 const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
 WHERE id IN (
   SELECT r.id FROM remotes r
@@ -106,7 +102,18 @@ const rfc3339 = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // Statements for the rollup of the last `days` complete UTC days (re-running
 // is harmless: INSERT OR REPLACE), the prune, and the indexable recompute.
-export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, telemetry = true, archivedDays = null } = {}) {
+export function pruneChecksStatement(db, nowMs, archivedDays = null) {
+  const cutoff = new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString();
+  if (Array.isArray(archivedDays)) {
+    // ARCHIVE_BUCKET is bound: prune a day only after that day's R2 object is verified.
+    return db
+      .prepare("DELETE FROM checks WHERE checked_at < ?1 AND substr(checked_at, 1, 10) IN (SELECT value FROM json_each(?2))")
+      .bind(cutoff, JSON.stringify(archivedDays));
+  }
+  return db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(cutoff);
+}
+
+export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, telemetry = true, archivedDays = null, pruneChecks = true } = {}) {
   const today = dayStart(nowMs);
   const statements = [];
   const rollupSql = telemetry ? ROLLUP_SQL : ROLLUP_SQL_LEGACY;
@@ -116,17 +123,7 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, t
       db.prepare(rollupSql).bind(new Date(start).toISOString(), new Date(start + DAY_MS).toISOString(), isoDay(start)),
     );
   }
-  const cutoff = new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString();
-  if (Array.isArray(archivedDays)) {
-    // ARCHIVE_BUCKET is bound: prune a day only after that day's R2 object exists.
-    statements.push(
-      db.prepare(
-        "DELETE FROM checks WHERE checked_at < ?1 AND substr(checked_at, 1, 10) IN (SELECT value FROM json_each(?2))",
-      ).bind(cutoff, JSON.stringify(archivedDays)),
-    );
-  } else {
-    statements.push(db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(cutoff));
-  }
+  if (pruneChecks) statements.push(pruneChecksStatement(db, nowMs, archivedDays));
   statements.push(
     db.prepare("DELETE FROM runs WHERE started_at < ?1").bind(new Date(nowMs - RUNS_RETENTION_DAYS * DAY_MS).toISOString()),
   );
@@ -556,26 +553,32 @@ export async function runDaily(db, options = {}) {
     // A registry outage must not stop the rollup and prune.
     syncError = err instanceof Error ? err.message : String(err);
   }
-  // Metadata first, so the indexable recompute sees it.
+  // Metadata first, so the indexable recompute sees it. Rollups and opt-out
+  // purges commit before R2 archival so an archive timeout cannot starve them.
   const ready = await toolWatchReady(db);
   const telemetry = await permanentTelemetryReady(db);
-  // Archive completed UTC days before any prune. A failed R2 write leaves
-  // that day's raw checks in D1 when ARCHIVE_BUCKET is bound.
-  const archive = await archiveCompletedChecks(db, options.archiveBucket ?? null, nowMs);
   const statements = [
     ...(sync?.statements ?? []),
     ...maintenanceStatements(db, nowMs, {
       toolWatch: ready.watch,
       telemetry: telemetry.rollup && telemetry.transitions,
-      archivedDays: archive.bound ? archive.archived : null,
+      pruneChecks: false,
     }),
   ];
   await db.batch(statements);
+  let archive = { bound: false, archived: [], failed: [], keys: [] };
+  try {
+    archive = await archiveCompletedChecks(db, options.archiveBucket ?? null, nowMs);
+  } catch (err) {
+    console.error("mcp-status: archive failed:", err instanceof Error ? err.message : String(err));
+    if (options.archiveBucket) archive = { bound: true, archived: [], failed: ["*"], keys: [] };
+  }
+  await pruneChecksStatement(db, nowMs, archive.bound ? archive.archived : null).run();
   await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
     syncError,
     archive: { bound: archive.bound, archived: archive.archived.length, failed: archive.failed.length },
-    statements: statements.length,
+    statements: statements.length + 1,
   };
 }

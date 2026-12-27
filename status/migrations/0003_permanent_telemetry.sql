@@ -11,11 +11,14 @@ ALTER TABLE daily ADD COLUMN http_5xx INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE daily ADD COLUMN other_fail INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE daily ADD COLUMN p95_latency_ms INTEGER;
 
+-- Day discovery and day scans for R2 archival.
+CREATE INDEX IF NOT EXISTS idx_checks_checked_at ON checks(checked_at, remote_id);
+
 -- One row when a remote's observed state changes. from_state is the previous
 -- remotes.state ('unknown' on the first observed change).
 CREATE TABLE state_transitions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  remote_id TEXT NOT NULL,
+  remote_id INTEGER NOT NULL,
   server_name TEXT NOT NULL,
   from_state TEXT,
   to_state TEXT NOT NULL,
