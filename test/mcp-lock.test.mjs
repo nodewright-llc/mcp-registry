@@ -230,6 +230,8 @@ test("mcp-lock init discovers configs, skips stdio and unsafe URLs without leaki
           internalHost: { url: "http://127.0.0.1:8080/mcp" },
           trailingDotLocal: { url: "https://localhost./mcp" },
           pathToken: { url: "https://api.example.com/mcp/sk_live_abc123def456ghi789" },
+          encodedToken: { url: "https://api.example.com/%74oken/demo" },
+          ipv4MappedV6: { url: "https://[::ffff:127.0.0.1]/mcp" },
         },
       }),
     );
@@ -248,7 +250,7 @@ test("mcp-lock init discovers configs, skips stdio and unsafe URLs without leaki
 
     // Shift-left regression: credentials, query tokens, and private hosts are NEVER sent to the API or echoed in stderr
     const allReqs = api.seenRequests.join("\n");
-    assert.doesNotMatch(allReqs, /supersecret|sk_live_12345|sk_live_abc123|127\.0\.0\.1|localhost/);
+    assert.doesNotMatch(allReqs, /supersecret|sk_live_12345|sk_live_abc123|127\.0\.0\.1|localhost|7f00|%74oken/i);
     assert.doesNotMatch(init.stderr, /supersecret|sk_live_12345|sk_live_abc123/);
 
     const lock = JSON.parse(readFileSync(join(dir, "mcp-lock.json"), "utf8"));

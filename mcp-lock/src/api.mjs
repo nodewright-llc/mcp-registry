@@ -87,7 +87,7 @@ export async function fetchProvenanceByUrl(apiBase, remoteUrl, { fetchImpl } = {
   if (res.status === 404) return null;
   if (!res.ok) {
     const msg = res.data?.message || res.data?.error || `HTTP ${res.status}`;
-    throw new ApiError(`Provenance API error for URL "${check.normalizedUrl}": ${msg}`, { status: res.status });
+    throw new ApiError(`Provenance API error for URL "${redactUrl(check.normalizedUrl)}": ${msg}`, { status: res.status });
   }
   return res.data?.server ?? res.data?.servers?.[0] ?? null;
 }
