@@ -77,6 +77,20 @@ async function loadCurrentRemoteKeys(serverNames, lookup, repoByServer = new Map
   return out;
 }
 
+function stripUrlSecrets(value) {
+  if (typeof value !== "string") return value ?? null;
+  try {
+    const parsed = new URL(value);
+    parsed.search = "";
+    parsed.hash = "";
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 function withLiveRepository(server, repoByServer) {
   const live = repoByServer.get(server.name);
   if (!live?.known) return server;
@@ -437,7 +451,7 @@ function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, 
     publisher: server.publisher ?? null,
     version: server.version ?? null,
     remote_url: primary?.url ?? null,
-    repo_url: server.repository_from_registry ? safeHttpsUrl(server.repository_url) : server.repository_url ?? null,
+    repo_url: stripUrlSecrets(server.repository_from_registry ? safeHttpsUrl(server.repository_url) : server.repository_url ?? null),
     official: Boolean(server.official) && !mismatch,
     repo_owner_mismatch: Boolean(mismatch),
     tier: server.tier,

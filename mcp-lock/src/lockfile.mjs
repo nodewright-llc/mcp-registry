@@ -2,6 +2,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { validatePublicRemoteUrl } from "./discover.mjs";
+import { sanitizeServerIdentifier } from "./cli.mjs";
 
 export const LOCKFILE_VERSION = 1;
 export const DEFAULT_LOCKFILE = "mcp-lock.json";
@@ -92,6 +93,10 @@ export function validateLockfile(data, sourcePath = DEFAULT_LOCKFILE) {
     }
     if (typeof entry.id !== "string" || !entry.id.trim()) {
       throw new LockfileError(`Lockfile ${sourcePath} entry "${key}" is missing a valid "id".`);
+    }
+    const safeId = sanitizeServerIdentifier(entry.id);
+    if (!safeId.ok) {
+      throw new LockfileError(`Lockfile ${sourcePath} has an unsafe server id (${safeId.display}): ${safeId.reason}`);
     }
     if (typeof entry.slug !== "string" || !entry.slug.trim()) {
       throw new LockfileError(`Lockfile ${sourcePath} entry "${key}" is missing a valid "slug".`);
