@@ -80,7 +80,9 @@ async function loadCurrentRemoteKeys(serverNames, lookup, repoByServer = new Map
 function withLiveRepository(server, repoByServer) {
   const live = repoByServer.get(server.name);
   if (!live?.known) return server;
-  return { ...server, repository_url: safeHttpsUrl(live.url) };
+  // Keep the raw registry value for the ownership check, which also accepts
+  // ssh, git, and http repository URLs. Output is sanitized separately.
+  return { ...server, repository_url: live.url, repository_from_registry: true };
 }
 
 function onlyCurrentRemotes(remotes, currentKeys) {
@@ -435,7 +437,7 @@ function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, 
     publisher: server.publisher ?? null,
     version: server.version ?? null,
     remote_url: primary?.url ?? null,
-    repo_url: server.repository_url ?? null,
+    repo_url: server.repository_from_registry ? safeHttpsUrl(server.repository_url) : server.repository_url ?? null,
     official: Boolean(server.official) && !mismatch,
     repo_owner_mismatch: Boolean(mismatch),
     tier: server.tier,
