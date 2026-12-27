@@ -1253,7 +1253,7 @@ test("GET /status/about works without D1 and states what the tool watch stores",
   assert.match(body, /No paid placement or paid ranking, ever/);
   assert.match(body, /verifiable provenance/);
   assert.match(body, /not a safety verdict, a security audit, or a malware scan/);
-  assert.match(body, /no cookies and no tracking scripts/);
+  assert.match(body, /Status pages use no cookies\. Cloudflare Web Analytics counts page views in aggregate/);
   assert.doesNotMatch(body, /never read or store response bodies/);
   assert.match(body, /href="\/privacy"/);
   assert.match(body, /href="\/terms"/);

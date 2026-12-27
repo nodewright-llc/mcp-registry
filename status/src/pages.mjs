@@ -247,7 +247,7 @@ ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sp
 ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
 <h2>Registry data</h2>
 <p class="muted">Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is.</p>
-<div class="scroll"><table><tbody>
+<div class="scroll"><table class="kv"><tbody>
 <tr><th>Registry name</th><td><code>${esc(server.name)}</code></td></tr>
 <tr><th>Description</th><td>${esc(server.description ?? "n/a")}</td></tr>
 <tr><th>Publisher namespace</th><td>${esc(server.publisher ?? "n/a")}${server.official ? ` (official ${esc(vendors.map(vendorLabel).join(", "))} namespace)` : ""}</td></tr>
@@ -315,7 +315,13 @@ th,td{border-color:var(--line);padding:11px 12px}
 th{white-space:nowrap;color:var(--soft);font-size:13px;font-weight:500}
 td{overflow-wrap:normal}
 td:first-child{min-width:12rem;overflow-wrap:anywhere}
-@media(max-width:760px){.detail .scroll table{min-width:max-content}.detail .scroll td,.detail .scroll th{white-space:nowrap}.detail .scroll td:first-child{min-width:0}}
+@media(max-width:760px){
+.detail .scroll table:not(.kv){min-width:max-content}
+.detail .scroll table:not(.kv) td{white-space:nowrap}
+.detail .scroll td:first-child{min-width:0}
+.detail .scroll table.kv{width:100%;min-width:0}
+.detail .scroll .kv td{white-space:normal;overflow-wrap:anywhere}
+}
 `;
 
 function detailLayout(head, body) {
@@ -333,9 +339,9 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.04em;margin:0}
 .overview h2{font-size:17px;margin:28px 0 8px}
 .overview header p{margin:8px 0 0}
-.overview .title .btn,.overview #install .btn{background:var(--mint);color:#06231d;display:inline-block;text-decoration:none;font:650 14px/1.4 system-ui;border:1px solid var(--line);border-radius:6px;padding:9px 14px;margin:0 0 4px}
-.overview #install .btn{margin-right:8px}
-.overview .title .btn:hover,.overview #install .btn:hover{background:#16342f;color:var(--mint);border-color:var(--mint)}
+.overview .title .btn,.overview #nav-install .btn{background:var(--mint);color:#06231d;display:inline-block;text-decoration:none;font:650 14px/1.4 system-ui;border:1px solid var(--line);border-radius:6px;padding:9px 14px;margin:0 0 4px}
+.overview #nav-install .btn{margin-right:8px}
+.overview .title .btn:hover,.overview #nav-install .btn:hover{background:#16342f;color:var(--mint);border-color:var(--mint)}
 .overview .metrics{display:flex;flex-wrap:wrap;gap:12px 0;margin:0;padding:14px 0;list-style:none;border-block:1px solid var(--line)}
 .overview .metrics li{display:flex;align-items:center;gap:10px;padding:0 18px;border-right:1px solid var(--line)}
 .overview .metrics li:first-child{padding-left:0}
@@ -571,7 +577,7 @@ ${keyBlock}
 <p>No paid placement or paid ranking, ever. Listing, order and these observations are not for sale. This site focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. The facts it publishes are registry-verified publisher namespaces and tool-change feeds signed with Ed25519.</p>
 <p>Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p>
 <h2>Privacy</h2>
-<p>Status pages use no cookies and no tracking scripts. They do not count visitors and do not store raw IP addresses. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status/corrections">Correction log</a>.</p>
+<p>Status pages use no cookies. Cloudflare Web Analytics counts page views in aggregate without cookies, and we do not store personal data or raw IP addresses. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status/corrections">Correction log</a>.</p>
 ${installBox(null)}`;
   const html = detailLayout(
     {
