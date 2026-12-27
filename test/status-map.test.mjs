@@ -460,3 +460,11 @@ test("favicon cancels oversized stream before reading the rest", async () => {
   assert.ok(cancelled);
   assert.ok(chunks < 6);
 });
+
+test("map and status tabs inherit the same body padding even on mobile", () => {
+  const model = buildMapModel({ servers: [], nowMs: NOW });
+  for (const { html } of [renderMap({ model, nowMs: NOW }), renderOverview({ servers: [], nowMs: NOW })]) {
+    assert.match(html, /body\{[^}]*padding:1rem;/);
+    assert.doesNotMatch(html, /body\.(map|overview|detail)[^{]*\{[^}]*padding:/);
+  }
+});

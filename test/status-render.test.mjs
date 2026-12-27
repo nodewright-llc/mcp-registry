@@ -9,7 +9,7 @@ import { MCP_ENDPOINT, ORIGIN } from "../status/src/config.mjs";
 import { isIndexable } from "../status/src/db.mjs";
 import { esc, jsonLd, layout, safeHref } from "../status/src/html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks, installableUrl } from "../status/src/install.mjs";
-import { renderAbout, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
+import { renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "../status/src/pages.mjs";
 import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus, summaryCacheSuffix } from "../status/src/routes.mjs";
 
 const NOW = Date.parse("2026-12-12T12:00:00Z");
@@ -427,8 +427,27 @@ test("overview keeps one install disclosure, flat tabs and dotted table states",
   }
   assert.match(html, /<details id="install">[\s\S]*Add custom connector[\s\S]*mcp-remote/);
   assert.match(html, /<td><span class="s s-degraded">Degraded<\/span><td>/);
-  assert.match(html, /\.overview \.s::before\{[^}]*width:8px;height:8px/);
+  assert.match(html, /\.s::before\{[^}]*width:8px;height:8px/);
   assert.doesNotMatch(html, /(?:\.view-tabs|\.s\b)[^{}]*\{[^}]*border-radius:(?:9999?px|1rem)/);
   assert.match(html, /\.overview th\{[^}]*white-space:nowrap/);
   assert.match(html, /\.view-tabs a:hover\{background:none/);
+});
+
+test("secondary status pages start with inactive tabs and share the dark theme", () => {
+  for (const html of [
+    page(), page({ opted_out: 1 }), renderAbout().html, renderCorrections().html,
+    renderVendorPage({ key: "stripe", servers: [server()], nowMs: NOW }).html,
+    renderNotFound(), renderError(),
+  ]) {
+    assert.match(html, /<body class="detail">\s*<div class="top"><nav class="view-tabs" aria-label="Status views"><a href="\/status">Status Table<\/a><a href="\/status\/map">Ecosystem Map<\/a><\/nav><nav aria-label="Install NodeWright">/);
+    assert.match(html, /body\.detail\{color-scheme:dark;max-width:84rem;background:#090d14/);
+    assert.match(html, /\.s::before\{[^}]*width:8px;height:8px/);
+    assert.doesNotMatch(html, /\.s\b[^{}]*\{[^}]*border-radius:(?:9999?px|1rem)/);
+    assert.doesNotMatch(html, /(?<!<div class="scroll">)<table>/);
+  }
+});
+
+test("breaking changes scroll within the overview", () => {
+  const { html } = renderOverview({ servers: [server({ state: "up", breakingChange: true })], nowMs: NOW });
+  assert.match(html, /Breaking tool-list changes<\/h2>\s*<div class="scroll"><table>[\s\S]*?<\/table><\/div>/);
 });

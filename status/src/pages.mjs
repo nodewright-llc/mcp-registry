@@ -164,7 +164,7 @@ export function renderServerPage(data) {
   const label = upLabel(state, authHint);
 
   if (server.opted_out || data.hostOptedOut) {
-    const html = layout(
+    const html = detailLayout(
       {
         title: `${name} MCP server | NodeWright`,
         description: `The owner of the ${name} MCP server asked NodeWright not to monitor it.`,
@@ -239,27 +239,27 @@ ${installBox(server.name)}`,
 ${stateLine}
 <p class="muted">“Up” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
 <h2>Remote endpoints</h2>
-<table><thead><tr><th>URL</th><th>Transport</th><th>Status</th><th>Auth</th><th>Failure reason</th><th>HTTP</th><th>Latency</th><th>p50 (24 h)</th><th>Uptime 24 h</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Checked</th></tr></thead>
+<div class="scroll"><table><thead><tr><th>URL</th><th>Transport</th><th>Status</th><th>Auth</th><th>Failure reason</th><th>HTTP</th><th>Latency</th><th>p50 (24 h)</th><th>Uptime 24 h</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Checked</th></tr></thead>
 <tbody>
 ${rows || `<tr><td colspan="12">No remote endpoints are tracked.</td></tr>`}
-</tbody></table>
+</tbody></table></div>
 ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sparkline(daily)}</p>` : ""}
 ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
 <h2>Registry data</h2>
 <p class="muted">Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is.</p>
-<table><tbody>
+<div class="scroll"><table><tbody>
 <tr><th>Registry name</th><td><code>${esc(server.name)}</code></td></tr>
 <tr><th>Description</th><td>${esc(server.description ?? "n/a")}</td></tr>
 <tr><th>Publisher namespace</th><td>${esc(server.publisher ?? "n/a")}${server.official ? ` (official ${esc(vendors.map(vendorLabel).join(", "))} namespace)` : ""}</td></tr>
 <tr><th>Version</th><td>${esc(server.version ?? "n/a")}</td></tr>
 <tr><th>Repository</th><td>${repo}</td></tr>
 <tr><th>Registry updated</th><td>${esc(server.registry_updated_at ?? "n/a")}</td></tr>
-</tbody></table>
+</tbody></table></div>
 ${connect}
 ${installBox(server.name)}
 ${relatedHtml}`;
 
-  const html = layout(
+  const html = detailLayout(
     {
       title: serverSeoTitle(heading),
       description: serverSeoDescription(heading, label.toLowerCase(), relativeTime(lastChecked, nowMs)),
@@ -272,19 +272,63 @@ ${relatedHtml}`;
   return { html, indexable };
 }
 
+function statusTop(active) {
+  const install = communityInstallStrip(`
+<p><a href="${safeHref(NODEWRIGHT_INSTALL.cursor)}">Cursor web installer</a></p>
+<p>Claude (claude.ai and Claude Desktop): Settings → Connectors → Add custom connector → <code>${esc(MCP_ENDPOINT)}</code></p>
+<details><summary>Claude Desktop config via mcp-remote</summary><pre>${esc(NODEWRIGHT_INSTALL.claudeDesktopConfig)}</pre></details>
+<p>Then ask <code>check_server_health &lt;server name&gt;</code>.</p>`);
+  return `<div class="top">${statusViewTabs(active)}${install}</div>`;
+}
+
+const STATUS_CSS = `
+body.overview,body.detail{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;font-size:14px;font-variant-numeric:tabular-nums}
+body:where(.overview,.detail) a{color:var(--mint);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.muted,footer,header p{color:var(--soft);border-color:var(--line)}
+code,pre{background:#121a26;color:#eef3fa}
+summary{cursor:pointer;color:var(--mint);font-size:13px}
+.top,.title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.top{border-bottom:1px solid var(--line)}
+.view-tabs{border:0}
+.top nav:has(details[open]){width:100%;padding:10px 0}
+.s{white-space:nowrap;font-weight:500;color:#dce6f6;--ring:#64748b}
+.s-up{--ring:#10b981}
+.s-degraded{--ring:#f59e0b}
+.s-down{--ring:#ef4444}
+.s::before{content:"";display:inline-block;width:8px;height:8px;background:var(--ring);border-radius:50%;margin-right:7px;vertical-align:2px}
+.scroll{overflow-x:auto}
+@media(max-width:760px){.top{padding-bottom:8px}}
+`;
+
+const DETAIL_CSS = `${STATUS_CSS}
+.detail{overflow-wrap:anywhere}
+.top{margin-bottom:1rem}
+.box,.tile,.btn{border:1px solid var(--line);border-radius:6px;background:#121a26}
+.box{padding:.8rem 1rem;margin:1.2rem 0}
+.btn{display:inline-block;margin:.2rem .4rem .2rem 0;padding:9px 14px;text-decoration:none;background:var(--mint);color:#06231d;font:650 14px/1.4 system-ui}
+.btn:hover{background:#16342f;color:var(--mint);border-color:var(--mint)}
+.tiles{display:flex;flex-wrap:wrap;gap:.6rem}
+.tile{padding:.5rem .9rem;min-width:7rem}
+.tile b{display:block;font-size:1.4rem}
+th,td{border-color:var(--line);padding:11px 12px}
+th{white-space:nowrap;color:var(--soft);font-size:13px;font-weight:500}
+td{overflow-wrap:normal}
+td:first-child{min-width:12rem;overflow-wrap:anywhere}
+@media(max-width:760px){.detail .scroll table{min-width:max-content}.detail .scroll td,.detail .scroll th{white-space:nowrap}.detail .scroll td:first-child{min-width:0}}
+`;
+
+function detailLayout(head, body) {
+  return layout(
+    { ...head, bodyClass: "detail", inlineInstall: true, extraCss: DETAIL_CSS },
+    `${statusTop(null)}
+${body}`,
+  );
+}
+
 // --- Overview ----------------------------------------------------------------
 
-const OVERVIEW_CSS = `
-body.overview{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;font-size:14px;font-variant-numeric:tabular-nums}
-body:where(.overview) a{color:var(--mint);text-underline-offset:3px}
-.overview :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
-.overview .muted,.overview footer,.overview header p{color:var(--soft);border-color:var(--line)}
-.overview code,.overview pre{background:#121a26;color:#eef3fa}
-.overview summary{cursor:pointer;color:var(--mint);font-size:13px}
-.overview .top,.overview .title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.overview .top{border-bottom:1px solid var(--line)}
-.overview .view-tabs{border:0}
-.overview .top nav:has(details[open]){width:100%;padding:10px 0}
+const OVERVIEW_CSS = `${STATUS_CSS}
 .overview header{padding:14px 0}
 .overview h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.04em;margin:0}
 .overview h2{font-size:17px;margin:28px 0 8px}
@@ -297,12 +341,6 @@ body:where(.overview) a{color:var(--mint);text-underline-offset:3px}
 .overview .metrics li:first-child{padding-left:0}
 .overview .metrics li:last-child{border:0}
 .overview .metrics b{font-size:16px}
-.overview .s{white-space:nowrap;font-weight:500;color:#dce6f6;--ring:#64748b}
-.overview .s-up{--ring:#10b981}
-.overview .s-degraded{--ring:#f59e0b}
-.overview .s-down{--ring:#ef4444}
-.overview .s::before{content:"";display:inline-block;width:8px;height:8px;background:var(--ring);border-radius:50%;margin-right:7px;vertical-align:2px}
-.overview .scroll{overflow-x:auto}
 .overview th,.overview td{border-color:var(--line);padding:11px 12px;vertical-align:middle}
 .overview th{white-space:nowrap;color:var(--soft);font-size:13px;font-weight:500}
 .overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
@@ -316,10 +354,10 @@ body:where(.overview) a{color:var(--mint);text-underline-offset:3px}
 @media(max-width:760px){
   .overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
   .overview .metrics li{padding:0;border:0;justify-content:space-between}
-  .overview .top{padding-bottom:8px}
 }`;
 
 // servers: grouped servers, each with .state, .authHint, .indexable, .lastChange
+
 export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null }) {
   const counts = givenCounts ?? { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
   if (!givenCounts) {
@@ -359,12 +397,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
     .join("");
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
-  const install = communityInstallStrip(`
-<p><a href="${safeHref(NODEWRIGHT_INSTALL.cursor)}">Cursor web installer</a></p>
-<p>Claude (claude.ai and Claude Desktop): Settings → Connectors → Add custom connector → <code>${esc(MCP_ENDPOINT)}</code></p>
-<details><summary>Claude Desktop config via mcp-remote</summary><pre>${esc(NODEWRIGHT_INSTALL.claudeDesktopConfig)}</pre></details>
-<p>Then ask <code>check_server_health &lt;server name&gt;</code>.</p>`);
-  const body = `<div class="top">${statusViewTabs("table")}${install}</div>
+  const body = `${statusTop("table")}
 <header>
 <div class="title"><h1>Live MCP server status</h1>
 <a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a></div>
@@ -426,9 +459,9 @@ export function renderVendorPage({ key, servers, nowMs }) {
   const body = `<nav class="crumbs"><a href="/status">Status</a> › ${esc(label)}</nav>
 <h1>${esc(label)} MCP server status</h1>
 <p>Servers published under ${esc(label)}'s own registry namespace (the same exact-namespace rule as the NodeWright MCP Registry's official label).</p>
-${rows ? `<table><thead><tr><th>Server</th><th>Status</th><th>Checked</th></tr></thead><tbody>${rows}</tbody></table>` : "<p>No servers from this vendor are tracked yet.</p>"}
+${rows ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Checked</th></tr></thead><tbody>${rows}</tbody></table></div>` : "<p>No servers from this vendor are tracked yet.</p>"}
 ${installBox(null)}`;
-  const html = layout(
+  const html = detailLayout(
     {
       title: `${label} MCP server status | NodeWright`,
       description: `Live status of ${visible.length} remote MCP servers published by ${label}, checked from Cloudflare's network. One-click install for Cursor, VS Code and Claude.`,
@@ -455,9 +488,9 @@ function breakingSection(servers) {
   const rows = servers.filter((s) => s.breakingChange).slice(0, 25);
   if (!rows.length) return "";
   return `<h2>Breaking tool-list changes</h2>
-<table><thead><tr><th>Server</th><th>Status</th></tr></thead><tbody>${rows
+<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th></tr></thead><tbody>${rows
     .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td></tr>`)
-    .join("")}</tbody></table>`;
+    .join("")}</tbody></table></div>`;
 }
 
 function toolWatchSection(server, remotes, changes = []) {
@@ -540,7 +573,7 @@ ${keyBlock}
 <h2>Privacy</h2>
 <p>Status pages use no cookies and no tracking scripts. They do not count visitors and do not store raw IP addresses. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/status/corrections">Correction log</a>.</p>
 ${installBox(null)}`;
-  const html = layout(
+  const html = detailLayout(
     {
       title: "How NodeWright checks MCP server status | NodeWright",
       description: "Methodology for NodeWright's live MCP server status: what we check, what up and down mean, how often, our User-Agent, and how to opt out.",
@@ -569,7 +602,7 @@ export function renderCorrections(rows = []) {
 ${items}
 <p class="muted">Observations are point-in-time and are not security certifications. <a href="/terms">Terms</a></p>
 ${installBox(null)}`;
-  const html = layout(
+  const html = detailLayout(
     {
       title: "Correction log | NodeWright MCP status",
       description: "Public corrections to NodeWright MCP status observations and tool-change records.",
@@ -583,14 +616,14 @@ ${installBox(null)}`;
 }
 
 export function renderNotFound() {
-  return layout(
+  return detailLayout(
     { title: "Not found | NodeWright MCP status", description: "This MCP server is not tracked.", canonical: "/status", indexable: false },
     `<h1>Not found</h1><p>This server is not tracked. <a href="/status">See all tracked MCP servers</a>.</p>${installBox(null)}`,
   );
 }
 
 export function renderError() {
-  return layout(
+  return detailLayout(
     { title: "Status temporarily unavailable | NodeWright", description: "The status page is temporarily unavailable.", canonical: "/status", indexable: false },
     `<h1>Temporarily unavailable</h1><p>Please try again in a few minutes.</p>`,
   );
