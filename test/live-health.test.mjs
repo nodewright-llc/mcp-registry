@@ -371,6 +371,14 @@ test("public-suffix, malformed reverse-DNS, and http remotes do not match as ven
   assert.equal(officialVendorDomainMatch("io.github.alice/foo", [{ url: "https://bar.github.io/mcp" }]), false);
 });
 
+test("bare ccTLD registry suffixes need a tenant label before they match", () => {
+  assert.equal(vendorDomainOf("mx.com/widget"), null);
+  assert.equal(officialVendorDomainMatch("mx.com/widget", [{ url: "https://unrelated.com.mx/mcp" }]), false);
+  assert.equal(vendorDomainOf("mx.com.acme/widget"), "acme.com.mx");
+  assert.equal(officialVendorDomainMatch("mx.com.acme/widget", [{ url: "https://acme.com.mx/mcp" }]), true);
+  assert.equal(officialVendorDomainMatch("mx.com.acme/widget", [{ url: "https://unrelated.com.mx/mcp" }]), false);
+});
+
 test("caller abort returns null and does not poison the negative status cache", async () => {
   let fetches = 0;
   const mock = async (url) => {
@@ -426,6 +434,46 @@ test("a repeated or non-advancing nextPage fails open instead of caching a parti
   await withMockFetch(mock, async () => {
     const index = await loadStatusIndex();
     assert.equal(index, null);
+  });
+});
+
+test("a non-integer nextPage fails open and does not cache a partial index", async () => {
+  const mock = async (url) => {
+    const parsed = new URL(String(url));
+    assert.equal(parsed.origin, STATUS_ORIGIN);
+    return jsonResponse({
+      page: 1,
+      pageSize: PAGE_SIZE,
+      total: 501,
+      nextPage: "2",
+      servers: [statusRow("com.example/partial")],
+    });
+  };
+  await withMockFetch(mock, async () => {
+    const first = await loadStatusIndex();
+    assert.equal(first, null);
+    const second = await loadStatusIndex();
+    assert.equal(second, null, "a malformed nextPage must not cache a partial map as complete");
+    assert.equal(healthFor(second, "com.example/partial"), null);
+  });
+});
+
+test("a 502 whose body cancel never settles still fails open promptly", async () => {
+  const mock = async () => ({
+    ok: false,
+    status: 502,
+    headers: new Headers(),
+    body: {
+      cancel() {
+        return new Promise(() => {});
+      },
+    },
+  });
+  await withMockFetch(mock, async () => {
+    const started = Date.now();
+    const index = await loadStatusIndex({ timeoutMs: 10 });
+    assert.equal(index, null);
+    assert.ok(Date.now() - started < 200, "unread 502 cancel must not stall past the timeout");
   });
 });
 
