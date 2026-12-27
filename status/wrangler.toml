@@ -2,8 +2,8 @@
 # (status/README.md). A separate Worker from the /mcp endpoint, whose
 # wrangler.toml at the repo root stays unchanged. The account is on Workers
 # Paid, which raises the subrequest cap so more servers can be checked.
-# Bindings: D1, three cron triggers, optional Analytics Engine. No KV, R2 or
-# Durable Objects. The Ed25519 feed key is a Worker secret named
+# Bindings: D1, R2 archive bucket, three cron triggers, optional Analytics
+# Engine. No KV or Durable Objects. The Ed25519 feed key is a Worker secret named
 # FEED_SIGNING_PRIVATE_KEY (PKCS#8 PEM). It is not in this file. Set it
 # through the Cloudflare API. Without it, feeds are served with the signature
 # header "unsigned". Run commands from this status/ folder.
@@ -51,6 +51,13 @@ database_name = "nodewright-mcp-status"
 # `npx wrangler d1 create nodewright-mcp-status` prints an id for a new account.
 database_id = "7b14fd43-b950-4a98-982f-627ed9cf0e02"
 migrations_dir = "migrations"
+
+# Cold archive of completed UTC days of raw checks (gzipped NDJSON). The
+# bucket mcp-status-archive already exists. Local/tests without this binding
+# skip the upload and still prune by age.
+[[r2_buckets]]
+binding = "ARCHIVE_BUCKET"
+bucket_name = "mcp-status-archive"
 
 # Optional, free: one aggregate data point per cron run (probed, ok, failed,
 # rate-limited, wall ms). No URLs, IPs or headers. Remove to turn it off.

@@ -34,7 +34,7 @@ export async function scheduled(event, env, options = {}) {
   const started = Date.now();
   try {
     if (event?.cron === DAILY_CRON) {
-      const summary = await runDaily(db, options);
+      const summary = await runDaily(db, { ...options, archiveBucket: options.archiveBucket ?? env?.ARCHIVE_BUCKET ?? null });
       recordRun(env, "daily", null, Date.now() - started);
       console.log("mcp-status: daily", JSON.stringify(summary));
       return summary;

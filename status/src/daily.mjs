@@ -23,8 +23,9 @@ import {
   SYNC_MAX_PAGES,
   TOOL_SNAPSHOTS_PER_REMOTE,
 } from "./config.mjs";
+import { archiveCompletedChecks } from "./archive.mjs";
 import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
-import { toolWatchReady } from "./schema.mjs";
+import { permanentTelemetryReady, toolWatchReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
 
@@ -38,6 +39,7 @@ const OPTED_OUT_REMOTE = `remote_id IN (
 ) OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)`;
 const PURGE_OPTED_OUT_CHANGES_SQL = `DELETE FROM tool_changes WHERE ${OPTED_OUT_REMOTE}`;
 const PURGE_OPTED_OUT_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE ${OPTED_OUT_REMOTE}`;
+const PURGE_OPTED_OUT_TRANSITIONS_SQL = `DELETE FROM state_transitions WHERE ${OPTED_OUT_REMOTE}`;
 const CLEAR_OPTED_OUT_TOOLS_SQL = `UPDATE remotes SET tools_json = NULL, list_hash = NULL, tool_count = NULL, spec_version = NULL, tools_checked_at = NULL
 WHERE id IN (
   SELECT r.id FROM remotes r
@@ -54,7 +56,7 @@ export const PRUNE_TOOL_SNAPSHOTS_SQL = `DELETE FROM tool_snapshots WHERE id IN 
   ) WHERE rn > ?1
 )`;
 
-export const ROLLUP_SQL = `WITH c AS (
+export const ROLLUP_SQL_LEGACY = `WITH c AS (
   SELECT remote_id, ok, latency_ms FROM checks WHERE checked_at >= ?1 AND checked_at < ?2
 ), lat AS (
   SELECT remote_id, latency_ms,
@@ -68,23 +70,63 @@ INSERT OR REPLACE INTO daily (remote_id, day, checks, ok, p50_latency_ms)
 SELECT c.remote_id, ?3, COUNT(*), SUM(c.ok), (SELECT p50.latency_ms FROM p50 WHERE p50.remote_id = c.remote_id)
 FROM c GROUP BY c.remote_id`;
 
+// Failure buckets from checks.ok / auth_hint / http_status (checks have no
+// error_code column). Exclusive: timeout, then 5xx, then auth, then other.
+export const ROLLUP_SQL = `WITH c AS (
+  SELECT remote_id, ok, latency_ms, auth_hint, http_status FROM checks WHERE checked_at >= ?1 AND checked_at < ?2
+), lat AS (
+  SELECT remote_id, latency_ms,
+         ROW_NUMBER() OVER (PARTITION BY remote_id ORDER BY latency_ms) AS rn,
+         COUNT(*) OVER (PARTITION BY remote_id) AS cnt
+  FROM c WHERE ok = 1 AND latency_ms IS NOT NULL
+), p50 AS (
+  SELECT remote_id, latency_ms FROM lat WHERE rn = (cnt + 1) / 2
+), p95 AS (
+  SELECT remote_id, latency_ms FROM lat WHERE rn = CASE WHEN cnt <= 1 THEN 1 ELSE (cnt * 95 + 99) / 100 END
+)
+INSERT OR REPLACE INTO daily (remote_id, day, checks, ok, p50_latency_ms, auth_fail, timeout, http_5xx, other_fail, p95_latency_ms)
+SELECT c.remote_id, ?3, COUNT(*), SUM(c.ok),
+       (SELECT p50.latency_ms FROM p50 WHERE p50.remote_id = c.remote_id),
+       SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND (c.http_status IS NULL OR c.http_status < 500)
+                 AND (c.auth_hint = 'oauth_broken' OR c.http_status IN (401, 403)) THEN 1 ELSE 0 END),
+       SUM(CASE WHEN c.ok = 0 AND c.auth_hint = 'timeout' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND c.http_status >= 500 THEN 1 ELSE 0 END),
+       SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND (c.http_status IS NULL OR c.http_status < 500)
+                 AND c.auth_hint <> 'oauth_broken' AND (c.http_status IS NULL OR c.http_status NOT IN (401, 403)) THEN 1 ELSE 0 END),
+       (SELECT p95.latency_ms FROM p95 WHERE p95.remote_id = c.remote_id)
+FROM c GROUP BY c.remote_id`;
+
 const dayStart = (ms) => Date.UTC(new Date(ms).getUTCFullYear(), new Date(ms).getUTCMonth(), new Date(ms).getUTCDate());
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const rfc3339 = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // Statements for the rollup of the last `days` complete UTC days (re-running
 // is harmless: INSERT OR REPLACE), the prune, and the indexable recompute.
-export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } = {}) {
+export function pruneChecksStatement(db, nowMs, archivedDays = null) {
+  // Prune only complete UTC days strictly before this midnight boundary so a
+  // 03:17 run cannot delete 01:00Z and leave 05:00Z of the same day.
+  const cutoff = new Date(dayStart(nowMs) - CHECKS_RETENTION_DAYS * DAY_MS).toISOString();
+  if (Array.isArray(archivedDays)) {
+    // ARCHIVE_BUCKET is bound: prune a day only after that day's R2 object is verified.
+    return db
+      .prepare("DELETE FROM checks WHERE checked_at < ?1 AND substr(checked_at, 1, 10) IN (SELECT value FROM json_each(?2))")
+      .bind(cutoff, JSON.stringify(archivedDays));
+  }
+  return db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(cutoff);
+}
+
+export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true, telemetry = true, archivedDays = null, pruneChecks = true } = {}) {
   const today = dayStart(nowMs);
   const statements = [];
+  const rollupSql = telemetry ? ROLLUP_SQL : ROLLUP_SQL_LEGACY;
   for (let d = days; d >= 1; d--) {
     const start = today - d * DAY_MS;
     statements.push(
-      db.prepare(ROLLUP_SQL).bind(new Date(start).toISOString(), new Date(start + DAY_MS).toISOString(), isoDay(start)),
+      db.prepare(rollupSql).bind(new Date(start).toISOString(), new Date(start + DAY_MS).toISOString(), isoDay(start)),
     );
   }
+  if (pruneChecks) statements.push(pruneChecksStatement(db, nowMs, archivedDays));
   statements.push(
-    db.prepare("DELETE FROM checks WHERE checked_at < ?1").bind(new Date(nowMs - CHECKS_RETENTION_DAYS * DAY_MS).toISOString()),
     db.prepare("DELETE FROM runs WHERE started_at < ?1").bind(new Date(nowMs - RUNS_RETENTION_DAYS * DAY_MS).toISOString()),
   );
   if (toolWatch) {
@@ -95,6 +137,7 @@ export function maintenanceStatements(db, nowMs, { days = 2, toolWatch = true } 
       db.prepare(CLEAR_OPTED_OUT_TOOLS_SQL),
     );
   }
+  if (telemetry) statements.push(db.prepare(PURGE_OPTED_OUT_TRANSITIONS_SQL));
   statements.push(db.prepare(INDEXABLE_SQL).bind(new Date(nowMs - INDEX_MIN_HISTORY_MS).toISOString()));
   return statements;
 }
@@ -512,14 +555,32 @@ export async function runDaily(db, options = {}) {
     // A registry outage must not stop the rollup and prune.
     syncError = err instanceof Error ? err.message : String(err);
   }
-  // Metadata first, so the indexable recompute sees it.
+  // Metadata first, so the indexable recompute sees it. Rollups and opt-out
+  // purges commit before R2 archival so an archive timeout cannot starve them.
   const ready = await toolWatchReady(db);
-  const statements = [...(sync?.statements ?? []), ...maintenanceStatements(db, nowMs, { toolWatch: ready.watch })];
+  const telemetry = await permanentTelemetryReady(db);
+  const statements = [
+    ...(sync?.statements ?? []),
+    ...maintenanceStatements(db, nowMs, {
+      toolWatch: ready.watch,
+      telemetry: telemetry.rollup && telemetry.transitions,
+      pruneChecks: false,
+    }),
+  ];
   await db.batch(statements);
+  let archive = { bound: false, archived: [], failed: [], keys: [] };
+  try {
+    archive = await archiveCompletedChecks(db, options.archiveBucket ?? null, nowMs);
+  } catch (err) {
+    console.error("mcp-status: archive failed:", err instanceof Error ? err.message : String(err));
+    if (options.archiveBucket) archive = { bound: true, archived: [], failed: ["*"], keys: [] };
+  }
+  await pruneChecksStatement(db, nowMs, archive.bound ? archive.archived : null).run();
   await demoteExcessTiers(db);
   return {
     sync: sync && { pages: sync.pages, seen: sync.seen, updated: sync.updated, remotesOffered: sync.remotesOffered, done: sync.done },
     syncError,
-    statements: statements.length,
+    archive: { bound: archive.bound, archived: archive.archived.length, failed: archive.failed.length },
+    statements: statements.length + 1,
   };
 }

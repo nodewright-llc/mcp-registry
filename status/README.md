@@ -26,6 +26,7 @@ the setup steps, for a redeploy or your own copy.
 | `src/failure.mjs` | Plain failure reasons and 7 d / 30 d uptime percentages |
 | `src/state.mjs` | Honest-status state machine (3 strikes over ≥15 min, 404/405 never down, 429 backoff) |
 | `src/daily.mjs` | Daily rollup (SQL window functions), pruning (including 3 snapshots per remote), indexable recompute, registry metadata sync; discovery slices |
+| `src/archive.mjs` | Gzipped NDJSON archive of completed UTC `checks` days to R2 `mcp-status-archive` |
 | `src/classify.mjs` | Shared `tierFor` rules and registry status (`deleted` / `deprecated`) |
 | `src/routes.mjs` | HTTP routes, canonical 301s, JSON API, sitemap, robots, badge, `caches.default` |
 | `src/pages.mjs`, `src/html.mjs` | Plain string templates; every value escaped; JSON-LD |
@@ -33,6 +34,7 @@ the setup steps, for a redeploy or your own copy.
 | `src/db.mjs` | Read queries for pages, and the SEO `isIndexable` rule |
 | `migrations/0001_init.sql` | D1 schema: `servers`, `remotes`, `checks`, `daily`, `runs`, `optouts`, `meta`, `slug_aliases` |
 | `migrations/0002_tool_changes.sql` | Tool-list hashes, change events, correction log |
+| `migrations/0003_permanent_telemetry.sql` | Daily failure counters, p95 latency, permanent `state_transitions` |
 | `tracked.json` | The curated list of tracked servers (reviewed in PRs) |
 | `testing/fake-d1.mjs` | Test-only D1 look-alike over `node:sqlite` |
 | `../scripts/seed-tracked.mjs` | Builds `tracked.json` from the registry (read-only) and `seed.sql` from it |
@@ -73,7 +75,7 @@ request cap. The batch of 80 checks uses that limit.
 | D1 bound parameters / query | 100 | One JSON parameter per write |
 | D1 rows written / month | 50,000,000 | One status update per checked remote. Tool snapshots and changes are a second batch |
 | D1 rows read / month | 25,000,000,000 | Pages cached; feeds cached 60 s |
-| D1 storage | 5 GB | Daily prune keeps 8 days of checks and runs, keeps `daily` rollups and tool-list change events permanently, and keeps the newest 3 tool snapshots per remote |
+| D1 storage | 5 GB | Daily prune keeps 30 days of checks and 8 days of runs, keeps `daily` rollups, tool-list change events and `state_transitions` permanently, and keeps the newest 3 tool snapshots per remote. Completed UTC check days are archived to R2 `mcp-status-archive` |
 
 At launch, `tracked.json` has the 59 Tier 1 servers. The larger batch and the
 every-minute probe cron are what let the directory cover the reachable public
@@ -199,8 +201,13 @@ Agents never run the commands marked "Ryan-only, changes the live database"
    `/status` shows "Unknown" until the first runs finish; with 69 remotes,
    all are checked within ~15 minutes.
 7. **Usage**: Workers Paid has no daily request cap. Apply
-   `0002_tool_changes.sql` with the other migrations before relying on stored
-   tool changes. Order: [DEPLOY.md](../DEPLOY.md).
+   `0002_tool_changes.sql` and `0003_permanent_telemetry.sql` with the other
+   migrations before relying on stored tool changes or permanent telemetry.
+   Ryan-only, changes the live database:
+   ```sh
+   npx wrangler d1 migrations apply nodewright-mcp-status --remote
+   ```
+   Order: [DEPLOY.md](../DEPLOY.md).
 8. **Search Console**: after 1-2 weeks of history (pages only become
    indexable after 24 h, and uptime % gets meaningful after ~7 days), submit
    `https://mcp.nodewright.com/sitemap.xml` in Google Search Console and Bing

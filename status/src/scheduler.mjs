@@ -7,7 +7,8 @@
 // has one bound parameter.
 
 import { blockedReason, probeRemotes } from "../../lib/health.mjs";
-import { toolWatchReady } from "./schema.mjs";
+import { failureReason } from "./failure.mjs";
+import { permanentTelemetryReady, toolWatchReady } from "./schema.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
 import {
   BREAKER_FAILURE_RATIO,
@@ -213,6 +214,20 @@ SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'),
 FROM json_each(?)
 WHERE EXISTS (SELECT 1 FROM remotes WHERE id = ? AND last_checked_at = ?)`;
 
+export const INSERT_STATE_TRANSITION_SQL = `INSERT OR IGNORE INTO state_transitions
+  (remote_id, server_name, from_state, to_state, changed_at, failure_reason, http_status)
+SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'),
+       json_extract(value, '$.from_state'), json_extract(value, '$.to_state'),
+       json_extract(value, '$.changed_at'), json_extract(value, '$.failure_reason'),
+       json_extract(value, '$.http_status')
+FROM json_each(?1)
+WHERE EXISTS (
+  SELECT 1 FROM remotes
+  WHERE id = json_extract(value, '$.remote_id')
+    AND last_checked_at = json_extract(value, '$.changed_at')
+    AND state = json_extract(value, '$.to_state')
+)`;
+
 export const INSERT_CHANGES_SQL = `INSERT INTO tool_changes (remote_id, server_name, seen_at, spec_version, change_type, tool_name, tool_hash, previous_hash, list_hash, previous_list_hash, tool_count, fields_json)
 SELECT json_extract(value, '$.remote_id'), json_extract(value, '$.server_name'), json_extract(value, '$.seen_at'),
        json_extract(value, '$.spec_version'), json_extract(value, '$.change_type'), json_extract(value, '$.tool_name'),
@@ -344,7 +359,7 @@ function checkBindValues(check, watchReady) {
 
 // Batch 1: each guarded status UPDATE is followed immediately by its check
 // insert, which runs only when changes() = 1. The runs row closes the batch.
-async function commitStatusBatch(db, { updates, checks, watchReady, runRow }) {
+async function commitStatusBatch(db, { updates, checks, watchReady, runRow, transitions = [], transitionsReady = false }) {
   const checkById = new Map(checks.map((row) => [row.remote_id, row]));
   const statements = [];
   const updateIndexes = [];
@@ -357,6 +372,11 @@ async function commitStatusBatch(db, { updates, checks, watchReady, runRow }) {
         db.prepare(watchReady ? INSERT_CHECK_IF_APPLIED_SQL : INSERT_CHECK_IF_APPLIED_LEGACY_SQL).bind(...checkBindValues(check, watchReady)),
       );
     }
+  }
+  // Same batch as the remotes UPDATE so a failed write cannot advance state
+  // without recording the transition. EXISTS gates on the applied row.
+  if (transitionsReady && transitions.length) {
+    statements.push(db.prepare(INSERT_STATE_TRANSITION_SQL).bind(JSON.stringify(transitions)));
   }
   statements.push(db.prepare(INSERT_RUN_SQL).bind(...runRow));
   const results = await db.batch(statements);
@@ -416,6 +436,7 @@ export async function runProbeCycle(db, options = {}) {
   const probe = options.probe ?? probeRemotes;
   const canaries = options.canaries ?? [];
   const watchReady = (await toolWatchReady(db)).watch;
+  const transitionsReady = (await permanentTelemetryReady(db)).transitions;
   const startedMs = now();
   const startedAt = new Date(startedMs).toISOString();
   const runStartedAt = startedAt;
@@ -463,6 +484,7 @@ export async function runProbeCycle(db, options = {}) {
 
   const updates = [];
   const checks = [];
+  const transitions = [];
   const toolStates = [];
   const snapshots = [];
   const toolChanges = [];
@@ -492,6 +514,21 @@ export async function runProbeCycle(db, options = {}) {
     update.run_started_at = runStartedAt;
     update.lease_until = leaseUntil;
     update.counter_kind = kind;
+    const prevState = remote.state || "unknown";
+    if (transitionsReady && update.state !== prevState) {
+      transitions.push({
+        remote_id: remote.id,
+        server_name: remote.server_name,
+        from_state: prevState,
+        to_state: update.state,
+        changed_at: update.last_checked_at,
+        failure_reason: failureReason(
+          { last_auth_hint: update.last_auth_hint, last_http_status: update.last_http_status },
+          update.state,
+        ),
+        http_status: update.last_http_status ?? null,
+      });
+    }
     if (watchReady) {
       update.tools_checked_at =
         check && result.toolSnapshot?.listHash ? check.checked_at : (remote.tools_checked_at ?? null);
@@ -530,6 +567,8 @@ export async function runProbeCycle(db, options = {}) {
     updates,
     checks,
     watchReady,
+    transitions,
+    transitionsReady,
     runRow: [
       startedAt,
       finishedAt,

@@ -1,5 +1,27 @@
-// Whether migration 0002 is present. The status Worker must keep checking and
-// keep serving feeds when this migration has not been applied yet.
+// Whether migrations 0002 / 0003 are present. The status Worker must keep
+// checking and keep serving feeds when a migration has not been applied yet.
+
+function missingSchema(err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /no such table|no such column/i.test(msg);
+}
+
+export async function permanentTelemetryReady(db) {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT
+           (SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'daily') AS daily_sql,
+           (SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'state_transitions') AS transitions_table`,
+      )
+      .first();
+    const daily = typeof row?.daily_sql === "string" && /\bauth_fail\b/.test(row.daily_sql) && /\bp95_latency_ms\b/.test(row.daily_sql);
+    return { rollup: daily, transitions: !!row?.transitions_table };
+  } catch (err) {
+    if (missingSchema(err)) return { rollup: false, transitions: false };
+    throw err;
+  }
+}
 
 export async function toolWatchReady(db) {
   const empty = { watch: false, corrections: false };
