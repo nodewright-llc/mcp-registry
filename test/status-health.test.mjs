@@ -435,13 +435,16 @@ test("watchRemotes does not fetch an opted-out OAuth metadata host", async () =>
 });
 
 test("HTTP 401 with an OAuth metadata timeout stays reachable sign-in required", async () => {
+  let metadataTimeouts = 0;
   const { result } = await withFetch((url) => {
-    if (String(url).includes("/mcp")) {
+    if (String(url) === "https://mcp.example.com/mcp") {
       return new Response(null, { status: 401, headers: { "www-authenticate": "Bearer realm=\"mcp\"" } });
     }
+    if (String(url).includes("/.well-known/")) metadataTimeouts++;
     throw new DOMException("timeout", "TimeoutError");
   }, () => watchRemotes([{ url: "https://mcp.example.com/mcp", type: "streamable-http" }], { timeoutMs: 1000 }));
   const remote = result.results[0];
+  assert.ok(metadataTimeouts >= 1);
   assert.equal(remote.httpStatus, 401);
   assert.notEqual(remote.authHint, "timeout");
   assert.ok(remote.authHint === "oauth" || remote.authHint === "auth_required");
