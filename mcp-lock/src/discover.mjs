@@ -101,10 +101,10 @@ export function validatePublicRemoteUrl(raw) {
     return { ok: false, reason: "URL path appears to contain a token or secret segment and will not be sent to the provenance API" };
   }
   parsed.hash = "";
-  const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+  // Trailing slashes are kept: /mcp and /mcp/ can be different endpoints.
   return {
     ok: true,
-    normalizedUrl: `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`,
+    normalizedUrl: `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}`,
   };
 }
 

@@ -89,8 +89,8 @@ export function normalizeRemoteUrl(raw) {
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
     if (parsed.username || parsed.password || parsed.search) return null;
     parsed.hash = "";
-    const pathname = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`;
+    // Trailing slashes are kept so /mcp and /mcp/ resolve to their own rows.
+    return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname}`;
   } catch {
     return null;
   }
@@ -192,17 +192,21 @@ function remoteColumnsSql(hasToolWatch) {
 
 async function resolveServerByIdentifier(db, identifier) {
   const lower = identifier.toLowerCase();
-  const row = await db
+  const { results: rows = [] } = await db
     .prepare(
       `SELECT ${SERVER_COLUMNS} FROM servers
        WHERE removed_at IS NULL
          AND (name = ?1 OR lower(name) = ?2 OR slug = ?2)
        ORDER BY (name = ?1) DESC, name
-       LIMIT 1`,
+       LIMIT 3`,
     )
     .bind(identifier, lower)
-    .first();
-  if (row) return row;
+    .all();
+  const exact = rows.find((r) => r.name === identifier);
+  if (exact) return exact;
+  // A case-insensitive spelling that fits more than one server is ambiguous.
+  if (rows.length === 1) return rows[0];
+  if (rows.length > 1) return null;
 
   const aliased = await db
     .prepare(

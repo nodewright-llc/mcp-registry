@@ -34,7 +34,7 @@ async function req(db, path, { method = "GET", cache = null, registryLookup = fi
 }
 
 test("parseProvenanceQuery and provenanceCacheSuffix validate, reject credentials, and canonicalize queries", () => {
-  assert.equal(normalizeRemoteUrl("HTTPS://MCP.Stripe.COM/v1/"), "https://mcp.stripe.com/v1");
+  assert.equal(normalizeRemoteUrl("HTTPS://MCP.Stripe.COM/v1/"), "https://mcp.stripe.com/v1/");
   assert.equal(normalizeRemoteUrl("javascript:alert(1)"), null);
   assert.equal(normalizeRemoteUrl("ftp://example.com"), null);
   // Shift-left regression: reject URLs with embedded credentials or query strings

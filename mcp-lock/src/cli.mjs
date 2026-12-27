@@ -284,10 +284,7 @@ export async function runCli(argv, io = {}) {
       const missing = [];
       for (const pinned of Object.values(existing.servers)) {
         const live =
-          matched.get(pinned.id) ??
-          matched.get(pinned.id.toLowerCase()) ??
-          matched.get(pinned.slug) ??
-          matched.get(pinned.slug.toLowerCase());
+          matched.get(pinned.id);
         if (!live) {
           missing.push(pinned.id);
           continue;
