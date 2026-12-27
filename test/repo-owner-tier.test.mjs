@@ -106,3 +106,33 @@ test("daily job reclassifies stored mismatches even when the registry sync retur
   assert.equal(good.official, 1);
   assert.equal(good.tier, 1);
 });
+
+test("git+ssh GitHub repository URLs are checked for owner mismatch", async () => {
+  const { toListRelease } = await import("../lib/core.mjs");
+  const rel = toListRelease({ server: { name: mismatchedName, version: "1.0.0", repository: { url: "git+ssh://git@github.com/zorp/mcp-registry.git" } } });
+  assert.equal(rel.repoOwnerMatch, false);
+  const same = toListRelease({ server: { name: mismatchedName, version: "1.0.0", repository: { url: "git+ssh://git@github.com/nodewright-llc/mcp-registry.git" } } });
+  assert.equal("repoOwnerMatch" in same, false);
+});
+
+test("daily sync restores tier 1 when a mismatched server's repository owner matches again", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  insertTier1(d, mismatchedName, "nw--mcp-registry", "https://github.com/zorp/mcp-registry");
+  d.raw.prepare("UPDATE servers SET official = 0, vendor_keys = '', tier = 2 WHERE name = ?").run(mismatchedName);
+  const page = async () => ({ servers: [registryItem(mismatchedName, "https://github.com/nodewright-llc/mcp-registry")], metadata: {} });
+  const out = await syncRegistry(d, T0, { fetchPage: page });
+  await d.batch(out.statements);
+  const row = d.raw.prepare("SELECT official, tier FROM servers WHERE name = ?").get(mismatchedName);
+  assert.equal(row.official, 1);
+  assert.equal(row.tier, 1, "corrected official server regains tier 1 eligibility");
+});
+
+test("daily sync does not promote a tier 2 server that was never mismatched", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  insertTier1(d, matchingName, "stripe-labs--agent-toolkit", "https://github.com/stripe-labs/agent-toolkit");
+  d.raw.prepare("UPDATE servers SET tier = 2 WHERE name = ?").run(matchingName);
+  const page = async () => ({ servers: [registryItem(matchingName, "https://github.com/stripe-labs/agent-toolkit")], metadata: {} });
+  const out = await syncRegistry(d, T0, { fetchPage: page });
+  await d.batch(out.statements);
+  assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = ?").get(matchingName).tier, 2);
+});

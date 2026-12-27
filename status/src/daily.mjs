@@ -281,6 +281,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
 
   const updates = [];
   const tierDemotions = [];
+  const tierRestorations = [];
   const newRemotes = [];
   let pages = 0;
   let done = false;
@@ -310,6 +311,14 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
       if (current.tier === 1 && m.repoOwnerMatch === false) {
         const tier = tierFor(item, nowMs);
         tierDemotions.push({ name, tier: tier === 2 ? 2 : 3 });
+      } else if (
+        current.tier !== 1 && m.official === 1 && !m.deleted && m.repoOwnerMatch !== false
+        && repoOwnerMismatch(name, current.repository_url)
+      ) {
+        // The stored repository belonged to a different owner and now matches
+        // again, so an official server gets tier 1 eligibility back. The
+        // capacity pass afterwards still enforces the tier 1 probe budget.
+        tierRestorations.push({ name, tier: 1 });
       }
       if (!m.deleted) {
         for (const r of m.remotes) {
@@ -339,6 +348,12 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
     statements.push(
       db.prepare(`UPDATE servers SET tier = json_extract(u.value, '$.tier') FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name') AND servers.tier = 1`)
         .bind(JSON.stringify(tierDemotions)),
+    );
+  }
+  if (tierRestorations.length) {
+    statements.push(
+      db.prepare(`UPDATE servers SET tier = 1 FROM json_each(?1) AS u WHERE servers.name = json_extract(u.value, '$.name') AND servers.tier <> 1`)
+        .bind(JSON.stringify(tierRestorations)),
     );
   }
   // INSERT OR IGNORE: remotes already tracked (same server and URL) are untouched.
