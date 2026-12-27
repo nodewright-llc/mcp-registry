@@ -60,3 +60,13 @@ namespace_id = "4202"
 [[analytics_engine_datasets]]
 binding = "MCP_ANALYTICS"
 dataset = "mcp_registry_tool_calls"
+
+# Free, same-account Service Binding. The hosted /mcp Worker and the status
+# Worker share mcp.nodewright.com, so a public fetch() of
+# /status/api/summary.json does not reach nodewright-mcp-status. This binding
+# lets search_servers and get_server read that summary over Cloudflare's
+# internal Worker-to-Worker path. Without it, the Worker falls back to global
+# fetch and fails open with health: null.
+[[services]]
+binding = "STATUS_WORKER"
+service = "nodewright-mcp-status"

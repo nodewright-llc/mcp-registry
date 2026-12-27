@@ -324,6 +324,10 @@ test("wrangler.toml binds a free rate limiter that the Worker entry uses", () =>
   assert.equal(Number(worker.match(/RATE_LIMIT_PERIOD_SECONDS = (\d+);/)?.[1]), period);
   assert.match(worker, /createRegistryCache\(\)/);
   assert.match(worker, /ctx\.waitUntil/);
+  assert.match(toml, /^\[\[services\]\]$/m);
+  assert.match(toml, /^binding = "STATUS_WORKER"$/m);
+  assert.match(toml, /^service = "nodewright-mcp-status"$/m);
+  assert.match(worker, /env\?\.STATUS_WORKER\?\.fetch/);
 });
 
 function wranglerConfigFiles(dir) {

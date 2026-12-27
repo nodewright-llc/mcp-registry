@@ -542,13 +542,20 @@ test("worker config deploys the shared handler on the free plan only", () => {
   const worker = readFileSync(new URL("../remote/worker.mjs", import.meta.url), "utf8");
   assert.match(toml, /^main = "remote\/worker\.mjs"$/m);
   assert.match(toml, /^compatibility_flags = \["nodejs_compat"\]$/m);
-  // No bindings that need a paid plan or extra setup.
-  assert.doesNotMatch(toml, /\[\[?(kv_namespaces|d1_databases|durable_objects|r2_buckets|queues|services|routes)/);
+  // No bindings that need a paid plan or extra setup. The free STATUS_WORKER
+  // Service Binding is allowed: it is same-account Worker-to-Worker only.
+  assert.doesNotMatch(toml, /\[\[?(kv_namespaces|d1_databases|durable_objects|r2_buckets|queues|routes)/);
+  assert.match(toml, /^\[\[services\]\]$/m);
+  assert.match(toml, /^binding = "STATUS_WORKER"$/m);
+  assert.match(toml, /^service = "nodewright-mcp-status"$/m);
+  assert.equal((toml.match(/^\[\[services\]\]$/gm) ?? []).length, 1);
   // No paid usage model and no [limits] block (cpu_ms needs a paid plan). The
   // free [[ratelimits]] binding is allowed.
   assert.doesNotMatch(toml, /usage_model|^\s*\[limits\]|cpu_ms/m);
   assert.match(worker, /from "\.\/http\.mjs"/);
   assert.match(worker, /setPackageVersion\(pkg\.version\)/);
+  assert.match(worker, /env\?\.STATUS_WORKER\?\.fetch/);
+  assert.match(worker, /statusFetch:/);
   // server.json lists the npm package over stdio and the one hosted remote.
   const serverJson = JSON.parse(readFileSync(new URL("../server.json", import.meta.url), "utf8"));
   assert.deepEqual(serverJson.packages.map((p) => p.transport), [{ type: "stdio" }]);

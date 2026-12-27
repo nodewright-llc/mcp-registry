@@ -274,6 +274,7 @@ async function handlePost(request, deadlineMs, options) {
   if (options.resultCache) coreOptions.resultCache = options.resultCache;
   if (typeof options.resolveHost === "function") coreOptions.resolveHost = options.resolveHost;
   if (typeof options.ownEndpoint === "string" && options.ownEndpoint) coreOptions.ownEndpoint = options.ownEndpoint;
+  if (typeof options.statusFetch === "function") coreOptions.statusFetch = options.statusFetch;
   // At most one analytics event per tools/call. The event is built from the
   // tool name, its arguments, the result and the timing only, never from the
   // Request (remote/analytics.mjs).
@@ -412,6 +413,9 @@ function museChallengeResponse(method) {
 // resolve to private addresses (remote/node.mjs passes one).
 // options.ownEndpoint, when set by the hosted Worker, makes a health probe of
 // that exact URL an in-process success instead of a same-zone self-fetch.
+// options.statusFetch, when set by the hosted Worker, reads the status summary
+// through the STATUS_WORKER Service Binding. Without it, status-index uses
+// global fetch.
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
   try {

@@ -136,6 +136,76 @@ test.beforeEach(() => {
   resetStatusIndexCache();
 });
 
+test("search_servers and get_server use statusFetch instead of global fetch when it is provided", async () => {
+  const items = [
+    registryItem("com.stripe/mcp", {
+      url: "https://mcp.stripe.com/mcp",
+      updatedAt: "2026-03-04T05:06:07Z",
+    }),
+    registryItem("io.github.example/flaky-pay", {
+      url: "https://pay.example.test/mcp",
+    }),
+  ];
+  const { mock } = mockWorld({
+    items,
+    statusPages: [
+      pageOf(
+        [
+          statusRow("com.stripe/mcp", { state: "up", latency_ms: 9 }),
+          statusRow("io.github.example/flaky-pay", {
+            state: "down",
+            failure_reason: "HTTP 5xx",
+            uptime_7d: 12,
+            breaking_change: true,
+          }),
+        ],
+        { page: 1, total: 2, nextPage: null },
+      ),
+    ],
+  });
+  const bindingCalls = [];
+  const statusFetch = async (input, init) => {
+    const href = String(input);
+    const parsed = new URL(href);
+    assert.equal(parsed.origin, STATUS_ORIGIN);
+    assert.equal(parsed.pathname, "/status/api/summary.json");
+    bindingCalls.push(href);
+    return mock(input, init);
+  };
+
+  await withMockFetch(async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.origin === STATUS_ORIGIN) {
+      throw new Error("global fetch must not read the status summary when statusFetch is provided");
+    }
+    return mock(url);
+  }, async () => {
+    const search = payload(await executeToolCall("search_servers", { query: "pay" }, { statusFetch }));
+    const flaky = search.servers.find((server) => server.name === "io.github.example/flaky-pay");
+    assert.ok(flaky, "search must still return the matching registry server");
+    assert.deepEqual(flaky.health, {
+      status: "down",
+      uptime_7d: 12,
+      uptime_30d: 98,
+      latency_ms: 12,
+      last_checked: "2026-12-27T02:00:00.000Z",
+      failure_reason: "HTTP 5xx",
+      breaking_change: true,
+    });
+    assert.match(search.healthSummary, /down/i);
+
+    const one = payload(await executeToolCall("get_server", { name: "com.stripe/mcp" }, { statusFetch }));
+    assert.equal(one.health.status, "up");
+    assert.equal(one.health.uptime_7d, 99.5);
+    assert.equal(one.health.uptime_30d, 98);
+    assert.equal(one.health.latency_ms, 9);
+    assert.equal(one.health.last_checked, "2026-12-27T02:00:00.000Z");
+    assert.equal(one.health.failure_reason, null);
+    assert.equal(one.health.breaking_change, false);
+  });
+  assert.ok(bindingCalls.length >= 1, "statusFetch must read the summary API");
+});
+
 test("search_servers and get_server attach live health, trust, and a health summary", async () => {
   const items = [
     registryItem("com.stripe/mcp", {
@@ -455,6 +525,37 @@ test("a non-integer nextPage fails open and does not cache a partial index", asy
     const second = await loadStatusIndex();
     assert.equal(second, null, "a malformed nextPage must not cache a partial map as complete");
     assert.equal(healthFor(second, "com.example/partial"), null);
+  });
+});
+
+test("a successful status body whose reader cancel never settles still returns promptly", async () => {
+  const payloadText = JSON.stringify(pageOf([statusRow("com.example/cached")], { page: 1, total: 1, nextPage: null }));
+  const bytes = new TextEncoder().encode(payloadText);
+  const mock = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ "content-type": "application/json" }),
+    body: {
+      getReader() {
+        let sent = false;
+        return {
+          async read() {
+            if (sent) return { done: true, value: undefined };
+            sent = true;
+            return { done: false, value: bytes };
+          },
+          cancel() {
+            return new Promise(() => {});
+          },
+        };
+      },
+    },
+  });
+  await withMockFetch(mock, async () => {
+    const started = Date.now();
+    const index = await loadStatusIndex({ timeoutMs: 200 });
+    assert.equal(healthFor(index, "com.example/cached").status, "up");
+    assert.ok(Date.now() - started < 200, "a hanging reader cancel must not stall past the timeout");
   });
 });
 

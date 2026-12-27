@@ -20,7 +20,7 @@ The npm package ships the stdio server, `lib/`, `skills/mcp-registry/SKILL.md`, 
 
 Search is a name substring of 3 to 100 characters. Spellings with spaces, hyphens, and underscores are normalized. Official results are those whose namespace equals an allowlisted vendor namespace exactly. Look-alike namespaces are not official. Repository URLs are not used for that flag, because the registry does not verify them.
 
-`search_servers` and `get_server` also read the public status summary (`/status/api/summary.json`, paged) and attach live `health` plus hostname/timestamp `trust` signals. That fetch uses a short timeout and a ~90 second in-memory cache. If status is slow, errors, or returns bad JSON, the registry result still returns with `health: null`.
+`search_servers` and `get_server` also read the public status summary (`/status/api/summary.json`, paged) and attach live `health` plus hostname/timestamp `trust` signals. That fetch uses a short timeout and a ~90 second in-memory cache. If status is slow, errors, or returns bad JSON, the registry result still returns with `health: null`. The hosted Worker reads the summary through the free `STATUS_WORKER` Service Binding, because a same-zone public fetch of `mcp.nodewright.com` does not reach the status Worker. CLI, stdio, and tests without that binding still use global `fetch`.
 
 `check_server_health` looks up one exact server name, then probes only that entry's `remotes`. The caller cannot pass a URL. Each remote gets one unauthenticated request. The response body is not read. Redirects are not followed. At most 5 remotes are checked, 3 at a time, with a 4 second timeout and a 5 minute in-memory cache.
 
