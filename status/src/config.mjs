@@ -64,9 +64,11 @@ export const OPTOUT_RECHECK_MS = 24 * HOUR;
 export const BREAKER_FAILURE_RATIO = 0.3;
 export const BREAKER_MIN_SAMPLE = 5;
 
-// Retention. `daily` rollups and `tool_changes` are kept permanently.
+// Retention. `daily` rollups, `tool_changes`, and `state_transitions` are kept
+// permanently. Hot raw `checks` stay 30 days in D1; completed UTC days are
+// copied to R2 first. `runs` stay 8 days (operational logs, not archived).
 // DAILY_RETENTION_DAYS is the feed lookback cap, not a prune window.
-export const CHECKS_RETENTION_DAYS = 8;
+export const CHECKS_RETENTION_DAYS = 30;
 export const DAILY_RETENTION_DAYS = 90;
 export const RUNS_RETENTION_DAYS = 8;
 

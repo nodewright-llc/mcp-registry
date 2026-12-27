@@ -8,7 +8,7 @@ If a deploy job skips because deploy is disabled or a rollback is queued or runn
 
 npm publish and official MCP Registry publishing on `v*` tags stay in `publish.yml` and still wait for Ryan as reviewer on the `npm-publish` environment.
 
-The status Worker still checks servers if migration 0002 is missing: it skips the tool-change writes and the feeds come back empty. Apply the migration first so those writes are stored. The deploy workflow does not apply D1 migrations.
+The status Worker still checks servers if migration 0002 is missing: it skips the tool-change writes and the feeds come back empty. If migration 0003 is missing, daily rollups stay on the old columns and state transitions are skipped. Apply the migrations first so those writes are stored. The deploy workflow does not apply D1 migrations.
 
 ## How merge leads to deploy
 
@@ -35,11 +35,11 @@ Do these in this order when standing up a new account.
 
 Confirm the Cloudflare account is on Workers Paid before deploying the status Worker. A run checks up to 80 remotes, which needs the Paid subrequest limit.
 
-### 1. database id, then migration 0002
+### 1. database id, then migrations 0002 and 0003
 
 `status/wrangler.toml` already has the live `nodewright-mcp-status` D1 `database_id`. Do not create a second database.
 
-Then apply `status/migrations/0002_tool_changes.sql`.
+Then apply `status/migrations/0002_tool_changes.sql` and `status/migrations/0003_permanent_telemetry.sql`.
 
 Ryan-only, changes the live database (agents never run it):
 
@@ -63,7 +63,7 @@ Ed25519 signing uses `node:crypto` under `nodejs_compat`. Confirm a deployed fee
 
 ### 3. Status Worker
 
-The status Worker uses the bindings in `status/wrangler.toml` (`STATUS_DB`, `STATUS_METRICS`, `STATUS_CANARY_URLS`, crons, and the `mcp.nodewright.com` routes). `workers_dev` stays off.
+The status Worker uses the bindings in `status/wrangler.toml` (`STATUS_DB`, `ARCHIVE_BUCKET` for R2 `mcp-status-archive`, `STATUS_METRICS`, `STATUS_CANARY_URLS`, crons, and the `mcp.nodewright.com` routes). `workers_dev` stays off.
 
 ### 4. `/mcp` Worker
 

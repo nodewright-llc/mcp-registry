@@ -5,6 +5,7 @@
 // every HTTP route. Skipped where node:sqlite is missing (Node 18/20).
 
 import assert from "node:assert/strict";
+import { gunzipSync } from "node:zlib";
 import test from "node:test";
 
 import {
@@ -89,8 +90,12 @@ const unreachable = () => {
 test("migrations create every table and index", { skip }, () => {
   const d = db();
   const names = d.raw.prepare("SELECT name, type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => `${r.type}:${r.name}`);
-  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "index:remotes_due", "index:remotes_server", "index:runs_started"]) {
+  for (const want of ["table:servers", "table:remotes", "table:checks", "table:daily", "table:optouts", "table:runs", "table:meta", "table:slug_aliases", "table:state_transitions", "index:remotes_due", "index:remotes_server", "index:runs_started", "index:idx_state_transitions_remote_time", "index:idx_state_transitions_time"]) {
     assert.ok(names.includes(want), want);
+  }
+  const dailyCols = d.raw.prepare("PRAGMA table_info(daily)").all().map((c) => c.name);
+  for (const col of ["auth_fail", "timeout", "http_5xx", "other_fail", "p95_latency_ms"]) {
+    assert.ok(dailyCols.includes(col), col);
   }
   assert.ok(migrationFiles().every((f) => /^\d{4}_/.test(f.name)));
 });
@@ -479,13 +484,13 @@ test("daily rollup computes checks, ok and p50 per remote per day, and prunes ol
   const ins = d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, ?, ?, ?, ?)");
   [100, 300, 200, 900].forEach((lat, i) => ins.run(iso(day + i * HOUR), "oauth", 401, lat, 1));
   ins.run(iso(day + 5 * HOUR), "timeout", null, 4000, 0);
-  ins.run(iso(T0 - 10 * 24 * HOUR), "oauth", 401, 50, 1); // older than 8 days
+  ins.run(iso(T0 - 31 * 24 * HOUR), "oauth", 401, 50, 1); // older than 30 days
   d.raw.prepare("INSERT INTO daily (remote_id, day, checks, ok) VALUES (1, '2026-08-01', 1, 1)").run();
   d.raw.prepare("INSERT INTO runs (started_at, finished_at, selected, probed, ok, failed, rate_limited) VALUES (?, ?, 0, 0, 0, 0, 0)").run(iso(T0 - 9 * 24 * HOUR), iso(T0 - 9 * 24 * HOUR));
   await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }) });
   const row = d.raw.prepare("SELECT * FROM daily WHERE day = '2026-12-11'").get();
-  assert.deepEqual({ ...row }, { remote_id: 1, day: "2026-12-11", checks: 5, ok: 4, p50_latency_ms: 200 });
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * HOUR)).n, 0);
+  assert.deepEqual({ ...row }, { remote_id: 1, day: "2026-12-11", checks: 5, ok: 4, p50_latency_ms: 200, auth_fail: 0, timeout: 1, http_5xx: 0, other_fail: 0, p95_latency_ms: 900 });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 + 3 * HOUR - CHECKS_RETENTION_DAYS * 24 * HOUR)).n, 0);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM daily WHERE day = '2026-08-01'").get().n, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM runs").get().n, 0);
 });
@@ -840,7 +845,7 @@ test("a discovery registry error stays inside the discovery slice", { skip }, as
   addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Old", remotes: ["https://mcp.stripe.com"] });
   const day = Date.parse("2026-12-11T00:00:00Z");
   d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 120, 1)").run(iso(day + 3600_000));
-  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - 10 * 24 * 3600_000));
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - (CHECKS_RETENTION_DAYS + 1) * 24 * 3600_000));
   const daily = await runDaily(d, {
     now: () => T0,
     fetchPage: async () => ({
@@ -858,7 +863,7 @@ test("a discovery registry error stays inside the discovery slice", { skip }, as
   assert.match(slice.discoverError, /discovery 503/);
   assert.equal(d.raw.prepare("SELECT title FROM servers WHERE name = 'com.stripe/mcp'").get().title, "Stripe");
   assert.equal(d.raw.prepare("SELECT checks FROM daily WHERE day = '2026-12-11'").get().checks, 1);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * 3600_000)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - CHECKS_RETENTION_DAYS * 24 * 3600_000)).n, 0);
 });
 
 test("discovery throws on a soft registry page and leaves cursors intact", { skip }, async () => {
@@ -960,7 +965,7 @@ test("a discovery batch failure leaves the daily sync, rollup, and prune committ
   addServer(d, { name: "com.stripe/mcp", slug: "com-stripe--mcp", title: "Old", remotes: ["https://mcp.stripe.com"] });
   const day = Date.parse("2026-12-11T00:00:00Z");
   d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 120, 1)").run(iso(day + 3600_000));
-  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - 10 * 24 * 3600_000));
+  d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, 'oauth', 401, 80, 1)").run(iso(T0 - (CHECKS_RETENTION_DAYS + 1) * 24 * 3600_000));
   await runDaily(d, {
     now: () => T0,
     fetchPage: async () => ({
@@ -983,7 +988,7 @@ test("a discovery batch failure leaves the daily sync, rollup, and prune committ
   assert.match(out.discoverError, /discovery batch failed/);
   assert.equal(d.raw.prepare("SELECT title FROM servers WHERE name = 'com.stripe/mcp'").get().title, "Stripe");
   assert.equal(d.raw.prepare("SELECT checks FROM daily WHERE day = '2026-12-11'").get().checks, 1);
-  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - 8 * 24 * 3600_000)).n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(iso(T0 - CHECKS_RETENTION_DAYS * 24 * 3600_000)).n, 0);
   assert.equal(d.raw.prepare("SELECT value FROM meta WHERE key = 'sync_updated_since'").get().value, "2026-12-12T00:00:00Z");
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/uncommitted'").get().n, 0);
 });
@@ -2228,7 +2233,19 @@ test("daily opt-out cleanup matches underscore hosts literally", { skip }, async
     d.raw.prepare("UPDATE remotes SET tools_json = ?, list_hash = 'cc' WHERE id = ?").run("[{\"name\":\"alpha\"}]", ids[name]);
   }
   d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('my_host.example', ?)").run(iso(T0));
+  d.raw
+    .prepare(
+      "INSERT INTO state_transitions (remote_id, server_name, from_state, to_state, changed_at) VALUES (?, ?, 'unknown', 'up', ?)",
+    )
+    .run(String(ids["hide/under"]), "hide/under", iso(T0));
+  d.raw
+    .prepare(
+      "INSERT INTO state_transitions (remote_id, server_name, from_state, to_state, changed_at) VALUES (?, ?, 'unknown', 'up', ?)",
+    )
+    .run(String(ids["keep/plain"]), "keep/plain", iso(T0));
   await runDaily(d, { now: () => T0 + 48 * HOUR, fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'hide/under'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'keep/plain'").get().n, 1);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["hide/under"]).n, 0);
   assert.equal(d.raw.prepare("SELECT tools_json FROM remotes WHERE id = ?").get(ids["hide/under"]).tools_json, null);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE remote_id = ?").get(ids["keep/plain"]).n, 1);
@@ -2432,4 +2449,116 @@ test("an expired lease fences out the earlier run even if it finishes first", { 
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at = ?").get(iso(aStart)).n, 0);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_snapshots WHERE list_hash = ?").get("bb".repeat(32)).n, 0);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM tool_changes").get().n, 0);
+});
+
+function mockArchiveBucket({ fail = false } = {}) {
+  const store = new Map();
+  return {
+    store,
+    async head(key) {
+      return store.has(key) ? { key, size: store.get(key).byteLength } : null;
+    },
+    async put(key, body) {
+      if (fail) throw new Error("r2 put failed");
+      const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+      store.set(key, bytes);
+      return { key };
+    },
+  };
+}
+
+test("0003 daily rollup stores failure counters and p95 latency", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "tel/x", slug: "tel--x", remotes: ["https://tel.example.com/mcp"] });
+  const day = Date.parse("2026-12-11T00:00:00Z");
+  const ins = d.raw.prepare("INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok) VALUES (1, ?, ?, ?, ?, ?)");
+  [100, 200, 300, 400, 900].forEach((lat, i) => ins.run(iso(day + i * HOUR), "open", 200, lat, 1));
+  ins.run(iso(day + 6 * HOUR), "timeout", null, 4000, 0);
+  ins.run(iso(day + 7 * HOUR), "http_error", 503, 80, 0);
+  ins.run(iso(day + 8 * HOUR), "oauth_broken", 401, 40, 0);
+  ins.run(iso(day + 9 * HOUR), "unreachable", null, null, 0);
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }) });
+  const row = d.raw.prepare("SELECT checks, ok, p50_latency_ms, p95_latency_ms, auth_fail, timeout, http_5xx, other_fail FROM daily WHERE day = '2026-12-11'").get();
+  assert.equal(row.checks, 9);
+  assert.equal(row.ok, 5);
+  assert.equal(row.timeout, 1);
+  assert.equal(row.http_5xx, 1);
+  assert.equal(row.auth_fail, 1);
+  assert.equal(row.other_fail, 1);
+  assert.equal(row.p50_latency_ms, 300);
+  assert.equal(row.p95_latency_ms, 900);
+});
+
+test("state_transitions record changes, stay idempotent, persist, and purge on literal opt-out", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "tr/live", slug: "tr--live", remotes: ["https://live-tr.example.com/mcp"] });
+  addServer(d, { name: "tr/under", slug: "tr--under", remotes: ["https://api.my_host.example/mcp"] });
+  addServer(d, { name: "tr/plain", slug: "tr--plain", remotes: ["https://api.myhost.example/mcp"] });
+  addServer(d, { name: "tr/pct", slug: "tr--pct", remotes: ["https://pct.example/mcp"] });
+  d.raw.prepare("UPDATE remotes SET host = 'api.my%host.example' WHERE server_name = 'tr/pct'").run();
+  await withFetch(oauth, async () => {
+    await runProbeCycle(d, { now: () => T0, rng });
+  });
+  const live = remotesOf(d, "tr/live")[0];
+  assert.equal(live.state, "up");
+  const first = d.raw.prepare("SELECT * FROM state_transitions WHERE server_name = 'tr/live'").all().map((r) => ({ ...r }));
+  assert.equal(first.length, 1);
+  assert.equal(first[0].from_state, "unknown");
+  assert.equal(first[0].to_state, "up");
+  assert.equal(first[0].changed_at, iso(T0));
+  await withFetch(oauth, async () => {
+    await runProbeCycle(d, { now: () => T0 + 10 * 60_000, rng });
+  });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/live'").get().n, 1);
+  d.raw.prepare("UPDATE remotes SET next_check_at = ? WHERE server_name = 'tr/live'").run(iso(T0));
+  await withFetch(oauth, async () => {
+    await runProbeCycle(d, { now: () => T0, rng });
+  });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/live'").get().n, 1);
+  const oldAt = iso(T0 - 120 * 24 * HOUR);
+  d.raw
+    .prepare("INSERT INTO state_transitions (remote_id, server_name, from_state, to_state, changed_at) VALUES (?, 'tr/live', 'up', 'degraded', ?)")
+    .run(String(live.id), oldAt);
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES ('my_host.example', ?), ('my%host.example', ?)").run(iso(T0), iso(T0));
+  await d.batch(maintenanceStatements(d, T0 + 3 * HOUR));
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/live' AND changed_at = ?").get(oldAt).n, 1);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/under'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/pct'").get().n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM state_transitions WHERE server_name = 'tr/plain'").get().n, 1);
+});
+
+test("R2 archive writes gzipped NDJSON, prunes only after success, and keeps checks if put fails", { skip }, async () => {
+  const d = db();
+  addServer(d, { name: "ar/x", slug: "ar--x", remotes: ["https://ar.example.com/mcp"] });
+  const oldDay = "2026-11-10";
+  const recentDay = "2026-12-11";
+  const insert = d.raw.prepare(
+    "INSERT INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  insert.run(`${oldDay}T01:00:00.000Z`, "open", 200, 40, 1, "2026-07-28", 2, "aa");
+  insert.run(`${oldDay}T02:00:00.000Z`, "timeout", null, 4000, 0, null, null, null);
+  insert.run(`${recentDay}T03:00:00.000Z`, "oauth", 401, 50, 1, null, null, null);
+  const expectedOld = d.raw
+    .prepare("SELECT remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash FROM checks WHERE checked_at >= ? AND checked_at < ? ORDER BY remote_id, checked_at")
+    .all(`${oldDay}T00:00:00.000Z`, "2026-11-11T00:00:00.000Z")
+    .map((r) => ({ ...r }));
+
+  const failing = mockArchiveBucket({ fail: true });
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: failing });
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at < ?").get(`${oldDay}T23:59:59.000Z`).n, 2);
+  assert.equal(failing.store.size, 0);
+
+  const bucket = mockArchiveBucket();
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: bucket });
+  const key = `checks/2026/11/${oldDay}.ndjson.gz`;
+  assert.ok(bucket.store.has(key), key);
+  const text = gunzipSync(bucket.store.get(key)).toString("utf8");
+  const lines = text.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(lines, expectedOld);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ? AND checked_at < ?").get(`${oldDay}T00:00:00.000Z`, "2026-11-11T00:00:00.000Z").n, 0);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM checks WHERE checked_at >= ?").get(`${recentDay}T00:00:00.000Z`).n, 1);
+  const again = mockArchiveBucket();
+  again.store.set(key, bucket.store.get(key));
+  await runDaily(d, { now: () => T0 + 3 * HOUR, fetchPage: async () => ({ servers: [] }), archiveBucket: again });
+  assert.equal(again.store.get(key), bucket.store.get(key));
 });

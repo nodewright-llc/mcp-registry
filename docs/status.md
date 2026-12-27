@@ -91,10 +91,16 @@ live status in structured data.
 
 ## Data kept
 
-`checks` (raw results, plus the list hash, tool count and protocol version
-when a list was read) for 8 days, `daily` rollups permanently, `runs` for
-8 days, tool-list change events permanently, and the newest 3 tool-list
-snapshots per remote. No cookies, no
+Hot D1 keeps raw `checks` (plus the list hash, tool count and protocol version
+when a list was read) for 30 days. Completed UTC days are copied first to the
+R2 bucket `mcp-status-archive` as gzipped NDJSON at
+`checks/YYYY/MM/YYYY-MM-DD.ndjson.gz`. If `ARCHIVE_BUCKET` is not bound
+(local runs and tests), the upload is skipped and D1 still prunes by age. If
+the bucket is bound and an upload fails, that day's raw `checks` stay in D1.
+`daily` rollups (including `auth_fail`, `timeout`, `http_5xx`, `other_fail`,
+and `p95_latency_ms`), `tool_changes`, and `state_transitions` are kept
+permanently. `runs` stay 8 days. The newest 3 tool-list snapshots per remote
+are kept. No cookies, no
 tracking scripts, no visitor counts, no raw IP addresses. Each tool has
 five SHA-256 hashes: name and title together, description, input schema,
 output schema, and annotations. A change event names which of those hashes
