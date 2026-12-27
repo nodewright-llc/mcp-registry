@@ -149,10 +149,10 @@ This server is listed on Glama: https://glama.ai/mcp/servers/nodewright-llc/mcp-
 
 ## Tools
 
-Each tool has a human-readable `title` for client directories. Calling a tool returns the same fields as before.
+Each tool has a human-readable `title` for client directories. `search_servers` and `get_server` keep the previous registry fields and add live `health` and `trust`.
 
-1. `search_servers` (Search MCP servers): find the latest matching servers by a name substring (3 to 100 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below).
-2. `get_server` (Get an MCP server): inspect one exact server name. Version defaults to latest.
+1. `search_servers` (Search MCP servers): find the latest matching servers by a name substring (3 to 100 characters). Spellings are normalized, so `new relic`, `new-relic`, and `newrelic` all find New Relic's servers. Each result has a `publisher` and an `official` flag, and official servers are listed first (see below). Each result also includes live `health` from the status index when that index is reachable, and `trust` signals (`official_vendor_domain_match`, `repo_last_updated`). `healthSummary` names down or degraded servers in the page.
+2. `get_server` (Get an MCP server): inspect one exact server name. Version defaults to latest. The result includes the same `health`, `trust`, and `healthSummary` fields.
 3. `list_server_versions` (List MCP server versions): list published versions of one named server. The default is the 20 newest. The maximum is 100.
 4. `list_servers` (Browse MCP servers): browse the latest servers with no search query, in the registry's name order. Every argument is optional. See [Browsing with list_servers](#browsing-with-list_servers).
 5. `check_server_health` (Check MCP server health): live-check the remote endpoints one named server lists in the registry: is it up, how fast, and does it want OAuth. The official registry does not offer this. See [Live health checks](#live-health-checks-with-check_server_health).

@@ -113,6 +113,11 @@ function expectedRelease(name) {
       ? `github.com/${namespace.slice("io.github.".length)}`
       : namespace.split(".").reverse().join("."),
     official,
+    health: null,
+    trust: {
+      official_vendor_domain_match: false,
+      repo_last_updated: meta.publishedAt,
+    },
   };
 }
 
