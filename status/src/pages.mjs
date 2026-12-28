@@ -382,7 +382,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 // "Needs attention" table. LOCK_COPY_JS serves the Copy button from /status/lock.js,
 // which the /status CSP allows with script-src 'self' (no 'unsafe-inline').
 export const MCP_LOCK_COMMAND = "npx @nodewright/mcp-lock init";
-export const LOCK_COPY_JS = `(()=>{const b=document.querySelector("[data-copy-lock]");if(!b||!navigator.clipboard)return;let t;b.onclick=async()=>{try{await navigator.clipboard.writeText(b.getAttribute("data-copy-lock"));b.textContent="Copied";clearTimeout(t);t=setTimeout(()=>b.textContent="Copy",1600)}catch{}}})()`;
+export const LOCK_COPY_JS = `(()=>{const b=document.querySelector("[data-copy-lock]");if(!b)return;let t;b.onclick=async()=>{try{await navigator.clipboard.writeText(b.getAttribute("data-copy-lock"));b.textContent="Copied"}catch{b.textContent="Copy failed";const c=b.closest?.("#mcp-lock")?.querySelector(".lock-cmd code");if(c)window.getSelection()?.selectAllChildren(c)}clearTimeout(t);t=setTimeout(()=>b.textContent="Copy",1600)}})()`;
 
 function mcpLockFunnel() {
   return `<section class="lock" id="mcp-lock" aria-labelledby="mcp-lock-title">
@@ -429,7 +429,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
   // HTML closes each cell at the next td or the end of the row. Omit
   // optional end tags to keep the two 25-row tables within the page budget.
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : ""}<td>${esc(relativeTime(s.lastChange, nowMs))}</tr>`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}</tr>`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td></tr>`)
