@@ -444,3 +444,24 @@ test("invalid percent-encoding in an encoded URL fails closed", () => {
   assert.equal(out.includes(`user:${secret}@`), false, out);
   assert.equal(out.includes(`token=${secret}`), false, out);
 });
+
+test("Bearer after percent-encoded whitespace is redacted", () => {
+  const secret = "DUMMYSECRETVALUE99";
+  for (const gap of ["%20", "%09", "%0A", "%0D", "%2B", "%2b"]) {
+    const input = `Authorization%3A${gap}Bearer${gap}${secret}`;
+    const out = redactSecrets(input);
+    assert.equal(out.includes(secret), false, `${gap}: ${out}`);
+  }
+  assert.equal(redactSecrets(`nonBearer ${secret}`).includes(secret), true);
+});
+
+test("get_server HTTP 500 redacts Bearer after percent-encoded whitespace", async () => {
+  const secret = "DUMMYSECRETVALUE99";
+  const echoed = `Authorization%3A%20Bearer%20${secret}`;
+  await withMockFetch(async () => json({ detail: echoed }, 500), async () => {
+    const outcome = await executeToolCall("get_server", { name: "io.github.example/demo" });
+    const text = textOf(outcome);
+    assert.equal(outcome.result.isError, true, text);
+    assert.equal(text.includes(secret), false, text);
+  });
+});
