@@ -36,7 +36,7 @@ enabled = true
 invocation_logs = false
 
 [triggers]
-# Probe due remotes on every minute except 7, 17, 22, 37 and 52 (<= 80 checks
+# Probe due remotes on every minute except 7, 17, 22, 37 and 52 (<= 100 checks
 # per run). 7,22,37,52: discovery slice every 15 minutes (3 recent + 12
 # backfill pages). 17 3: daily rollup, prune, indexable recompute, registry
 # metadata sync (<= 15 registry fetches). Probe, discovery and daily never

@@ -1,7 +1,7 @@
 // Page renderers: pure functions from loaded data to { html, indexable }.
 // No D1 access here, so escaping, SEO and wording rules are unit-tested.
 
-import { ABOUT_URL, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT, TIER_LABEL } from "./config.mjs";
+import { ABOUT_URL, COVERAGE_WINDOW_HOURS, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT, TIER_LABEL } from "./config.mjs";
 import { failureReason, uptimePercent } from "./failure.mjs";
 import { parseStoredTools } from "./feeds.mjs";
 import { attr, communityInstallStrip, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
@@ -397,6 +397,29 @@ function mcpLockFunnel() {
 
 // servers: grouped servers, each with .state, .authHint, .indexable, .lastChange
 
+// Coverage readout for /status, from each visible server's newest
+// last_checked_at (live D1 data loaded for this page). A server counts as
+// checked when that timestamp is within the window. Never checked (null) or
+// unparseable timestamps do not count. Opted-out servers are left out, like
+// the other overview counts.
+export function checkCoverage(servers, nowMs, windowHours = COVERAGE_WINDOW_HOURS) {
+  const cutoff = nowMs - windowHours * 60 * 60 * 1000;
+  let checked = 0;
+  let total = 0;
+  for (const s of servers) {
+    if (s.opted_out) continue;
+    total++;
+    const at = s.lastChecked ? Date.parse(s.lastChecked) : NaN;
+    if (Number.isFinite(at) && at >= cutoff) checked++;
+  }
+  return { checked, total, windowHours };
+}
+
+export function coverageSentence({ checked, total, windowHours }) {
+  const hours = windowHours === 1 ? "hour" : "hours";
+  return `${checked} of ${total} checked in the last ${windowHours} ${hours}.`;
+}
+
 export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null }) {
   const counts = givenCounts ?? { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
   if (!givenCounts) {
@@ -440,7 +463,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <header>
 <div class="title"><h1>Live MCP server status</h1>
 <a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a></div>
-<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
+<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} ${esc(coverageSentence(checkCoverage(visible, nowMs)))} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
 </header>
 <ul class="metrics">
 <li>${stateBadge("up", "Up")} <b>${counts.up}</b></li>
@@ -605,7 +628,7 @@ ${keyBlock}
 </ul>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Tier 1 servers (vendors' own verified namespaces, at most 150 remotes) about every 10 minutes, tier 2 active servers (at most 1,500 remotes) every 60 minutes, and tier 3 long-tail servers every 24 hours, at most 2 remotes per host per run, 80 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
+<p>Tier 1 servers (vendors' own verified namespaces, at most 150 remotes) about every 10 minutes, tier 2 active servers (at most 1,500 remotes) every 60 minutes, and tier 3 long-tail servers every 24 hours, at most 2 remotes per host per run, 100 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>
