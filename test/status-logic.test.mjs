@@ -250,7 +250,7 @@ function candidates(n, hostOf = (i) => `h${i}.example.com`) {
 
 test("a batch never exceeds the probe budget", () => {
   const { batch, deferred } = selectBatch(candidates(200));
-  assert.equal(MAX_PROBES_PER_RUN, 80);
+  assert.equal(MAX_PROBES_PER_RUN, 100);
   assert.equal(batch.length, MAX_PROBES_PER_RUN);
   assert.equal(deferred.length, 200 - MAX_PROBES_PER_RUN);
   assert.equal(selectBatch(candidates(200), { budget: 37 }).batch.length, 37);

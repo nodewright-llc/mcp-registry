@@ -72,11 +72,11 @@ Uppercase or trailing-slash URLs 301 to the canonical form. Old slugs in
 ## Budget (Workers Paid)
 
 The account is on Workers Paid: 10,000 subrequests per invocation and no daily
-request cap. The batch of 80 checks uses that limit.
+request cap. The batch of 100 checks uses that limit.
 
 | Limit | Value | This Worker |
 | --- | --- | --- |
-| External subrequests / invocation (Paid) | 10,000 | ≤ 80 checks per probe run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages). A 401/403 adds at most two OAuth GETs. A run stays at or under 800 fetches |
+| External subrequests / invocation (Paid) | 10,000 | ≤ 100 checks per probe run. A tool-list read is a few HTTP calls (discover, maybe initialize, at most two `tools/list` pages). A 401/403 adds at most two OAuth GETs. A run stays at or under 800 fetches |
 | D1 queries / invocation | 10,000 | Probe run: 2 selects + one batch. Writes use `json_each(?)`, one bound parameter each |
 | D1 bound parameters / query | 100 | One JSON parameter per write |
 | D1 rows written / month | 50,000,000 | One status update per checked remote. Tool snapshots and changes are a second batch |
@@ -88,7 +88,7 @@ every-minute probe cron are what let the directory cover the reachable public
 remote set (caps at 40,000 remotes) without a new paid service. Per host, still
 at most 2 remotes per run, on the tier interval (10 min / 60 min / 24 h), with
 12 probes in parallel. Caps are 150 tier 1 remotes and 1,500 tier 2 remotes so
-40,000 tracked remotes stay under 4,400 checks/hour.
+40,000 tracked remotes stay under 5,500 checks/hour.
 
 ## Test locally (no Cloudflare account needed)
 

@@ -61,7 +61,7 @@ test("tiered cadence and fan-out stay inside Workers Paid bounds", () => {
   assert.equal(TIER_INTERVAL_MS[2], 60 * MIN);
   assert.equal(TIER_INTERVAL_MS[3], 24 * HOUR);
   assert.equal(PROBE_CONCURRENCY, 12);
-  assert.equal(MAX_PROBES_PER_RUN, 80);
+  assert.equal(MAX_PROBES_PER_RUN, 100);
   assert.equal(MAX_PER_HOST_PER_RUN, 2);
   assert.equal(MAX_OAUTH_FETCHES_PER_REMOTE, 2);
   assert.ok(MAX_FETCHES_PER_RUN <= 800);
@@ -273,7 +273,7 @@ test("tier assignment routes verified, active, and long-tail remotes and fits th
   const tier2Hour = TIER2_REMOTE_CAP;
   const tier3Hour = (40000 - TIER1_REMOTE_CAP - TIER2_REMOTE_CAP) / 24;
   const total = tier1Hour + tier2Hour + tier3Hour;
-  assert.equal(HOURLY_PROBE_BUDGET, 4400);
+  assert.equal(HOURLY_PROBE_BUDGET, 5500);
   assert.ok(total <= 4400, `${total} hourly probes`);
   assert.ok(HOURLY_PROBE_BUDGET - total > 400, "headroom remains above 400 checks/hour");
 });

@@ -64,7 +64,7 @@ On the hosted Worker only:
 
 The limit is approximate. Cloudflare can let a short burst through. Shared egress IPs share one budget. The Node runner and the stdio server have no rate limit.
 
-The status checker caps work per run (80 checks, 2 per host), backs off on HTTP 429, and treats a burst of failures as its own network problem instead of marking the fleet down.
+The status checker caps work per run (100 checks, 2 per host), backs off on HTTP 429, and treats a burst of failures as its own network problem instead of marking the fleet down.
 
 ## Privacy
 

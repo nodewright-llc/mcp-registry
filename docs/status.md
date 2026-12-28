@@ -38,13 +38,13 @@ endpoints of a curated set of MCP Registry servers answer.
 - Cadence: Tier 1 (vendors' own verified namespaces, at most 150 remotes)
   every 10 min, Tier 2 (active known servers, at most 1,500 remotes) every
   60 min, Tier 3 (long-tail, the remaining remotes up to 40,000) every 24 h,
-  ±10% jitter; at most 80 checks per run, 12 at a time, and 2 remotes per
+  ±10% jitter; at most 100 checks per run, 12 at a time, and 2 remotes per
   host per run. At those caps the hourly load is about 3,998 checks, under
-  the 4,400 checks/hour probe budget. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
+  the 5,500 checks/hour probe budget. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
   share a minute with discovery or the daily job. A tool-list
   read adds a few HTTP calls to that same host. An OAuth discovery read
   adds at most two GETs after a 401 or 403. The account is on Workers
-  Paid, which is why a run can do 80 checks. Caps are 40,000 tracked remotes.
+  Paid, which is why a run can do 100 checks. Caps are 40,000 tracked remotes.
 
 ## What a check means
 
@@ -118,7 +118,7 @@ pages say the owner asked not to be monitored.
 ## Known limits
 
 - One vantage point per run (whichever Cloudflare location runs the cron).
-- Workers Paid cadence: 80 probes on every minute except 7, 17, 22, 37 and 52, enough for
+- Workers Paid cadence: 100 probes on every minute except 7, 17, 22, 37 and 52, enough for
   the reachable public remote set at the tier intervals above.
 - `/status` pages and `/status/api/summary.json` include `uptime_7d` and
   `uptime_30d` (0-100, or null when there is no history), `latency_ms`, and

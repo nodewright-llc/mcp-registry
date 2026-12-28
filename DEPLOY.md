@@ -33,7 +33,7 @@ Do these in this order when standing up a new account.
 
 ### 0. Confirm Workers Paid
 
-Confirm the Cloudflare account is on Workers Paid before deploying the status Worker. A run checks up to 80 remotes, which needs the Paid subrequest limit.
+Confirm the Cloudflare account is on Workers Paid before deploying the status Worker. A run checks up to 100 remotes, which needs the Paid subrequest limit.
 
 ### 1. database id, then migrations 0002 and 0003
 

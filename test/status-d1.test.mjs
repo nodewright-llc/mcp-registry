@@ -1892,7 +1892,7 @@ test("candidate pool of 5,000 fills the batch when one host dominates the first 
   d.raw.exec("BEGIN");
   for (let i = 0; i < 400; i++) insert.run(`https://big.example.com/mcp/${i}`, iso(T0 - 2 * MIN));
   d.raw.exec("COMMIT");
-  for (let i = 0; i < 90; i++) {
+  for (let i = 0; i < MAX_PROBES_PER_RUN + 10; i++) {
     addServer(d, { name: `other.v${i}/m`, slug: `other-v${i}--m`, remotes: [`https://other-${i}.example.com/mcp`] });
   }
   assert.equal(CANDIDATE_POOL, 5000);
