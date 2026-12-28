@@ -357,10 +357,43 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview td a:hover{color:var(--mint);text-decoration:underline}
 .overview .policy{margin-top:24px;max-width:85ch}
 .overview .policy summary{color:var(--soft)}
+.lock{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 28px;align-items:center;margin:18px 0 0;padding:12px 16px;border:1px solid var(--line);border-left:2px solid var(--mint);background:#0d131d}
+.lock h2{font-size:15px;margin:0 0 2px}
+.lock p{margin:0;color:var(--soft)}
+.lock-run{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px 14px}
+.lock-cmd{display:flex;border:1px solid var(--line);background:#090d14}
+.lock-cmd code{border-radius:0;background:none;padding:7px 12px;white-space:nowrap}
+.lock-cmd button{border:0;border-left:1px solid var(--line);border-radius:0;background:#121a26;color:#eef3fa;font:600 13px system-ui;padding:7px 14px;min-width:4.6rem}
+.lock-cmd button:hover{color:var(--mint)}
+.lock-links{font-size:13px;white-space:nowrap}
+.lock-links a+a{margin-left:12px}
+.lock-meta{grid-column:1/-1;margin:0;font-size:12px;color:var(--soft)}
 @media(max-width:760px){
+  .lock{grid-template-columns:minmax(0,1fr)}
+  .lock-run{justify-content:flex-start}
+  .lock-cmd{width:100%}
+  .lock-cmd code{flex:1;white-space:nowrap;word-break:normal;overflow-x:auto}
+  .lock-cmd button{min-height:44px}
   .overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
   .overview .metrics li{padding:0;border:0;justify-content:space-between}
 }`;
+
+// mcp-lock funnel on /status, a compact strip between the metrics row and the
+// "Needs attention" table. LOCK_COPY_JS serves the Copy button from /status/lock.js,
+// which the /status CSP allows with script-src 'self' (no 'unsafe-inline').
+export const MCP_LOCK_COMMAND = "npx @nodewright/mcp-lock init";
+export const LOCK_COPY_JS = `(()=>{const b=document.querySelector("[data-copy-lock]");if(!b||!navigator.clipboard)return;let t;b.onclick=async()=>{try{await navigator.clipboard.writeText(b.getAttribute("data-copy-lock"));b.textContent="Copied";clearTimeout(t);t=setTimeout(()=>b.textContent="Copy",1600)}catch{}}})()`;
+
+function mcpLockFunnel() {
+  return `<section class="lock" id="mcp-lock" aria-labelledby="mcp-lock-title">
+<div><h2 id="mcp-lock-title">Pin your remote MCP servers in CI</h2>
+<p>mcp-lock writes <code>mcp-lock.json</code> from your MCP config. <code>mcp-lock check</code> fails CI when a remote server quietly changes its tools, auth, or owner.</p></div>
+<div class="lock-run"><div class="lock-cmd"><code>${esc(MCP_LOCK_COMMAND)}</code><button type="button" data-copy-lock="${attr(MCP_LOCK_COMMAND)}">Copy</button></div>
+<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a></p></div>
+<p class="lock-meta">MIT · Zero runtime deps · SLSA v1 provenance</p>
+</section>
+<script src="/status/lock.js"></script>`;
+}
 
 // servers: grouped servers, each with .state, .authHint, .indexable, .lastChange
 
@@ -416,6 +449,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <li>${stateBadge("down", "Not reachable")} <b>${counts.down}</b></li>
 <li>${stateBadge("unknown", "Unknown")} <b>${counts.unknown}</b></li>
 </ul>
+${mcpLockFunnel()}
 <h2>Needs attention</h2>
 ${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
@@ -426,7 +460,7 @@ ${breakingSection(visible)}
 <details class="policy"><summary>Provenance and neutrality</summary>
 <p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p></details>`;
 
-  const html = layout(
+  let html = layout(
     {
       bodyClass: "overview",
       inlineInstall: true,
@@ -446,6 +480,9 @@ ${breakingSection(visible)}
     },
     body,
   );
+  // Drop source newlines (outside <pre>) to keep the page inside its size budget.
+  const parts = html.split(/(<pre>[\s\S]*?<\/pre>)/);
+  html = parts.map((part, i) => (i % 2 ? part : part.replace(/\n */g, ""))).join("");
   return { html, indexable: true, counts };
 }
 

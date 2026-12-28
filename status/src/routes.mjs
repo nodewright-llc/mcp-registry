@@ -32,7 +32,7 @@ import { esc } from "./html.mjs";
 import { buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
 import { MAP_JS, renderMap } from "./map-page.mjs";
-import { displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { LOCK_COPY_JS, displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
@@ -52,6 +52,10 @@ async function mapCsp() {
   const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
   return `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
+
+// /status loads the mcp-lock copy button script from its own origin.
+const OVERVIEW_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function respond(body, { status = 200, type = "text/html; charset=utf-8", maxAge = 0, cors = false, extra = {} } = {}) {
   const headers = new Headers({ "content-type": type, ...SECURITY_HEADERS, ...extra });
@@ -313,6 +317,9 @@ export async function route(request, env, { now = () => Date.now(), registryLook
   if (canonical !== path) return redirect(canonical || "/status");
 
   if (path === "/robots.txt") return respond(robotsTxt(), { type: "text/plain; charset=utf-8", maxAge: CACHE_TTL.robots });
+  if (path === "/status/lock.js") {
+    return respond(LOCK_COPY_JS, { type: "text/javascript; charset=utf-8", maxAge: CACHE_TTL.page });
+  }
   if (path === "/status/about") {
     return html(renderAbout({ publicKey: publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) }).html, 300);
   }
@@ -398,7 +405,9 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       server.uptime7d = extra?.uptime_7d ?? null;
       server.uptime30d = extra?.uptime_30d ?? null;
     }
-    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total }).html, CACHE_TTL.page);
+    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total }).html, CACHE_TTL.page, {
+      "content-security-policy": OVERVIEW_CSP,
+    });
   }
   if (path === "/status/map" || path === "/status/api/map.json") {
     const [servers, lastRun] = await Promise.all([loadServers(db, nowMs, { descriptions: true }), getLastRun(db)]);

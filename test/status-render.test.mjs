@@ -387,7 +387,7 @@ test("badge SVG is static text only", () => {
 
 // --- budget --------------------------------------------------------------------------------
 
-test("the largest pages stay under 30 KB and render quickly", () => {
+test("the largest pages stay under their size budget and render quickly", () => {
   const servers = Array.from({ length: 1000 }, (_, i) => ({
     ...server({ name: `com.v${i}/mcp`, slug: `com-v${i}--mcp`, title: `Vendor ${i}`, vendor_keys: i % 3 ? "" : ",stripe," }),
     state: i % 7 ? "up" : "down",
@@ -400,7 +400,8 @@ test("the largest pages stay under 30 KB and render quickly", () => {
   const overview = renderOverview({ servers, nowMs: NOW }).html;
   const serverPage = page();
   const elapsed = performance.now() - started;
-  assert.ok(overview.length < 30_000, `overview ${overview.length} bytes`);
+  // 31 KB: the mcp-lock funnel strip adds about 1.8 KB to the overview.
+  assert.ok(overview.length < 31_000, `overview ${overview.length} bytes`);
   assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
   assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
 });
