@@ -406,3 +406,41 @@ test("get_server HTTP 500 redacts a percent-encoded PEM private key", async () =
   const unit = redactSecrets(`/v0.1/servers/${encodedPem}/versions/latest`);
   assert.equal(unit.includes(PEM_BODY), false, unit);
 });
+
+test("redactSecrets stays linear on repeated Bearer- input", () => {
+  const input = "Bearer-".repeat(16000);
+  const started = performance.now();
+  const out = redactSecrets(input);
+  const elapsed = performance.now() - started;
+  assert.equal(out, input);
+  assert.ok(elapsed < 100, `redactSecrets took ${elapsed.toFixed(1)} ms`);
+});
+
+test("comma-separated URLs redact userinfo and query secrets on every URL", () => {
+  const secret = "DUMMYSECRETVALUE99";
+  const input = `https://example.org/a,https://user:${secret}@example.org/b?token=${secret}`;
+  const out = redactSecrets(input);
+  assert.equal(out.includes(secret), false, out);
+  assert.equal(out.includes(`user:${secret}@`), false, out);
+  assert.equal(out.includes("https://example.org/a"), true, out);
+  assert.equal(out.includes("https://example.org/b"), true, out);
+});
+
+test("encoded credential URLs after a Unicode dotted I still redact secrets", () => {
+  const secret = "DUMMYSECRETVALUE99";
+  const encoded = encodeURIComponent(`https://user:${secret}@example.org/b?token=${secret}`);
+  const input = `İ${encoded}`;
+  const out = redactSecrets(input);
+  assert.equal(out.startsWith("İ"), true, out);
+  assert.equal(out.includes(secret), false, out);
+  assert.equal(out.includes(`user:${secret}@`), false, out);
+});
+
+test("invalid percent-encoding in an encoded URL fails closed", () => {
+  const secret = "DUMMYSECRETVALUE99";
+  const encoded = `${encodeURIComponent(`https://user:${secret}@example.org/b?token=${secret}`)}%FF`;
+  const out = redactSecrets(`/v0.1/servers/${encoded}/versions/latest`);
+  assert.equal(out.includes(secret), false, out);
+  assert.equal(out.includes(`user:${secret}@`), false, out);
+  assert.equal(out.includes(`token=${secret}`), false, out);
+});
