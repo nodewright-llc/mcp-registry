@@ -4,7 +4,7 @@
 // columns (security_flags_json, security_checked_at) or security_events.
 
 import { ORIGIN } from "./config.mjs";
-import { safeHttpsUrl } from "./daily.mjs";
+import { safeHttpsUrl, trackableRemotes } from "./daily.mjs";
 import { UNTRUSTED_THIRD_PARTY_LABEL, repoOwnerMismatch } from "./core-bridge.mjs";
 import { OPTOUT_HOST_SQL, getOptouts } from "./db.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -505,8 +505,10 @@ async function ownServerFallbackRecord(registryLookup, optouts, nowMs, preferred
   const server = entry.server && typeof entry.server === "object" ? entry.server : entry;
   const status = entry._meta?.["io.modelcontextprotocol.registry/official"]?.status;
   if (status === "deleted" || status === "deprecated") return null;
+  if (server?.name !== OWN_SERVER_NAME) return null;
+  const safeUrls = new Set(trackableRemotes(server.remotes).map((r) => r.url));
   const remotes = (Array.isArray(server?.remotes) ? server.remotes : [])
-    .filter((r) => typeof r?.url === "string" && normalizeRemoteUrl(r.url))
+    .filter((r) => typeof r?.url === "string" && safeUrls.has(r.url.trim()) && normalizeRemoteUrl(r.url))
     .map((r) => ({
       url: r.url.trim(),
       transport: String(r.type).toLowerCase() === "sse" ? "sse" : "streamable-http",

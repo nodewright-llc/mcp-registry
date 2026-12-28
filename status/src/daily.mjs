@@ -506,6 +506,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } 
   }
 
   const slugs = assignSlugs(admitted.map((c) => c.name), takenSlugs);
+  for (const slug of slugs.values()) takenSlugs.add(slug);
   const nowIso = new Date(nowMs).toISOString();
   const servers = admitted.map((c) => ({
     name: c.name,
@@ -546,9 +547,11 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } 
       if (entry && status !== "deleted" && status !== "deprecated") {
         const m = metadataOf(entry);
         const remotes = m.remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
-        if (m.name === OWN_SERVER_NAME && remotes.length > 0 && remoteTotal + remotes.length <= MAX_TRACKED_REMOTES) {
+        if (m.name === OWN_SERVER_NAME && remotes.length > 0 && remoteTotal + remotes.length <= MAX_TRACKED_REMOTES && newServers < DISCOVERY_MAX_NEW_SERVERS_PER_DAY) {
           const slug = assignSlugs([OWN_SERVER_NAME], takenSlugs).get(OWN_SERVER_NAME);
           const tier = tierFor(entry, nowMs) ?? 3;
+          if (tier === 1 && tierRemotes[1] + remotes.length > TIER1_REMOTE_CAP) tier = 2;
+          if (tier === 2 && tierRemotes[2] + remotes.length > TIER2_REMOTE_CAP) tier = 3;
           statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
             name: OWN_SERVER_NAME, slug, title: m.title ?? null, description: m.description ?? null,
             publisher: m.publisher ?? null, official: m.official, vendor_keys: m.vendor_keys,
@@ -576,7 +579,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } 
       backfill.done ? null : backfill.cursor ?? null,
       nowIso,
       today,
-      String(newServers),
+      String(newServers + ownInserted),
     ),
   );
   await db.batch(statements);
