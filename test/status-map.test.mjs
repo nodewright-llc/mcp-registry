@@ -247,7 +247,8 @@ test("status and map CSP allow Cloudflare analytics without wildcards or unsafe 
     const script = directives.find((item) => item.startsWith("script-src "));
     assert.ok(script.split(" ").includes("https://static.cloudflareinsights.com"));
     assert.ok(!script.includes("'unsafe-inline'"));
-    if (path === "/status") assert.equal(script, "script-src https://static.cloudflareinsights.com");
+    // /status also allows its own /status/lock.js (mcp-lock Copy button), nothing else.
+    if (path === "/status") assert.equal(script, "script-src 'self' https://static.cloudflareinsights.com");
     assert.equal(directives.find((item) => item.startsWith("connect-src ")), "connect-src 'self' https://cloudflareinsights.com");
   }
 });
