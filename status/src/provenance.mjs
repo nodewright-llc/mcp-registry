@@ -4,7 +4,7 @@
 // columns (security_flags_json, security_checked_at) or security_events.
 
 import { ORIGIN } from "./config.mjs";
-import { safeHttpsUrl } from "./daily.mjs";
+import { safeHttpsUrl, trackableRemotes } from "./daily.mjs";
 import { UNTRUSTED_THIRD_PARTY_LABEL, repoOwnerMismatch } from "./core-bridge.mjs";
 import { OPTOUT_HOST_SQL, getOptouts } from "./db.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -478,6 +478,72 @@ function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, 
   };
 }
 
+
+// NodeWright's own hosted server (io.github.nodewright-llc/mcp-registry,
+// https://mcp.nodewright.com/mcp) is listed in the official registry, but the
+// status seed predates it and discovery backfill has not reached it yet, so it
+// can be missing from D1. Until discovery tracks it, answer lookups for this
+// one server from its live official registry record instead of 404.
+export const OWN_SERVER_NAME = "io.github.nodewright-llc/mcp-registry";
+export const OWN_SERVER_SLUG = "io-github-nodewright-llc--mcp-registry";
+export const OWN_SERVER_URL = "https://mcp.nodewright.com/mcp";
+
+function isOwnServerIdentifier(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  return v === OWN_SERVER_NAME || v === OWN_SERVER_SLUG;
+}
+
+async function ownServerFallbackRecord(registryLookup, optouts, nowMs, preferredUrl = null) {
+  if (isOptedOut("mcp.nodewright.com", optouts)) return null;
+  let entry;
+  try {
+    entry = await registryLookup(OWN_SERVER_NAME);
+  } catch {
+    return null;
+  }
+  if (!entry || typeof entry !== "object") return null;
+  const server = entry.server && typeof entry.server === "object" ? entry.server : entry;
+  const status = entry._meta?.["io.modelcontextprotocol.registry/official"]?.status;
+  if (status === "deleted" || status === "deprecated") return null;
+  if (server?.name !== OWN_SERVER_NAME) return null;
+  const safeUrls = new Set(trackableRemotes(server.remotes).map((r) => r.url));
+  const remotes = (Array.isArray(server?.remotes) ? server.remotes : [])
+    .filter((r) => typeof r?.url === "string" && safeUrls.has(r.url.trim()) && normalizeRemoteUrl(r.url))
+    .map((r) => ({
+      url: r.url.trim(),
+      transport: String(r.type).toLowerCase() === "sse" ? "sse" : "streamable-http",
+      host: new URL(r.url.trim()).hostname.toLowerCase(),
+      state: "unknown",
+    }));
+  if (!remotes.some((r) => normalizeRemoteUrl(r.url) === OWN_SERVER_URL)) return null;
+  const row = {
+    name: OWN_SERVER_NAME,
+    slug: OWN_SERVER_SLUG,
+    title: typeof server.title === "string" ? server.title : null,
+    publisher: null,
+    official: 1,
+    version: typeof server.version === "string" ? server.version : null,
+    repository_url: typeof server.repository?.url === "string" ? server.repository.url : null,
+    repository_from_registry: true,
+    tier: 1,
+    opted_out: 0,
+  };
+  return serializeProvenance(row, remotes, [], optouts, nowMs, preferredUrl);
+}
+
+function ownServerResponse(record, generatedAt) {
+  return {
+    status: 200,
+    body: {
+      notice: UNTRUSTED_THIRD_PARTY_LABEL,
+      generated_at: generatedAt,
+      server: record,
+      servers: [record],
+      not_found: [],
+    },
+  };
+}
+
 export async function queryProvenance(db, parsed, nowMs, { registryLookup = defaultRegistryLookup } = {}) {
   const generatedAt = new Date(nowMs).toISOString();
   const repoByServer = new Map();
@@ -487,6 +553,11 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
   if (parsed.mode === "server") {
     const server = await resolveServerByIdentifier(db, parsed.query);
     if (!server) {
+      if (isOwnServerIdentifier(parsed.query)) {
+        const stored = await db.prepare("SELECT opted_out, removed_at FROM servers WHERE name = ?1").bind(OWN_SERVER_NAME).first();
+        const own = stored ? null : await ownServerFallbackRecord(registryLookup, optouts, nowMs);
+        if (own) return ownServerResponse(own, generatedAt);
+      }
       return { status: 404, maxAge: 60, body: { error: "not_found" } };
     }
     const [remotesMap, changesMap, currentKeys] = await Promise.all([
@@ -516,6 +587,13 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
   if (parsed.mode === "url") {
     const candidates = await resolveServerByUrl(db, parsed.normalizedUrl);
     if (candidates.length === 0) {
+      if (parsed.normalizedUrl === OWN_SERVER_URL) {
+        // A stored NodeWright server row with no stored remote still owns its
+        // opt-out and removal state, so do not answer around it.
+        const stored = await db.prepare("SELECT opted_out, removed_at FROM servers WHERE name = ?1").bind(OWN_SERVER_NAME).first();
+        const own = stored ? null : await ownServerFallbackRecord(registryLookup, optouts, nowMs, OWN_SERVER_URL);
+        if (own) return ownServerResponse(own, generatedAt);
+      }
       return { status: 404, maxAge: 0, body: { error: "not_found" } };
     }
     // Historical remotes stay in D1, so the first stored match may belong to a
@@ -592,13 +670,22 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
       nowMs,
     ),
   );
+  let missing = notFound;
+  if (notFound.some(isOwnServerIdentifier) && !matched.some((s) => s.name === OWN_SERVER_NAME)) {
+    const stored = await db.prepare("SELECT opted_out, removed_at FROM servers WHERE name = ?1").bind(OWN_SERVER_NAME).first();
+    const own = stored ? null : await ownServerFallbackRecord(registryLookup, optouts, nowMs);
+    if (own) {
+      records.push(own);
+      missing = notFound.filter((q) => !isOwnServerIdentifier(q));
+    }
+  }
   return {
     status: 200,
     body: {
       notice: UNTRUSTED_THIRD_PARTY_LABEL,
       generated_at: generatedAt,
       servers: records,
-      not_found: notFound,
+      not_found: missing,
     },
   };
 }
