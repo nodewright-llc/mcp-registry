@@ -1,10 +1,12 @@
+// Shift-left check: /status, mcp-lock --help, and the mcp-lock README must say
+// the checks cover public, no-sign-in remote MCP servers only, and must name
+// the sign-in limit right after the benefit.
+
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { renderOverview } from "../status/src/pages.mjs";
+import { runCli } from "../mcp-lock/src/cli.mjs";
 
 function checkScope(copy) {
   assert.match(copy, /public, no-sign-in remote MCP servers only/);
@@ -21,20 +23,11 @@ test("the overview names the public probe limit immediately after the mcp-lock b
   checkScope(limit[1]);
 });
 
-test("mcp-lock help explains the public probe limit", (t) => {
-  // Capture stdout in a file because some sandboxes block child process pipes.
-  const dir = mkdtempSync(join(tmpdir(), "mcp-lock-help-"));
-  t.after(() => rmSync(dir, { recursive: true }));
-  const path = join(dir, "stdout");
-  const fd = openSync(path, "w");
-  try {
-    execFileSync(process.execPath, ["mcp-lock/bin/mcp-lock.mjs", "--help"], {
-      stdio: ["ignore", fd, "inherit"],
-    });
-  } finally {
-    closeSync(fd);
-  }
-  const help = readFileSync(path, "utf8");
+test("mcp-lock help explains the public probe limit", async () => {
+  const lines = [];
+  const code = await runCli(["--help"], { stdout: (line) => lines.push(line), stderr: (line) => lines.push(line) });
+  assert.equal(code, 0);
+  const help = lines.join("\n");
   checkScope(help.split("owner drift in CI.\n")[1]?.split("\n")[0] ?? "");
 });
 
