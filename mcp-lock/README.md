@@ -22,12 +22,26 @@ npx @nodewright/mcp-lock check
 Pin specific servers instead of scanning config files:
 
 ```bash
-npx @nodewright/mcp-lock init --server com.stripe/mcp --server io.github.nodewright-llc/mcp-registry
+npx @nodewright/mcp-lock init --server io.github.github/github-mcp-server --server app.linear/linear
 npx @nodewright/mcp-lock init --url https://example.com/mcp
 ```
 
-After you have reviewed a reported change, refresh the lockfile on purpose:
+Import the remote servers already configured in Cursor or Claude with one command:
 
+```bash
+# Cursor: ./.cursor/mcp.json, or ~/.cursor/mcp.json if the project file is missing
+npx @nodewright/mcp-lock init --from-cursor
+
+# Claude Code / Claude Desktop: ./.mcp.json, then the Claude Desktop config for this OS
+npx @nodewright/mcp-lock init --from-claude
+
+# Or point at a specific file
+npx @nodewright/mcp-lock init --from-cursor ./path/to/mcp.json --from-claude ./path/to/claude_desktop_config.json
+```
+
+Both flags accept an optional path, either as the next argument or with `=path`. Local stdio servers (a `command` with no remote URL) are skipped, and the import prints how many remote servers were imported and how many local servers were skipped. Headers, `env` values, authorization tokens, URL credentials, and query strings are never copied into `mcp-lock.json` or printed. A remote URL that contains credentials or query parameters is skipped.
+
+After you have reviewed a reported change, refresh the lockfile on purpose:
 ```bash
 npx @nodewright/mcp-lock update
 ```
@@ -37,7 +51,7 @@ If you cloned this repo, run `node mcp-lock/bin/mcp-lock.mjs <command>` instead 
 ## Commands
 
 ```
-mcp-lock init   [--config <path>] [--server <id>] [--url <remote-url>] [--lockfile <path>] [--api <base-url>] [--json]
+mcp-lock init   [--config <path>] [--from-cursor [path]] [--from-claude [path]] [--server <id>] [--url <remote-url>] [--lockfile <path>] [--api <base-url>] [--json]
 mcp-lock check  [--lockfile <path>] [--api <base-url>] [--json]
 mcp-lock update [--lockfile <path>] [--api <base-url>] [--json]
 ```
@@ -45,6 +59,8 @@ mcp-lock update [--lockfile <path>] [--api <base-url>] [--json]
 | Option | Description |
 | --- | --- |
 | `--config <path>` | MCP config file to scan (repeatable, `init` only). Defaults to `.cursor/mcp.json`, `.mcp.json`, `claude_desktop_config.json`. |
+| `--from-cursor [path]` | Import remote servers from a Cursor MCP config (`init` only). Default: `./.cursor/mcp.json`, then `~/.cursor/mcp.json`. An explicit path is the only file read. |
+| `--from-claude [path]` | Import remote servers from a Claude Code or Claude Desktop MCP config (`init` only). Default: `./.mcp.json`, then `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%/Claude/claude_desktop_config.json` on Windows, or `~/.config/Claude/claude_desktop_config.json` on Linux. An explicit path is the only file read. |
 | `--server <id>` | Registry server name or slug to pin (repeatable, `init` only). |
 | `--url <remote-url>` | Remote MCP server URL to pin (repeatable, `init` only). |
 | `--lockfile <path>` | Path to the lockfile (default: `mcp-lock.json`). |
@@ -53,7 +69,7 @@ mcp-lock update [--lockfile <path>] [--api <base-url>] [--json]
 | `-h, --help` | Show help. |
 | `-v, --version` | Show version. |
 
-`--config`, `--server`, and `--url` are rejected on `check` and `update`. `check` and `update` ignore the `api` value stored in the lockfile; only `--api` or `MCP_LOCK_API_URL` can point them at a different API.
+`--config`, `--from-cursor`, `--from-claude`, `--server`, and `--url` are rejected on `check` and `update`. `check` and `update` ignore the `api` value stored in the lockfile; only `--api` or `MCP_LOCK_API_URL` can point them at a different API.
 
 ## CI with GitHub Actions
 
@@ -77,7 +93,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npx @nodewright/mcp-lock@0.1.2 check --lockfile mcp-lock.json
+      - run: npx @nodewright/mcp-lock@0.2.0 check --lockfile mcp-lock.json
 ```
 
 Or use the bundled composite action from this repo:
