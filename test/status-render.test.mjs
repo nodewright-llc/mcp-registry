@@ -400,8 +400,8 @@ test("the largest pages stay under their size budget and render quickly", () => 
   const overview = renderOverview({ servers, nowMs: NOW }).html;
   const serverPage = page();
   const elapsed = performance.now() - started;
-  // 31 KB: the mcp-lock funnel strip adds about 1.8 KB to the overview.
-  assert.ok(overview.length < 31_000, `overview ${overview.length} bytes`);
+  // Allow 50 "State change" labels in addition to the 31 KB overview budget.
+  assert.ok(overview.length < 31_000 + 50 * "State change".length, `overview ${overview.length} bytes`);
   assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
   assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
 });
