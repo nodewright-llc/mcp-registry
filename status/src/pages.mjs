@@ -374,6 +374,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
   .lock-cmd{width:100%}
   .lock-cmd code{flex:1;white-space:nowrap;word-break:normal;overflow-x:auto}
   .lock-cmd button{min-height:44px}
+  .lock-links{white-space:normal}
   .overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
   .overview .metrics li{padding:0;border:0;justify-content:space-between}
 }`;
@@ -389,7 +390,7 @@ function mcpLockFunnel() {
 <div><h2 id="mcp-lock-title">Pin your remote MCP servers in CI</h2>
 <p>mcp-lock writes <code>mcp-lock.json</code> from your MCP config. <code>mcp-lock check</code> fails CI when a remote server quietly changes its tools, auth, or owner. It covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes.</p></div>
 <div class="lock-run"><div class="lock-cmd"><code>${esc(MCP_LOCK_COMMAND)}</code><button type="button" data-copy-lock="${attr(MCP_LOCK_COMMAND)}">Copy</button></div>
-<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a></p></div>
+<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a><a href="/status/pricing">Planned pricing</a></p></div>
 <p class="lock-meta">MIT · Zero runtime deps · SLSA v1 provenance</p>
 </section>
 <script src="/status/lock.js"></script>`;
@@ -507,6 +508,77 @@ ${breakingSection(visible)}
   const parts = html.split(/(<pre>[\s\S]*?<\/pre>)/);
   html = parts.map((part, i) => (i % 2 ? part : part.replace(/\n */g, ""))).join("");
   return { html, indexable: true, counts };
+}
+
+
+// --- Planned pricing ----------------------------------------------------------
+
+// Planned mcp-lock pricing at /status/pricing. Static page, no database read.
+// Paid tiers are planned only: no billing, checkout or Stripe is wired.
+const PRICING_CSS = `${DETAIL_CSS}
+.tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:14px;margin:18px 0}
+.tier{border:1px solid var(--line);border-radius:6px;background:#121a26;padding:16px 18px}
+.tier h2{font-size:17px;margin:0 0 4px}
+.tier .price{font-size:26px;font-weight:650;margin:6px 0}
+.tier .planned{display:inline-block;border:1px solid var(--line);padding:2px 8px;font-size:12px;color:var(--soft)}
+.tier ul{padding-left:18px;margin:10px 0}
+.tier .tier-limit{color:var(--soft);border-left:2px solid var(--line);padding-left:10px}
+`;
+
+export function renderPricing() {
+  const body = `<main>
+<nav class="crumbs"><a href="/status">Status</a> › Planned pricing</nav>
+<h1>Planned mcp-lock pricing</h1>
+<p>These are the planned prices for mcp-lock and the provenance feed. The paid tiers are planned, and billing is not live yet. There is no checkout and no payment on this site. Prices could change before billing opens.</p>
+<div class="tiers">
+<article class="tier" id="tier-free">
+<h2>Free</h2>
+<p class="price">$0</p>
+<ul>
+<li>The open-source <code>@nodewright/mcp-lock</code> CLI, which writes <code>mcp-lock.json</code> and fails CI when a pinned remote server changes.</li>
+<li>The public <a href="/status">/status</a> board of remote MCP server checks.</li>
+</ul>
+<p class="tier-limit">Limit: mcp-lock covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes. You run it yourself in your own CI.</p>
+<p><a class="btn" href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">Use the free CLI</a></p>
+<p class="muted"><code>${esc(MCP_LOCK_COMMAND)}</code></p>
+</article>
+<article class="tier" id="tier-team">
+<h2>Team</h2>
+<p class="price">$49/mo</p>
+<p class="planned">Planned, billing not live yet</p>
+<ul>
+<li>Scheduled drift alerts for your team's lockfiles.</li>
+<li>Private or custom server checks.</li>
+</ul>
+<p class="tier-limit">Limit: not available yet, so you cannot sign up or pay today. It would not replace running the free CLI in CI, and a drift alert is not a security audit.</p>
+<p><a href="mailto:support@nodewright.com?subject=mcp-lock%20Team%20interest">Email us if you want Team when it opens</a></p>
+</article>
+<article class="tier" id="tier-vendor">
+<h2>Vendor / API</h2>
+<p class="price">$399/mo</p>
+<p class="planned">Planned, billing not live yet</p>
+<ul>
+<li>A high-volume provenance feed.</li>
+<li>Webhook and API access for security and gateway vendors.</li>
+</ul>
+<p class="tier-limit">Limit: not available yet, so there is no API key or webhook to set up today. Provenance data shows objective facts. It is not a safety verdict, a security audit, or a malware scan.</p>
+<p><a href="mailto:support@nodewright.com?subject=mcp-lock%20Vendor%20API%20interest">Email us if you want Vendor / API when it opens</a></p>
+</article>
+</div>
+<p class="muted">Questions about the planned tiers: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Nothing here charges you, and the free CLI and status board stay free.</p>
+</main>`;
+  return layout(
+    {
+      bodyClass: "detail",
+      inlineInstall: true,
+      extraCss: PRICING_CSS,
+      title: "Planned mcp-lock pricing | NodeWright",
+      description: "Planned prices for mcp-lock: Free $0, Team $49/mo and Vendor / API $399/mo. Paid tiers are planned and billing is not live yet.",
+      canonical: "/status/pricing",
+      indexable: true,
+    },
+    `${statusTop(null)}\n${body}`,
+  );
 }
 
 // --- Vendor page --------------------------------------------------------------

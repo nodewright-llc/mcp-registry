@@ -32,7 +32,7 @@ import { esc } from "./html.mjs";
 import { buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
 import { MAP_JS, renderMap } from "./map-page.mjs";
-import { LOCK_COPY_JS, displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { LOCK_COPY_JS, displayName, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderPricing, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
@@ -319,6 +319,9 @@ export async function route(request, env, { now = () => Date.now(), registryLook
   if (path === "/robots.txt") return respond(robotsTxt(), { type: "text/plain; charset=utf-8", maxAge: CACHE_TTL.robots });
   if (path === "/status/lock.js") {
     return respond(LOCK_COPY_JS, { type: "text/javascript; charset=utf-8", maxAge: CACHE_TTL.page });
+  }
+  if (path === "/status/pricing") {
+    return html(renderPricing(), CACHE_TTL.page);
   }
   if (path === "/status/about") {
     return html(renderAbout({ publicKey: publicKeyFromPem(env?.FEED_SIGNING_PRIVATE_KEY) }).html, 300);
