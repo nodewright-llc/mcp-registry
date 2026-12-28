@@ -450,13 +450,14 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
     }
   }
   const uptimeText = (value) => (value == null ? "n/a" : `${value}%`);
-  // HTML closes each cell at the next td or the end of the row. Omit
-  // optional end tags to keep the two 25-row tables within the page budget.
+  // HTML closes each cell at the next td or the end of the row, and each
+  // row at the next tr or the end of the section. Omit optional end tags
+  // to keep the overview tables within the page budget.
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}</tr>`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td></tr>`)
+    .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td>`)
     .join("");
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
@@ -475,11 +476,11 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 </ul>
 ${mcpLockFunnel()}
 <h2>Needs attention</h2>
-${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></tr></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
+${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
-${vendorRows ? `<div class="scroll"><table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></tr></thead><tbody>${vendorRows}</tbody></table></div>` : "<p>No vendor servers tracked yet.</p>"}
+${vendorRows ? `<div class="scroll"><table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></thead><tbody>${vendorRows}</tbody></table></div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
-${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></tr></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
+${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}
 <details class="policy"><summary>Provenance and neutrality</summary>
 <p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p></details>`;
@@ -626,8 +627,8 @@ function breakingSection(servers) {
   const rows = servers.filter((s) => s.breakingChange).slice(0, 25);
   if (!rows.length) return "";
   return `<h2>Breaking tool-list changes</h2>
-<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th></tr></thead><tbody>${rows
-    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td></tr>`)
+<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th></thead><tbody>${rows
+    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`)
     .join("")}</tbody></table></div>`;
 }
 

@@ -12,7 +12,7 @@ const degraded = {
 
 function changes({ html }, heading) {
   const section = html.split(`<h2>${heading}</h2>`)[1].split("</table>")[0];
-  return [...section.matchAll(/<tr><td>(.*?)<\/tr>/g)].map(([, row]) => row.split("<td>")[5]);
+  return [...section.matchAll(/<tr><td>(.*?)(?=<tr>|<\/tbody>)/g)].map(([, row]) => row.split("<td>")[5]);
 }
 
 test("both overview tables label every state change", () => {
