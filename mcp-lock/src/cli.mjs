@@ -52,7 +52,7 @@ Usage:
   mcp-lock update [--lockfile <path>] [--api <base-url>] [--json]
 
 Options:
-  --config <path>     MCP config file to scan (repeatable). Defaults to .cursor/mcp.json, .mcp.json, claude_desktop_config.json.
+  --config <path>     MCP config file to scan (repeatable). Defaults to .cursor/mcp.json, .mcp.json, mcp_config.json, claude_desktop_config.json.
   --from-cursor [path] Import remote servers from a Cursor MCP config (init only).
                       Default: ./.cursor/mcp.json, then ~/.cursor/mcp.json.
   --from-claude [path] Import remote servers from a Claude MCP config (init only).

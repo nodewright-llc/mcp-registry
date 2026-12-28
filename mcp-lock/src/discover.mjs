@@ -1,5 +1,5 @@
 // Discover remote MCP servers from standard local MCP client config files.
-// Supports .cursor/mcp.json, .mcp.json, and claude_desktop_config.json.
+// Supports .cursor/mcp.json, .mcp.json, mcp_config.json, and claude_desktop_config.json.
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 export const DEFAULT_CONFIG_PATHS = [
   ".cursor/mcp.json",
   ".mcp.json",
+  "mcp_config.json",
   "claude_desktop_config.json",
 ];
 

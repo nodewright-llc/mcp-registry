@@ -14,7 +14,7 @@ Requires Node.js 18 or newer.
 
 ```bash
 # Create mcp-lock.json from remote servers in .cursor/mcp.json, .mcp.json,
-# or claude_desktop_config.json
+# mcp_config.json, or claude_desktop_config.json
 npx @nodewright/mcp-lock init
 
 # Compare the lockfile against live provenance (exit 1 on drift)
@@ -60,7 +60,7 @@ mcp-lock update [--lockfile <path>] [--api <base-url>] [--json]
 
 | Option | Description |
 | --- | --- |
-| `--config <path>` | MCP config file to scan (repeatable, `init` only). Defaults to `.cursor/mcp.json`, `.mcp.json`, `claude_desktop_config.json`. |
+| `--config <path>` | MCP config file to scan (repeatable, `init` only). Defaults to `.cursor/mcp.json`, `.mcp.json`, `mcp_config.json`, `claude_desktop_config.json`. |
 | `--from-cursor [path]` | Import remote servers from a Cursor MCP config (`init` only). Default: `./.cursor/mcp.json`, then `~/.cursor/mcp.json`. An explicit path is the only file read. |
 | `--from-claude [path]` | Import remote servers from a Claude Code or Claude Desktop MCP config (`init` only). Default: `./.mcp.json`, then `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%/Claude/claude_desktop_config.json` on Windows, or `~/.config/Claude/claude_desktop_config.json` on Linux. An explicit path is the only file read. |
 | `--server <id>` | Registry server name or slug to pin (repeatable, `init` only). |

@@ -8,6 +8,8 @@
 import { blockedReason } from "../../lib/health.mjs";
 import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, repoOwnerMismatch, serverOf, toListRelease } from "./core-bridge.mjs";
 import { registryStatus, tierFor, TIER2_MAX_AGE_DAYS } from "./classify.mjs";
+
+const OWN_SERVER_NAME = "io.github.nodewright-llc/mcp-registry";
 import {
   CHECKS_RETENTION_DAYS,
   DISCOVER_BACKFILL_MAX_PAGES,
@@ -424,7 +426,8 @@ function discoverySkip(item, nowMs) {
 
 // Two capped registry walks that insert newly seen servers. Unknown servers
 // stay skipped by syncRegistry; this is the only path that adds them.
-export async function discoverServers(db, nowMs, { fetchPage } = {}) {
+export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } = {}) {
+  const options = { ownServerLookup };
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
   const [metaRows, serverRows, aliasRows, remoteRows, remoteCount, tierCounts] = await Promise.all([
     db.prepare(`SELECT key, value FROM meta WHERE key IN (${DISCOVER_META_KEYS.map((_, i) => `?${i + 1}`).join(", ")})`).bind(...DISCOVER_META_KEYS).all(),
@@ -530,6 +533,38 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
   const statements = [];
   if (servers.length) statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify(servers)));
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
+  // NodeWright's own server can sit beyond the discovery backfill cursor for a
+  // long time. Track it directly from its latest official registry record when
+  // it is missing. Production passes no fetchPage; tests that stub fetchPage
+  // stay offline unless they also stub ownServerLookup.
+  let ownInserted = 0;
+  const ownLookup = options.ownServerLookup ?? (fetchPage ? null : () => registryFetch(`/servers/${encodeURIComponent(OWN_SERVER_NAME)}/versions/latest`));
+  if (ownLookup && !trackedNames.has(OWN_SERVER_NAME) && !admitted.some((c) => c.name === OWN_SERVER_NAME)) {
+    try {
+      const entry = await ownLookup();
+      const status = entry?._meta?.["io.modelcontextprotocol.registry/official"]?.status;
+      if (entry && status !== "deleted" && status !== "deprecated") {
+        const m = metadataOf(entry);
+        const remotes = m.remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
+        if (m.name === OWN_SERVER_NAME && remotes.length > 0 && remoteTotal + remotes.length <= MAX_TRACKED_REMOTES) {
+          const slug = assignSlugs([OWN_SERVER_NAME], takenSlugs).get(OWN_SERVER_NAME);
+          const tier = tierFor(entry, nowMs) ?? 3;
+          statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
+            name: OWN_SERVER_NAME, slug, title: m.title ?? null, description: m.description ?? null,
+            publisher: m.publisher ?? null, official: m.official, vendor_keys: m.vendor_keys,
+            version: m.version ?? null, repository_url: m.repository_url ?? null,
+            registry_updated_at: m.registry_updated_at ?? null, tier, added_at: nowIso, meta_updated_at: nowIso,
+          }])));
+          statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(remotes.map((r) => ({
+            server_name: OWN_SERVER_NAME, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
+          })))));
+          ownInserted = 1;
+        }
+      }
+    } catch {
+      // Registry unavailable: try again on the next discovery slice.
+    }
+  }
   statements.push(
     db.prepare(
       `INSERT OR REPLACE INTO meta (key, value) VALUES
@@ -550,7 +585,7 @@ export async function discoverServers(db, nowMs, { fetchPage } = {}) {
     pages: recent.pages + backfill.pages,
     recentPages: recent.pages,
     backfillPages: backfill.pages,
-    inserted: servers.length,
+    inserted: servers.length + ownInserted,
     remotesOffered: newRemotes.length,
   };
 }
