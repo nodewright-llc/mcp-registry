@@ -81,3 +81,11 @@ test("/status links to planned pricing from the mcp-lock funnel and the footer",
   assert.match(footer, /<a href="\/status\/pricing">Planned pricing<\/a>/);
   assert.equal(SECURITY_SIGNALS_PUBLIC, false);
 });
+
+test("mcp-lock link row can wrap on narrow screens now that it has three links", () => {
+  const html = renderOverview({ servers: [], nowMs: NOW }).html;
+  const at = html.indexOf("@media(max-width:760px){.lock{");
+  assert.ok(at > 0, "mobile lock styles present");
+  const block = html.slice(at, html.indexOf("}}", at) + 2);
+  assert.match(block, /\.lock-links\{white-space:normal\}/, "mobile styles let the link row wrap");
+});

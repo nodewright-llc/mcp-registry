@@ -374,6 +374,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
   .lock-cmd{width:100%}
   .lock-cmd code{flex:1;white-space:nowrap;word-break:normal;overflow-x:auto}
   .lock-cmd button{min-height:44px}
+  .lock-links{white-space:normal}
   .overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
   .overview .metrics li{padding:0;border:0;justify-content:space-between}
 }`;
