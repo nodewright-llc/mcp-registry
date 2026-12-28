@@ -448,7 +448,11 @@ test("registry errors and invalid JSON are never cached", async () => {
       };
       assert.equal((await get()).isError, true);
       assert.equal((await get()).isError, true);
-      assert.equal(calls.length, 2, "a 404 is fetched every time");
+      // Each 404 also runs one suggestion search, and neither is cached.
+      assert.equal(calls.filter((url) => url.includes("/versions/")).length, 2, "a 404 is fetched every time");
+      assert.equal(calls.length, 4, "each 404 also runs one suggestion search");
+      // Later steps count from the two exact lookups, as before.
+      calls.splice(0, calls.length, ...calls.filter((url) => url.includes("/versions/")));
       mode = "invalid";
       assert.equal((await get()).isError, true);
       assert.equal(calls.length, 3, "invalid JSON is not cached");
