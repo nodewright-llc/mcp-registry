@@ -30,7 +30,7 @@ function hasCurrentEndpoint(record) {
   return remotes.some((r) => r?.active !== false && r?.retired !== true && typeof r?.url === "string" && r.url.trim());
 }
 
-export const VERSION = "0.1.1";
+export const VERSION = "0.1.2";
 
 const HELP_TEXT = `mcp-lock v${VERSION}
 Pin remote MCP server provenance and catch silent tool, auth, or owner drift in CI.
