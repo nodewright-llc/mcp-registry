@@ -62,9 +62,21 @@ for (const tool of ["get_server", "list_server_versions", "check_server_health"]
 
 test("full names support case, separators and encoded slashes", async (t) => {
   mockWorld(t);
-  for (const name of [full.toUpperCase(), "com.example%2fstar_kit", "com.example%2Fstar.kit", "star_kit", "star.kit"]) {
+  for (const name of [full.toUpperCase(), "COM.EXAMPLE%2FSTAR-KIT", "STAR-KIT"]) {
     assert.equal((await call("get_server", { name })).name, full, name);
   }
+  // Separator differences are suggested, never resolved silently.
+  for (const name of ["com.example%2fstar_kit", "star_kit", "star.kit"]) {
+    assert.match(await call("get_server", { name }, "not_found"), /Did you mean: com\.example\/star-kit/, name);
+  }
+});
+
+test("a mixed-separator twin from another publisher is never resolved silently", async (t) => {
+  // The registry holds a/star-kit-pro and b/star_kit-pro; substring search for
+  // the hyphen spelling only returns the first, so uniqueness is unprovable.
+  mockWorld(t, ["a/star-kit-pro"]);
+  const text = await call("check_server_health", { name: "star_kit_pro" }, "not_found");
+  assert.match(text, /Did you mean: a\/star-kit-pro/);
 });
 
 test("a different publisher namespace is never resolved silently", async (t) => {
