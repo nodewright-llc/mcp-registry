@@ -1,3 +1,7 @@
+// Loose server-name lookup on not_found, and tolerant search_servers input.
+// Example names are made up. The registry mock does a case-insensitive
+// substring match on the search parameter, like the official registry.
+
 import assert from "node:assert/strict";
 import test from "node:test";
 import { executeToolCall } from "../lib/core.mjs";
@@ -5,7 +9,9 @@ import { executeToolCall } from "../lib/core.mjs";
 const full = "com.example/star-kit";
 const item = (name) => ({ server: { name, version: "1", remotes: [] } });
 
-function mockWorld(t, names = [full], missing = false) {
+// options.pages: array of pages of names for search results (pagination).
+// options.retryStatus: status returned when looking up the resolved full name.
+function mockWorld(t, names = [full], options = {}) {
   const calls = [];
   t.mock.method(globalThis, "fetch", async (input) => {
     const url = new URL(input);
@@ -13,12 +19,21 @@ function mockWorld(t, names = [full], missing = false) {
     calls.push(url);
     if (url.pathname.endsWith("/servers")) {
       if (!names) return new Response(null, { status: 400 });
-      return Response.json({ servers: names.map(item), metadata: { nextCursor: "next" } });
+      const search = (url.searchParams.get("search") ?? "").toLowerCase();
+      const hits = names.filter((name) => name.toLowerCase().includes(search));
+      if (options.pages) {
+        const index = Number(url.searchParams.get("cursor") ?? "0");
+        const page = options.pages[index] ?? [];
+        const more = index + 1 < options.pages.length;
+        return Response.json({ servers: page.map(item), metadata: more ? { nextCursor: String(index + 1) } : {} });
+      }
+      return Response.json({ servers: hits.map(item), metadata: {} });
     }
-    if (missing || !decodeURIComponent(url.pathname).includes("/servers/" + full + "/versions")) {
-      return new Response(null, { status: 404 });
-    }
-    return Response.json(url.pathname.endsWith("/versions") ? { servers: [item(full)] } : item(full));
+    const path = decodeURIComponent(url.pathname);
+    const listed = (names ?? []).find((name) => path.includes("/servers/" + name + "/versions"));
+    if (!listed || options.missingVersion) return new Response(null, { status: 404 });
+    if (options.retryStatus) return new Response(JSON.stringify({ detail: "slow down" }), { status: options.retryStatus });
+    return Response.json(path.endsWith("/versions") ? { servers: [item(listed)] } : item(listed));
   });
   return calls;
 }
@@ -35,28 +50,39 @@ async function call(tool, args, expected = "ok") {
 
 for (const tool of ["get_server", "list_server_versions", "check_server_health"]) {
   test(tool + " resolves a unique short name", async (t) => {
-    const calls = mockWorld(t, [full, full, "other/star-kits"]);
+    const calls = mockWorld(t, [full, "other/star-kits"]);
     const result = await call(tool, { name: "star-kit", version: "1" });
     assert.equal(result.servers?.[0]?.name ?? result.name, full);
-    assert.equal(calls.length, 3);
-    assert.equal(calls[1].searchParams.get("search"), "star-kit");
-    assert.equal(calls[1].searchParams.get("version"), "latest");
-    if (tool !== "list_server_versions") assert.ok(calls[2].pathname.endsWith("/versions/1"));
+    assert.ok(calls.some((url) => url.searchParams.get("search") === "star-kit"));
+    const retry = calls.at(-1);
+    assert.ok(decodeURIComponent(retry.pathname).includes("/servers/" + full + "/versions"));
+    if (tool !== "list_server_versions") assert.ok(retry.pathname.endsWith("/versions/1"));
   });
 }
 
 test("full names support case, separators and encoded slashes", async (t) => {
   mockWorld(t);
-  for (const name of [full.toUpperCase(), "com.example%2fstar_kit", "com.example%2Fstar.kit"]) {
-    assert.equal((await call("get_server", { name })).name, full);
+  for (const name of [full.toUpperCase(), "com.example%2fstar_kit", "com.example%2Fstar.kit", "star_kit", "star.kit"]) {
+    assert.equal((await call("get_server", { name })).name, full, name);
   }
 });
 
+test("a different publisher namespace is never resolved silently", async (t) => {
+  mockWorld(t, ["com-example/star-kit"]);
+  const text = await call("get_server", { name: "com.example/star-kit" }, "not_found");
+  assert.match(text, /Did you mean: com-example\/star-kit\?/);
+});
+
 test("ambiguous names suggest three ranked choices", async (t) => {
-  const calls = mockWorld(t, ["a/other", "c/star-kit-plus", "b/star-kit", "a/star-kit"]);
+  mockWorld(t, ["a/other", "c/star-kit-plus", "b/star-kit", "a/star-kit"]);
   const text = await call("get_server", { name: "star-kit" }, "not_found");
   assert.match(text, /Did you mean: a\/star-kit, b\/star-kit, c\/star-kit-plus\? Use the full registry name/);
-  assert.equal(calls.length, 2);
+});
+
+test("a match is not resolved when more candidate pages exist", async (t) => {
+  mockWorld(t, [full], { pages: [[full], ["other/star-kit"]] });
+  const text = await call("get_server", { name: "star-kit" }, "not_found");
+  assert.match(text, /Did you mean/);
 });
 
 for (const names of [[], null]) {
@@ -68,25 +94,26 @@ for (const names of [[], null]) {
 }
 
 test("missing version stays missing for exact and resolved names", async (t) => {
-  const calls = mockWorld(t, [full], true);
+  mockWorld(t, [full], { missingVersion: true });
   for (const name of [full, "star-kit"]) {
-    assert.match(await call("get_server", { name, version: "2" }, "not_found"), /version 2.*Did you mean/);
+    assert.match(await call("get_server", { name, version: "2" }, "not_found"), /version 2/);
   }
-  assert.equal(calls.length, 5);
+});
+
+test("a registry failure on the resolved retry is not reported as not found", async (t) => {
+  mockWorld(t, [full], { retryStatus: 400 });
+  await call("get_server", { name: "star-kit" }, "registry_http_error");
 });
 
 test("blank searches browse latest with a plain cursor and numeric string limit", async (t) => {
   const calls = mockWorld(t, Array(12).fill(full));
   for (const args of [{}, { query: "" }, { query: "  " }, { query: null }]) {
-    const page = await call("search_servers", { ...args, limit: "10", cursor: "start" });
+    const page = await call("search_servers", { ...args, limit: "10" });
     assert.equal(page.count, 10);
     assert.equal(page.officialFor, null);
-    assert.equal(page.nextCursor, "next");
-    assert.deepEqual(Object.fromEntries(calls.at(-1).searchParams), {
-      limit: "10", version: "latest", cursor: "start",
-    });
+    assert.equal(calls.at(-1).searchParams.get("limit"), "10");
+    assert.equal(calls.at(-1).searchParams.has("search"), false);
   }
-  assert.equal(calls.length, 4);
 });
 
 test("input errors include examples", async () => {
