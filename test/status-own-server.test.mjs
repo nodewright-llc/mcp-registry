@@ -97,3 +97,16 @@ test("url fallback does not bypass a stored opted-out NodeWright server row", { 
   const r = await get(db, "url=" + encodeURIComponent(OWN_URL));
   assert.equal(r.status, 404);
 });
+
+test("name, slug, and batch fallbacks do not resurrect a stored removed NodeWright server row", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const db = d.db ?? d;
+  db.raw.prepare("INSERT INTO servers (name, slug, tier, opted_out, removed_at, added_at) VALUES (?, ?, 1, 1, ?, ?)").run(OWN, "io-github-nodewright-llc--mcp-registry", new Date(T0).toISOString(), new Date(T0).toISOString());
+  for (const q of ["server=" + encodeURIComponent(OWN), "server=io-github-nodewright-llc--mcp-registry"]) {
+    const r = await get(db, q);
+    assert.equal(r.status, 404, q);
+  }
+  const batch = await get(db, "servers=" + encodeURIComponent(OWN));
+  assert.equal(batch.body.servers.length, 0);
+  assert.deepEqual(batch.body.not_found, [OWN]);
+});

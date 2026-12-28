@@ -554,7 +554,8 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
     const server = await resolveServerByIdentifier(db, parsed.query);
     if (!server) {
       if (isOwnServerIdentifier(parsed.query)) {
-        const own = await ownServerFallbackRecord(registryLookup, optouts, nowMs);
+        const stored = await db.prepare("SELECT opted_out, removed_at FROM servers WHERE name = ?1").bind(OWN_SERVER_NAME).first();
+        const own = stored ? null : await ownServerFallbackRecord(registryLookup, optouts, nowMs);
         if (own) return ownServerResponse(own, generatedAt);
       }
       return { status: 404, maxAge: 60, body: { error: "not_found" } };
@@ -671,7 +672,8 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
   );
   let missing = notFound;
   if (notFound.some(isOwnServerIdentifier) && !matched.some((s) => s.name === OWN_SERVER_NAME)) {
-    const own = await ownServerFallbackRecord(registryLookup, optouts, nowMs);
+    const stored = await db.prepare("SELECT opted_out, removed_at FROM servers WHERE name = ?1").bind(OWN_SERVER_NAME).first();
+    const own = stored ? null : await ownServerFallbackRecord(registryLookup, optouts, nowMs);
     if (own) {
       records.push(own);
       missing = notFound.filter((q) => !isOwnServerIdentifier(q));
