@@ -333,3 +333,76 @@ test("get_server redacts secrets after ! and * in an encoded request path", asyn
     assertNoSecrets("get_server encoded punctuation", text);
   });
 });
+
+test("redactSecrets stays fast on Bearer followed by 100 spaces", () => {
+  const input = `Bearer${" ".repeat(100)}!`;
+  const started = performance.now();
+  const out = redactSecrets(input);
+  const elapsed = performance.now() - started;
+  assert.equal(out, input);
+  assert.ok(elapsed < 50, `redactSecrets took ${elapsed.toFixed(1)} ms`);
+});
+
+test("get_server HTTP 500 redacts percent-encoded Bearer tokens and Bearer%2B", async () => {
+  const encodedToken = encodeURIComponent(`abc/${BEARER_TOKEN}+zz=yy`);
+  await withMockFetch(async () => json({ detail: "upstream boom" }, 500), async () => {
+    const spaced = await executeToolCall("get_server", {
+      name: `Bearer ${`abc/${BEARER_TOKEN}+zz=yy`}`,
+    });
+    const spacedText = textOf(spaced);
+    assert.equal(spaced.result.isError, true, spacedText);
+    assert.equal(spacedText.includes(BEARER_TOKEN), false, spacedText);
+    assert.equal(spacedText.includes(encodedToken), false, spacedText);
+
+    const plus = await executeToolCall("get_server", { name: `Bearer+${BEARER_TOKEN}` });
+    const plusPath = await executeToolCall("get_server", {
+      name: decodeURIComponent(`Bearer%2B${BEARER_TOKEN}`),
+    });
+    assert.equal(textOf(plus).includes(BEARER_TOKEN), false, textOf(plus));
+    assert.equal(textOf(plusPath).includes(BEARER_TOKEN), false, textOf(plusPath));
+  });
+});
+
+test("redactSecrets masks Bearer%20 encoded tokens and Bearer%2B secrets", () => {
+  const encodedToken = encodeURIComponent(`abc/${BEARER_TOKEN}+zz=yy`);
+  const spaced = redactSecrets(`path/Bearer%20${encodedToken}/end`);
+  const plus = redactSecrets(`path/Bearer%2B${BEARER_TOKEN}/end`);
+  assert.equal(spaced.includes(BEARER_TOKEN), false, spaced);
+  assert.equal(plus.includes(BEARER_TOKEN), false, plus);
+});
+
+test("apostrophes inside URL passwords and query strings do not leak secrets", () => {
+  const queryUrl = `https://example.com/?key=alpha'beta${QUERY_SECRET}`;
+  const passUrl = `https://${USERINFO_USER}:pa'ss${USERINFO_PASS}@evil.example/mcp`;
+  const quoted = `'${SECRET_URL}'`;
+  assertNoSecrets("apostrophe query", redactSecrets(queryUrl));
+  assertNoSecrets("apostrophe password", redactSecrets(passUrl));
+  assertNoSecrets("quoted URL", redactSecrets(quoted));
+  assert.equal(redactSecrets(quoted).includes("'https://evil.example/mcp'"), true);
+});
+
+test("get_server HTTP 500 redacts apostrophe secrets in the request path", async () => {
+  const queryName = `https://example.com/?key=alpha'beta${QUERY_SECRET}`;
+  const passName = `https://${USERINFO_USER}:pa'ss${USERINFO_PASS}@evil.example/mcp`;
+  await withMockFetch(async () => json({ detail: `${queryName} ${passName}` }, 500), async () => {
+    const queryOutcome = await executeToolCall("get_server", { name: queryName });
+    const passOutcome = await executeToolCall("get_server", { name: passName });
+    assertNoSecrets("get_server apostrophe query", textOf(queryOutcome));
+    assertNoSecrets("get_server apostrophe password", textOf(passOutcome));
+  });
+});
+
+test("get_server HTTP 500 redacts a percent-encoded PEM private key", async () => {
+  const encodedPem = encodeURIComponent(PEM_BLOCK);
+  assert.equal(encodedPem.includes(PEM_BODY), true);
+  await withMockFetch(async () => json({ detail: "upstream boom" }, 500), async () => {
+    const outcome = await executeToolCall("get_server", { name: PEM_BLOCK });
+    const text = textOf(outcome);
+    assert.equal(outcome.result.isError, true, text);
+    assert.equal(text.includes(PEM_BODY), false, text);
+    assert.equal(text.includes(encodeURIComponent(PEM_BEGIN)), false, text);
+    assertNoSecrets("get_server encoded PEM", text);
+  });
+  const unit = redactSecrets(`/v0.1/servers/${encodedPem}/versions/latest`);
+  assert.equal(unit.includes(PEM_BODY), false, unit);
+});
