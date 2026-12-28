@@ -44,6 +44,7 @@ export const VERSION = "0.2.0";
 
 const HELP_TEXT = `mcp-lock v${VERSION}
 Pin remote MCP server provenance and catch silent tool, auth, or owner drift in CI.
+Covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes.
 
 Usage:
   mcp-lock init   [--config <path>] [--from-cursor [path]] [--from-claude [path]] [--server <id>] [--url <remote-url>] [--lockfile <path>] [--api <base-url>] [--json]

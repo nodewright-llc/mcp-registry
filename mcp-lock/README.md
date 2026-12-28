@@ -2,6 +2,8 @@
 
 Zero-dependency Node.js CLI and GitHub Action that pins remote MCP servers and their tool schemas in a lockfile (`mcp-lock.json`) and fails CI when a remote server quietly changes.
 
+mcp-lock covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes.
+
 `init` records each server's current provenance from the read-only NodeWright MCP Provenance API. `check` compares the lockfile against live provenance and exits with code 1 if anything drifted.
 
 Live status: https://mcp.nodewright.com/status
