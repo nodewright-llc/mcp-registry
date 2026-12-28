@@ -490,6 +490,8 @@ test("npm pack lists only the server files", () => {
     "lib/core.mjs",
     "lib/endpoint-checks.mjs",
     "lib/health.mjs",
+    "lib/malware-check.mjs",
+    "lib/malware-denylist.json",
     "lib/skill-markdown.mjs",
     "lib/skills.mjs",
     "lib/status-index.mjs",
