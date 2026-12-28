@@ -387,7 +387,7 @@ export const LOCK_COPY_JS = `(()=>{const b=document.querySelector("[data-copy-lo
 function mcpLockFunnel() {
   return `<section class="lock" id="mcp-lock" aria-labelledby="mcp-lock-title">
 <div><h2 id="mcp-lock-title">Pin your remote MCP servers in CI</h2>
-<p>mcp-lock writes <code>mcp-lock.json</code> from your MCP config. <code>mcp-lock check</code> fails CI when a remote server quietly changes its tools, auth, or owner.</p></div>
+<p>mcp-lock writes <code>mcp-lock.json</code> from your MCP config. <code>mcp-lock check</code> fails CI when a remote server quietly changes its tools, auth, or owner. It covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes.</p></div>
 <div class="lock-run"><div class="lock-cmd"><code>${esc(MCP_LOCK_COMMAND)}</code><button type="button" data-copy-lock="${attr(MCP_LOCK_COMMAND)}">Copy</button></div>
 <p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a></p></div>
 <p class="lock-meta">MIT · Zero runtime deps · SLSA v1 provenance</p>

@@ -401,7 +401,8 @@ test("the largest pages stay under their size budget and render quickly", () => 
   const serverPage = page();
   const elapsed = performance.now() - started;
   // Allow 50 "State change" labels in addition to the 31 KB overview budget.
-  assert.ok(overview.length < 31_000 + 50 * "State change".length, `overview ${overview.length} bytes`);
+  // Allow 160 bytes for the 159-byte mcp-lock public probe explanation.
+  assert.ok(overview.length < 31_000 + 160 + 50 * "State change".length, `overview ${overview.length} bytes`);
   assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
   assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
 });
