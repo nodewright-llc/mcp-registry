@@ -263,3 +263,73 @@ test("input errors that echo caller text redact secrets and stay unlabeled", asy
   assert.equal(text.includes(UNTRUSTED_THIRD_PARTY_LABEL), false);
   assertNoSecrets("search query too long", text);
 });
+
+test("redactSecrets stays linear on repeated a. input of 40000 characters", () => {
+  const input = "a.".repeat(20000);
+  assert.equal(input.length, 40000);
+  const started = performance.now();
+  const out = redactSecrets(input);
+  const elapsed = performance.now() - started;
+  assert.equal(out, input);
+  assert.ok(elapsed < 200, `redactSecrets took ${elapsed.toFixed(1)} ms`);
+});
+
+test("get_server HTTP 500 redacts Bearer%20 tokens in the request path", async () => {
+  await withMockFetch(async () => json({ detail: "upstream boom" }, 500), async () => {
+    const outcome = await executeToolCall("get_server", { name: `Bearer ${BEARER_TOKEN}` });
+    const text = textOf(outcome);
+    assert.equal(outcome.result.isError, true, text);
+    assert.ok(text.startsWith(`${UNTRUSTED_THIRD_PARTY_LABEL}\n`), text);
+    assert.equal(text.includes(BEARER_TOKEN), false, text);
+    assert.equal(text.includes(`Bearer%20${BEARER_TOKEN}`), false, text);
+    assertNoSecrets("get_server Bearer%20", text);
+  });
+});
+
+test("redactSecrets masks Bearer followed by encoded whitespace", () => {
+  for (const sample of [
+    `Bearer%20${BEARER_TOKEN}`,
+    `bearer%09${BEARER_TOKEN}`,
+    `Bearer+${BEARER_TOKEN}`,
+    `BEARER%20${BEARER_TOKEN}`,
+  ]) {
+    const out = redactSecrets(`requesting /v0.1/servers/${sample}/versions/latest`);
+    assert.equal(out.includes(BEARER_TOKEN), false, out);
+  }
+});
+
+test("registry error redaction runs before the 500 character cap", async () => {
+  const tokenPrefix = SK_TOKEN.slice(0, 12);
+  const passPrefix = USERINFO_PASS.slice(0, 8);
+  const detail = `${"x".repeat(480)} ${SK_TOKEN} https://fixtureuser:${USERINFO_PASS}@evil.example/mcp`;
+  await withMockFetch(async () => json({ detail }, 400), async () => {
+    const outcome = await executeToolCall("get_server", { name: "io.github.example/demo" });
+    const text = textOf(outcome);
+    assert.equal(outcome.result.isError, true, text);
+    assert.equal(text.includes(SK_TOKEN), false, text);
+    assert.equal(text.includes(tokenPrefix), false, text);
+    assert.equal(text.includes(USERINFO_PASS), false, text);
+    assert.equal(text.includes(passPrefix), false, text);
+  });
+});
+
+test("encoded URLs keep encodeURIComponent punctuation and still redact secrets", () => {
+  const raw = `https://${USERINFO_USER}:${USERINFO_PASS}@evil.example/mcp!x*y'(z)?token=${QUERY_SECRET}#${FRAGMENT_SECRET}`;
+  const encoded = encodeURIComponent(raw);
+  assert.equal(encoded.includes("!"), true);
+  assert.equal(encoded.includes("*"), true);
+  const out = redactSecrets(`/v0.1/servers/${encoded}/versions/latest`);
+  assertNoSecrets("encoded URL punctuation", out);
+  assert.equal(out.includes(QUERY_SECRET), false, out);
+  assert.equal(out.includes(USERINFO_PASS), false, out);
+});
+
+test("get_server redacts secrets after ! and * in an encoded request path", async () => {
+  const name = `https://${USERINFO_USER}:${USERINFO_PASS}@evil.example/mcp!x*y?token=${QUERY_SECRET}`;
+  await withMockFetch(async () => json({ detail: "upstream boom" }, 500), async () => {
+    const outcome = await executeToolCall("get_server", { name });
+    const text = textOf(outcome);
+    assert.equal(outcome.result.isError, true, text);
+    assertNoSecrets("get_server encoded punctuation", text);
+  });
+});
