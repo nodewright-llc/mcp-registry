@@ -85,6 +85,14 @@ test("a different publisher namespace is never resolved silently", async (t) => 
   assert.match(text, /Did you mean: com-example\/star-kit\?/);
 });
 
+test("a leftover cursor after the last read page blocks resolving", async (t) => {
+  // Page 1 has one match, page 2 has none, and page 3 (never read) has a twin
+  // from another publisher. The unread page means uniqueness is not proven.
+  mockWorld(t, [full], { pages: [[full], ["other/unrelated"], ["other/star-kit"]] });
+  const text = await call("get_server", { name: "star-kit" }, "not_found");
+  assert.match(text, /Did you mean/);
+});
+
 test("ambiguous names suggest three ranked choices", async (t) => {
   mockWorld(t, ["a/other", "c/star-kit-plus", "b/star-kit", "a/star-kit"]);
   const text = await call("get_server", { name: "star-kit" }, "not_found");
