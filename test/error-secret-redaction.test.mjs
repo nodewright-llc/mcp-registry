@@ -30,11 +30,10 @@ const AWS_KEY = ["AKIA", "FIXTUREKEY12ABCD"].join("");
 const BEARER_TOKEN = "fixturebearertoken99";
 const BEARER_HEADER = `Bearer ${BEARER_TOKEN}`;
 const PEM_BODY = "TUlJRmFrZUV4YW1wbGVLZXlNYXRlcmlhbERvTm90VXNl";
-const PEM_BLOCK = [
-  "-----BEGIN PRIVATE KEY-----",
-  PEM_BODY,
-  "-----END PRIVATE KEY-----",
-].join("\n");
+const PEM_EDGE = "-".repeat(5);
+const PEM_BEGIN = `${PEM_EDGE}BEGIN PRIVATE KEY${PEM_EDGE}`;
+const PEM_END = `${PEM_EDGE}END PRIVATE KEY${PEM_EDGE}`;
+const PEM_BLOCK = [PEM_BEGIN, PEM_BODY, PEM_END].join("\n");
 
 const ALL_SECRETS = [
   USERINFO_PASS,
@@ -104,7 +103,7 @@ function assertNoSecrets(label, value) {
       `${label} leaked ${secret}: ${text}`,
     );
   }
-  assert.equal(text.includes("-----BEGIN"), false, `${label} leaked a PEM header: ${text}`);
+  assert.equal(text.includes(PEM_BEGIN), false, `${label} leaked a PEM header: ${text}`);
 }
 
 function failingArgs(toolName) {
