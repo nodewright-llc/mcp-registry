@@ -113,6 +113,19 @@ export function normalizeUrl(raw) {
   return check.ok ? check.normalizedUrl : null;
 }
 
+
+function remoteUrlOf(entry) {
+  if (typeof entry.url === "string") return entry.url;
+  if (typeof entry.serverUrl === "string") return entry.serverUrl;
+  if (typeof entry.httpUrl === "string") return entry.httpUrl;
+  if (typeof entry.remote?.url === "string") return entry.remote.url;
+  return null;
+}
+
+function isLocalStdioEntry(entry) {
+  return typeof entry.command === "string" && entry.command.trim() !== "" && !remoteUrlOf(entry);
+}
+
 export function extractRemoteEntriesFromConfig(configObj, sourcePath = "<config>") {
   if (!configObj || typeof configObj !== "object" || Array.isArray(configObj)) {
     throw new Error(`Config file ${sourcePath} must contain a JSON object.`);
@@ -125,14 +138,7 @@ export function extractRemoteEntriesFromConfig(configObj, sourcePath = "<config>
   for (const map of containers) {
     for (const [alias, entry] of Object.entries(map)) {
       if (!entry || typeof entry !== "object") continue;
-      const rawUrl =
-        typeof entry.url === "string"
-          ? entry.url
-          : typeof entry.serverUrl === "string"
-            ? entry.serverUrl
-            : typeof entry.remote?.url === "string"
-              ? entry.remote.url
-              : null;
+      const rawUrl = remoteUrlOf(entry);
       if (!rawUrl) continue;
       const check = validatePublicRemoteUrl(rawUrl);
       if (!check.ok) {
@@ -206,4 +212,92 @@ export function sanitizeServerIdentifier(raw) {
   }
   if (value.length > 512) return { ok: false, display: "<redacted>", reason: "server identifier is too long" };
   return { ok: true, value };
+}
+
+function configEntries(configObj) {
+  const containers = [configObj.mcpServers, configObj.servers].filter(
+    (c) => c && typeof c === "object" && !Array.isArray(c),
+  );
+  const entries = [];
+  for (const map of containers) {
+    for (const [alias, entry] of Object.entries(map)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      entries.push([alias, entry]);
+    }
+  }
+  return entries;
+}
+
+// Read one MCP client config for --from-cursor / --from-claude.
+// Only clean public remote URLs are returned. headers, env, and other secret
+// fields are never copied, and unsafe URLs are reported only in redacted form.
+export function importRemoteServersFromConfigFile(absPath, displayPath) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(absPath, "utf8"));
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      throw new Error("Config file not found: " + displayPath);
+    }
+    throw new Error("Failed to parse JSON in " + displayPath + ".");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Config file " + displayPath + " must contain a JSON object.");
+  }
+  const extracted = extractRemoteEntriesFromConfig(parsed, displayPath);
+  let stdioSkipped = 0;
+  for (const [, entry] of configEntries(parsed)) {
+    if (isLocalStdioEntry(entry)) stdioSkipped += 1;
+  }
+  return {
+    path: displayPath,
+    entries: extracted.found,
+    skipped: extracted.skipped,
+    stdioSkipped,
+    remoteCount: extracted.found.length,
+  };
+}
+
+export function cursorConfigCandidates({ cwd, homeDir }) {
+  return [
+    { abs: resolve(cwd, ".cursor/mcp.json"), display: ".cursor/mcp.json" },
+    { abs: resolve(homeDir, ".cursor/mcp.json"), display: "~/.cursor/mcp.json" },
+  ];
+}
+
+export function claudeConfigCandidates({ cwd, homeDir, platform, env }) {
+  const candidates = [{ abs: resolve(cwd, ".mcp.json"), display: ".mcp.json" }];
+  if (platform === "darwin") {
+    candidates.push({
+      abs: resolve(homeDir, "Library/Application Support/Claude/claude_desktop_config.json"),
+      display: "~/Library/Application Support/Claude/claude_desktop_config.json",
+    });
+  } else if (platform === "win32") {
+    const appData = typeof env.APPDATA === "string" && env.APPDATA.trim() ? env.APPDATA : resolve(homeDir, "AppData/Roaming");
+    candidates.push({
+      abs: resolve(appData, "Claude/claude_desktop_config.json"),
+      display: "%APPDATA%/Claude/claude_desktop_config.json",
+    });
+  } else {
+    candidates.push({
+      abs: resolve(homeDir, ".config/Claude/claude_desktop_config.json"),
+      display: "~/.config/Claude/claude_desktop_config.json",
+    });
+  }
+  return candidates;
+}
+
+export function resolveImportConfig({ explicitPath, candidates, cwd, label }) {
+  if (explicitPath) {
+    const abs = resolve(cwd, explicitPath);
+    if (!existsSync(abs)) {
+      throw new Error("Config file not found: " + explicitPath);
+    }
+    return { abs, display: explicitPath };
+  }
+  for (const candidate of candidates) {
+    if (existsSync(candidate.abs)) return candidate;
+  }
+  const searched = candidates.map((c) => c.display).join(", ");
+  throw new Error("No " + label + " MCP config found. Looked for: " + searched + ".");
 }

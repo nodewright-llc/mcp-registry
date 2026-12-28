@@ -713,3 +713,336 @@ test("mcp-lock never verifies or pins a server that has no current remote endpoi
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+async function runCapturedIo(argv, cwd, extra = {}) {
+  const out = [];
+  const err = [];
+  const code = await runCli(argv, {
+    cwd,
+    stdout: (l) => out.push(l),
+    stderr: (l) => err.push(l),
+    ...extra,
+  });
+  return { code, stdout: out.join("\n"), stderr: err.join("\n") };
+}
+
+test("mcp-lock init --from-cursor imports url and serverUrl remotes and skips local stdio", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          stripe: { url: "https://mcp.stripe.com" },
+          nodewright: { serverUrl: "https://mcp.nodewright.com/mcp" },
+          localOnly: { command: "npx", args: ["-y", "some-local-mcp"], env: { TOKEN: "stdio-env-secret" } },
+        },
+      }),
+    );
+    const init = await runCapturedIo(["init", "--from-cursor", "--api", api.baseUrl], dir, { homeDir: home });
+    assert.equal(init.code, 0, init.stderr);
+    assert.match(init.stderr, /Imported 2 remote MCP server\(s\) from \.cursor\/mcp\.json \(skipped 1 local stdio server\(s\)\)\./);
+    const lockText = readFileSync(join(dir, "mcp-lock.json"), "utf8");
+    const lock = JSON.parse(lockText);
+    assert.deepEqual(Object.keys(lock.servers).sort(), ["com.stripe/mcp", "io.github.nodewright-llc/mcp-registry"]);
+    assert.doesNotMatch(lockText + init.stdout + init.stderr, /stdio-env-secret/);
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init --from-cursor falls back to ~/.cursor/mcp.json and honors an explicit path", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    writeFileSync(
+      join(home, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { stripe: { url: "https://mcp.stripe.com" } } }),
+    );
+    const fallback = await runCapturedIo(["init", "--from-cursor", "--api", api.baseUrl], dir, { homeDir: home });
+    assert.equal(fallback.code, 0, fallback.stderr);
+    assert.match(fallback.stderr, /from ~\/\.cursor\/mcp\.json/);
+
+    writeFileSync(
+      join(dir, "custom-cursor.json"),
+      JSON.stringify({ mcpServers: { nw: { httpUrl: "https://mcp.nodewright.com/mcp" } } }),
+    );
+    const explicit = await runCapturedIo(
+      ["init", "--from-cursor=custom-cursor.json", "--lockfile", "explicit.json", "--api", api.baseUrl],
+      dir,
+      { homeDir: home },
+    );
+    assert.equal(explicit.code, 0, explicit.stderr);
+    const lock = JSON.parse(readFileSync(join(dir, "explicit.json"), "utf8"));
+    assert.deepEqual(Object.keys(lock.servers), ["io.github.nodewright-llc/mcp-registry"]);
+
+    const missing = await runCapturedIo(["init", "--from-cursor", "missing-cursor.json", "--api", api.baseUrl], dir, {
+      homeDir: home,
+    });
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, /Config file not found: missing-cursor\.json/);
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init --from-claude reads .mcp.json, an explicit path, and reports a missing file", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    writeFileSync(
+      join(dir, ".mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          stripe: { url: "https://mcp.stripe.com" },
+          local: { command: "node", args: ["server.js"] },
+        },
+      }),
+    );
+    const init = await runCapturedIo(["init", "--from-claude", "--api", api.baseUrl], dir, { homeDir: home, platform: "linux" });
+    assert.equal(init.code, 0, init.stderr);
+    assert.match(init.stderr, /Imported 1 remote MCP server\(s\) from \.mcp\.json \(skipped 1 local stdio server\(s\)\)\./);
+
+    writeFileSync(
+      join(dir, "claude_desktop_config.json"),
+      JSON.stringify({ mcpServers: { nw: { serverUrl: "https://mcp.nodewright.com/mcp" } } }),
+    );
+    const explicit = await runCapturedIo(
+      ["init", "--from-claude", "claude_desktop_config.json", "--lockfile", "claude.json", "--api", api.baseUrl],
+      dir,
+      { homeDir: home },
+    );
+    assert.equal(explicit.code, 0, explicit.stderr);
+    const lock = JSON.parse(readFileSync(join(dir, "claude.json"), "utf8"));
+    assert.deepEqual(Object.keys(lock.servers), ["io.github.nodewright-llc/mcp-registry"]);
+
+    const missing = await runCapturedIo(["init", "--from-claude=does-not-exist.json", "--api", api.baseUrl], dir, {
+      homeDir: home,
+    });
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, /Config file not found: does-not-exist\.json/);
+
+    const emptyDir = makeTempDir();
+    const none = await runCapturedIo(["init", "--from-claude", "--api", api.baseUrl], emptyDir, {
+      homeDir: home,
+      platform: "linux",
+    });
+    assert.equal(none.code, 2);
+    assert.match(none.stderr, /No Claude MCP config found/);
+    assert.match(none.stderr, /\.mcp\.json/);
+    rmSync(emptyDir, { recursive: true, force: true });
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init --from-claude falls back to the OS Claude Desktop config", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    const desktop = join(home, ".config", "Claude");
+    mkdirSync(desktop, { recursive: true });
+    writeFileSync(
+      join(desktop, "claude_desktop_config.json"),
+      JSON.stringify({ mcpServers: { stripe: { url: "https://mcp.stripe.com" } } }),
+    );
+    const init = await runCapturedIo(["init", "--from-claude", "--api", api.baseUrl], dir, { homeDir: home, platform: "linux" });
+    assert.equal(init.code, 0, init.stderr);
+    assert.match(init.stderr, /~\/\.config\/Claude\/claude_desktop_config\.json/);
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init deduplicates --from-cursor and --from-claude with --url and --server", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { stripe: { url: "https://mcp.stripe.com" } } }),
+    );
+    writeFileSync(
+      join(dir, ".mcp.json"),
+      JSON.stringify({ mcpServers: { stripeAgain: { url: "https://mcp.stripe.com" } } }),
+    );
+    const init = await runCapturedIo(
+      [
+        "init",
+        "--from-cursor",
+        "--from-claude",
+        "--url",
+        "https://mcp.stripe.com",
+        "--server",
+        "io.github.nodewright-llc/mcp-registry",
+        "--api",
+        api.baseUrl,
+      ],
+      dir,
+      { homeDir: home },
+    );
+    assert.equal(init.code, 0, init.stderr);
+    const lock = JSON.parse(readFileSync(join(dir, "mcp-lock.json"), "utf8"));
+    assert.deepEqual(Object.keys(lock.servers).sort(), ["com.stripe/mcp", "io.github.nodewright-llc/mcp-registry"]);
+    const urlLookups = api.seenRequests.filter((u) => u.includes("url="));
+    assert.equal(urlLookups.length, 1);
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init --from-cursor never copies headers, env, or URL secrets", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          stripe: {
+            url: "https://mcp.stripe.com",
+            headers: { Authorization: "Bearer header-secret-aaa" },
+            env: { API_KEY: "env-secret-bbb" },
+          },
+          creds: { url: "https://user:pass-secret-ccc@mcp.nodewright.com/mcp" },
+          query: { url: "https://mcp.nodewright.com/mcp?token=query-secret-ddd" },
+        },
+      }),
+    );
+    const init = await runCapturedIo(["init", "--from-cursor", "--api", api.baseUrl], dir, { homeDir: home });
+    assert.equal(init.code, 0, init.stderr);
+    const lockText = readFileSync(join(dir, "mcp-lock.json"), "utf8");
+    const combined = lockText + "\n" + init.stdout + "\n" + init.stderr + "\n" + api.seenRequests.join("\n");
+    assert.doesNotMatch(combined, /header-secret-aaa|env-secret-bbb|pass-secret-ccc|query-secret-ddd|Authorization/);
+    const lock = JSON.parse(lockText);
+    assert.deepEqual(Object.keys(lock.servers), ["com.stripe/mcp"]);
+    assert.equal(lock.servers["com.stripe/mcp"].remote_url, "https://mcp.stripe.com");
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init --from-cursor exits 2 when the config has only local stdio servers", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { local: { command: "npx", args: ["local"] } } }),
+    );
+    const init = await runCapturedIo(["init", "--from-cursor", "--api", api.baseUrl], dir, { homeDir: home });
+    assert.equal(init.code, 2);
+    assert.match(init.stderr, /No remote MCP servers found/);
+    assert.match(init.stderr, /skipped 1 local stdio server/);
+    assert.equal(api.seenRequests.length, 0);
+
+    const withServer = await runCapturedIo(
+      ["init", "--from-cursor", "--server", "com.stripe/mcp", "--api", api.baseUrl],
+      dir,
+      { homeDir: home },
+    );
+    assert.equal(withServer.code, 0, withServer.stderr);
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock rejects --from-cursor and --from-claude outside init", async () => {
+  const dir = makeTempDir();
+  try {
+    const check = await runCaptured(["check", "--from-cursor"], dir);
+    assert.equal(check.code, 2);
+    assert.match(check.stderr, /only valid with init, not check/);
+    const update = await runCaptured(["update", "--from-claude"], dir);
+    assert.equal(update.code, 2);
+    assert.match(update.stderr, /only valid with init, not update/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock init --from-cursor reports why remote URLs were rejected before failing an empty import", async () => {
+  const dir = makeTempDir();
+  const home = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  try {
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    writeFileSync(
+      join(dir, ".cursor", "mcp.json"),
+      JSON.stringify({ mcpServers: { query: { url: "https://mcp.stripe.com/?token=rejected-secret-eee" } } }),
+    );
+    const init = await runCapturedIo(["init", "--from-cursor", "--api", api.baseUrl], dir, { homeDir: home });
+    assert.equal(init.code, 2);
+    assert.match(init.stderr, /Warning: skipped "query"/);
+    assert.match(init.stderr, /query parameters/);
+    assert.match(init.stderr, /No remote MCP servers found/);
+    assert.doesNotMatch(init.stderr + init.stdout, /rejected-secret-eee/);
+    assert.equal(api.seenRequests.length, 0);
+  } finally {
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("mcp-lock does not need a home directory for check or explicit-path imports", async () => {
+  const dir = makeTempDir();
+  const records = makeFixtureRecords();
+  const api = await startMockApi(records);
+  const prevHome = process.env.HOME;
+  try {
+    writeFileSync(
+      join(dir, "explicit.json"),
+      JSON.stringify({ mcpServers: { stripe: { url: "https://mcp.stripe.com" } } }),
+    );
+    // An unresolvable home: no HOME and a UID with no passwd entry is hard to fake,
+    // so point HOME at nothing and make homedir resolution irrelevant by using explicit paths.
+    const init = await runCapturedIo(["init", "--from-cursor", "explicit.json", "--api", api.baseUrl], dir, {
+      homeDir: undefined,
+    });
+    assert.equal(init.code, 0, init.stderr);
+    const check = await runCapturedIo(["check", "--api", api.baseUrl], dir);
+    assert.equal(check.code, 0, check.stderr);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    await api.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

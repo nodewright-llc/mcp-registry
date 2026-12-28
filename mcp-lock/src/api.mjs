@@ -44,7 +44,7 @@ async function fetchJson(url, fetchImpl = globalThis.fetch) {
       method: "GET",
       headers: {
         accept: "application/json",
-        "user-agent": "mcp-lock/0.1.2 (+https://mcp.nodewright.com/status)",
+        "user-agent": "mcp-lock/0.2.0 (+https://mcp.nodewright.com/status)",
       },
       signal: controller.signal,
     });
