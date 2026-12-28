@@ -1,49 +1,86 @@
-# mcp-lock
+# @nodewright/mcp-lock
 
-Zero-dependency Node.js CLI and GitHub Action that pins remote MCP server provenance in `mcp-lock.json` and fails CI when a remote server quietly changes its tool schema, auth mode, repository URL, official status, or GitHub repo owner.
+Zero-dependency Node.js CLI and GitHub Action that pins remote MCP servers and their tool schemas in a lockfile (`mcp-lock.json`) and fails CI when a remote server quietly changes.
 
-Backed by the read-only NodeWright MCP Provenance API at `https://mcp.nodewright.com/status/api/provenance.json`.
+`init` records each server's current provenance from the read-only NodeWright MCP Provenance API. `check` compares the lockfile against live provenance and exits with code 1 if anything drifted.
+
+Live status: https://mcp.nodewright.com/status
 
 ## Quick Start
 
-Run it straight from npm, or use the local path if you cloned this repo:
+Requires Node.js 18 or newer.
 
 ```bash
+# Create mcp-lock.json from remote servers in .cursor/mcp.json, .mcp.json,
+# or claude_desktop_config.json
 npx @nodewright/mcp-lock init
+
+# Compare the lockfile against live provenance (exit 1 on drift)
 npx @nodewright/mcp-lock check
 ```
 
-Only after you have reviewed a reported change, refresh the lockfile on purpose:
+Pin specific servers instead of scanning config files:
+
+```bash
+npx @nodewright/mcp-lock init --server com.stripe/mcp --server io.github.nodewright-llc/mcp-registry
+npx @nodewright/mcp-lock init --url https://example.com/mcp
+```
+
+After you have reviewed a reported change, refresh the lockfile on purpose:
 
 ```bash
 npx @nodewright/mcp-lock update
 ```
 
-Initialize a lockfile from your local MCP config (`.cursor/mcp.json`, `.mcp.json`, or `claude_desktop_config.json`), or by naming servers directly:
+If you cloned this repo, run `node mcp-lock/bin/mcp-lock.mjs <command>` instead of `npx @nodewright/mcp-lock`.
 
-```bash
-# Discover remote MCP servers from local config files
-node mcp-lock/bin/mcp-lock.mjs init
+## Commands
 
-# Or pin specific servers by registry name, slug, or remote URL
-node mcp-lock/bin/mcp-lock.mjs init --server com.stripe/mcp --server io.github.nodewright-llc/mcp-registry
+```
+mcp-lock init   [--config <path>] [--server <id>] [--url <remote-url>] [--lockfile <path>] [--api <base-url>] [--json]
+mcp-lock check  [--lockfile <path>] [--api <base-url>] [--json]
+mcp-lock update [--lockfile <path>] [--api <base-url>] [--json]
 ```
 
-Check your pinned servers against live provenance:
+| Option | Description |
+| --- | --- |
+| `--config <path>` | MCP config file to scan (repeatable, `init` only). Defaults to `.cursor/mcp.json`, `.mcp.json`, `claude_desktop_config.json`. |
+| `--server <id>` | Registry server name or slug to pin (repeatable, `init` only). |
+| `--url <remote-url>` | Remote MCP server URL to pin (repeatable, `init` only). |
+| `--lockfile <path>` | Path to the lockfile (default: `mcp-lock.json`). |
+| `--api <base-url>` | Provenance API base URL (default: `https://mcp.nodewright.com`, or `MCP_LOCK_API_URL` if set). |
+| `--json` | Output machine-readable JSON. |
+| `-h, --help` | Show help. |
+| `-v, --version` | Show version. |
 
-```bash
-node mcp-lock/bin/mcp-lock.mjs check
+`--config`, `--server`, and `--url` are rejected on `check` and `update`. `check` and `update` ignore the `api` value stored in the lockfile; only `--api` or `MCP_LOCK_API_URL` can point them at a different API.
+
+## CI with GitHub Actions
+
+Run the CLI directly:
+
+```yaml
+name: mcp-lock
+on:
+  pull_request:
+  schedule:
+    - cron: "0 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  mcp-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npx @nodewright/mcp-lock@0.1.2 check --lockfile mcp-lock.json
 ```
 
-Refresh the lockfile intentionally after reviewing a change:
-
-```bash
-node mcp-lock/bin/mcp-lock.mjs update
-```
-
-## GitHub Action (3 lines)
-
-Add `mcp-lock` to any workflow to catch silent remote MCP drift on every pull request or scheduled run:
+Or use the bundled composite action from this repo:
 
 ```yaml
 - uses: nodewright-llc/mcp-registry/mcp-lock@main
@@ -51,32 +88,42 @@ Add `mcp-lock` to any workflow to catch silent remote MCP drift on every pull re
     lockfile: mcp-lock.json
 ```
 
-Optional inputs:
+Action inputs:
 - `lockfile`: path to your lockfile (default: `mcp-lock.json`)
 - `api-url`: provenance API base URL (default: `https://mcp.nodewright.com`)
-- `node-version`: Node.js version 18+ (default: `20`)
+- `node-version`: Node.js version 18 or newer (default: `20`)
 - `json`: set to `true` for machine-readable JSON output (default: `false`)
 
-## What `mcp-lock check` Detects
+Commit `mcp-lock.json` to your repo so CI checks against the versions you approved.
+
+## What `check` Detects
 
 - **Repo owner mismatch** (`CRITICAL`): an `io.github.<owner>/...` server points to a GitHub repository owned by a different account.
 - **Tool schema drift** (`HIGH`): the server's `schema_hash` changed since you pinned it.
 - **Tool count drift** (`MEDIUM`): tools were added or removed.
-- **Auth mode drift** (`HIGH`): the server's observed auth hint changed (for example, from `oauth` to `none` or vice versa).
-- **Official status or repo URL change** (`HIGH`): official badge revoked or repository URL changed.
-- **Remote URL change, removal, or opt-out** (`HIGH`): server endpoint moved, disappeared, or opted out of monitoring.
+- **Auth mode drift** (`HIGH`): the server's observed auth mode changed (for example, from `oauth` to `none`).
+- **Official status or repo URL change** (`HIGH`): official status flipped or the repository URL changed.
+- **Remote URL change, removal, or opt-out** (`HIGH`): the server endpoint moved, the server disappeared from the API, or it opted out of monitoring.
 
 ## Exit Codes
 
-- `0`: All pinned servers match live provenance (or lockfile created/updated).
-- `1`: One or more servers drifted or triggered a repo-owner mismatch.
-- `2`: Usage error, missing or malformed lockfile, or network/API error.
+- `0`: all pinned servers match live provenance, or the lockfile was written.
+- `1`: `check` found drift or a repo-owner mismatch.
+- `2`: usage error, missing or malformed lockfile, or network/API error.
 
-## Provenance API Reference
+## Provenance API
 
 `GET https://mcp.nodewright.com/status/api/provenance.json`
 
-Query modes (use one per request):
-- `?server=<name-or-slug>`: lookup one server by registry name, slug, or historical slug alias.
-- `?url=<remote-url>`: lookup one server by its remote MCP endpoint URL.
-- `?servers=<a,b,c>`: batch lookup of up to 50 comma-separated server names or slugs.
+Use one query mode per request:
+- `?server=<name-or-slug>`: one server by registry name, slug, or historical slug alias.
+- `?url=<remote-url>`: one server by its remote MCP endpoint URL.
+- `?servers=<a,b,c>`: up to 50 comma-separated server names or slugs.
+
+Browse server status at https://mcp.nodewright.com/status.
+
+## Package
+
+- Zero runtime dependencies.
+- MIT license.
+- Published from GitHub Actions with npm trusted publishing (OIDC) and npm provenance attestations (SLSA v1), so each release is tied to the commit and workflow that built it.
