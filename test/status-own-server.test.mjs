@@ -110,3 +110,56 @@ test("name, slug, and batch fallbacks do not resurrect a stored removed NodeWrig
   assert.equal(batch.body.servers.length, 0);
   assert.deepEqual(batch.body.not_found, [OWN]);
 });
+
+function seedTierRemotes(db, tier, count, prefix) {
+  const now = new Date(T0).toISOString();
+  for (let i = 0; i < count; i++) {
+    const name = "com." + prefix + i + "/mcp";
+    db.raw.prepare("INSERT INTO servers (name, slug, tier, added_at) VALUES (?, ?, ?, ?)").run(name, "com-" + prefix + i + "--mcp", tier, now);
+    db.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, 'streamable-http', ?, ?)").run(name, "https://" + prefix + i + ".example.com/mcp", prefix + i + ".example.com", now);
+  }
+}
+
+test("discovery still tracks NodeWright's own server when tier 1 is full, demoted to tier 2", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const db = d.db ?? d;
+  seedTierRemotes(db, 1, 150, "tierone");
+  await discoverServers(db, T0, { fetchPage: async () => ({ servers: [], metadata: {} }), ownServerLookup: async () => ownEntry });
+  const row = db.raw.prepare("SELECT tier FROM servers WHERE name = ?").get(OWN);
+  assert.ok(row, "own server should be tracked even when tier 1 is full");
+  assert.equal(row.tier, 2);
+});
+
+test("discovery gives NodeWright's own server a free slug when a server admitted in the same slice takes its slug", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const db = d.db ?? d;
+  const collider = {
+    server: {
+      name: "io.github.nodewright.llc/mcp-registry",
+      title: "Collider",
+      description: "Collider",
+      version: "1.0.0",
+      repository: { url: "https://github.com/nodewright-llc/collider" },
+      remotes: [{ type: "streamable-http", url: "https://collider.example.com/mcp" }],
+    },
+    _meta: { "io.modelcontextprotocol.registry/official": { status: "active", isLatest: true, updatedAt: new Date(T0).toISOString() } },
+  };
+  let served = false;
+  const page = async () => {
+    if (served) return { servers: [], metadata: {} };
+    served = true;
+    return { servers: [collider], metadata: {} };
+  };
+  await discoverServers(db, T0, { fetchPage: page, ownServerLookup: async () => ownEntry });
+  const rows = db.raw.prepare("SELECT name, slug FROM servers WHERE slug LIKE 'io-github-nodewright%' ORDER BY name").all().map((r) => ({ ...r }));
+  assert.equal(rows.length, 2, JSON.stringify(rows));
+  assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM remotes WHERE server_name = ?").get(OWN).n, 1);
+});
+
+test("discovery counts NodeWright's own server toward the daily discovery count", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const db = d.db ?? d;
+  await discoverServers(db, T0, { fetchPage: async () => ({ servers: [], metadata: {} }), ownServerLookup: async () => ownEntry });
+  const count = db.raw.prepare("SELECT value FROM meta WHERE key = 'discover_day_count'").get()?.value;
+  assert.equal(String(count), "1");
+});
