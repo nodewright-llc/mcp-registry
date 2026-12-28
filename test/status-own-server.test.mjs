@@ -89,3 +89,11 @@ test("discovery tracks NodeWright's own server when it is missing, and leaves it
   assert.equal(lookups, 1);
   assert.equal(db.raw.prepare("SELECT COUNT(*) AS n FROM remotes WHERE server_name = ?").get(OWN).n, 1);
 });
+
+test("url fallback does not bypass a stored opted-out NodeWright server row", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const db = d.db ?? d;
+  db.raw.prepare("INSERT INTO servers (name, slug, tier, opted_out, added_at) VALUES (?, ?, 1, 1, ?)").run(OWN, "io-github-nodewright-llc--mcp-registry", new Date(T0).toISOString());
+  const r = await get(db, "url=" + encodeURIComponent(OWN_URL));
+  assert.equal(r.status, 404);
+});

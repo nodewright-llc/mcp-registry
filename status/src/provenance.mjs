@@ -587,7 +587,10 @@ export async function queryProvenance(db, parsed, nowMs, { registryLookup = defa
     const candidates = await resolveServerByUrl(db, parsed.normalizedUrl);
     if (candidates.length === 0) {
       if (parsed.normalizedUrl === OWN_SERVER_URL) {
-        const own = await ownServerFallbackRecord(registryLookup, optouts, nowMs, OWN_SERVER_URL);
+        // A stored NodeWright server row with no stored remote still owns its
+        // opt-out and removal state, so do not answer around it.
+        const stored = await db.prepare("SELECT opted_out, removed_at FROM servers WHERE name = ?1").bind(OWN_SERVER_NAME).first();
+        const own = stored ? null : await ownServerFallbackRecord(registryLookup, optouts, nowMs, OWN_SERVER_URL);
         if (own) return ownServerResponse(own, generatedAt);
       }
       return { status: 404, maxAge: 0, body: { error: "not_found" } };
