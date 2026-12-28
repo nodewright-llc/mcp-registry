@@ -107,9 +107,11 @@ for (const names of [[], null]) {
 
 test("missing version stays missing for exact and resolved names", async (t) => {
   mockWorld(t, [full], { missingVersion: true });
-  for (const name of [full, "star-kit"]) {
-    assert.match(await call("get_server", { name, version: "2" }, "not_found"), /version 2/);
-  }
+  const exact = await call("get_server", { name: full, version: "2" }, "not_found");
+  assert.match(exact, /version 2/);
+  assert.match(exact, /Use list_server_versions/);
+  assert.doesNotMatch(exact, /Did you mean/);
+  assert.match(await call("get_server", { name: "star-kit", version: "2" }, "not_found"), /version 2/);
 });
 
 test("a registry failure on the resolved retry is not reported as not found", async (t) => {
