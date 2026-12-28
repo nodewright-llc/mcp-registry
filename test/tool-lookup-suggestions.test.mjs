@@ -111,7 +111,10 @@ test("missing version stays missing for exact and resolved names", async (t) => 
   assert.match(exact, /version 2/);
   assert.match(exact, /Use list_server_versions/);
   assert.doesNotMatch(exact, /Did you mean/);
-  assert.match(await call("get_server", { name: "star-kit", version: "2" }, "not_found"), /version 2/);
+  const loose = await call("get_server", { name: "star-kit", version: "2" }, "not_found");
+  assert.match(loose, /version 2/);
+  assert.match(loose, /Use list_server_versions/);
+  assert.doesNotMatch(loose, /Did you mean/);
 });
 
 test("a registry failure on the resolved retry is not reported as not found", async (t) => {
