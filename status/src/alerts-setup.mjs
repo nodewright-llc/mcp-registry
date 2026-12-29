@@ -1,5 +1,5 @@
-// Team Drift Alerts setup: Stripe webhook, setup page after payment,
 import { webcrypto } from "node:crypto";
+// Team Drift Alerts setup: Stripe webhook, setup page after payment,
 // management page, unsubscribe, and deletion 30 days after cancel.
 //
 // These routes are private. They run before the public cache, are never
