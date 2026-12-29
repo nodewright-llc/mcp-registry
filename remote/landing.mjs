@@ -163,6 +163,7 @@ ${communityStrip()}
 <p><a href="${e(GLAMA_LISTING_URL)}">NodeWright Registry on Glama</a></p>
 <a href="https://serverdex.io/server/io-github-nodewright-llc-mcp-registry?utm_source=badge"><img src="https://serverdex.io/brand/badge.svg" alt="MCP Registry Search — listed on Serverdex" width="123" height="40" loading="lazy"></a>
 </footer>
+<script src="/webmcp.js" defer></script>
 </body>
 </html>
 `;
