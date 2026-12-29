@@ -184,3 +184,27 @@ test("every reason-code documentation row is a complete table row", async () => 
     assert.match(row, /^\| .* \| .* \|$/, "malformed docs row for " + code);
   }
 });
+
+test("encoded names are not inconsistent unless the decoded full name itself returned 404", async () => {
+  const full = "com.example/moonbridge";
+  const encoded = "com.example%2Fmoonbridge";
+  const cases = [
+    { names: [full, "com.example/Moonbridge"], more: false, args: { name: encoded }, reason: "ambiguous_name" },
+    { names: [full], more: true, args: { name: encoded }, reason: "ambiguous_name" },
+    { names: [full], more: true, args: { name: encoded, version: "9" }, reason: "ambiguous_name" },
+    { names: [full], more: false, args: { name: encoded }, reason: "upstream_inconsistent_exact_match" },
+    { names: [full], more: false, args: { name: full, version: "9" }, reason: "version_not_found" },
+  ];
+  for (const c of cases) {
+    await run((url) => {
+      if (url.pathname.endsWith("/servers")) {
+        return Response.json({ servers: c.names.map(item), metadata: c.more ? { nextCursor: "next" } : {} });
+      }
+      return Response.json({ detail: "Server not found" }, { status: 404 });
+    }, async ({ http, points }) => {
+      const result = await http("get_server", c.args);
+      assert.equal(result.isError, true);
+      assert.equal(points[0].blobs[4], c.reason);
+    });
+  }
+});
