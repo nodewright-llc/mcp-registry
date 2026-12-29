@@ -23,6 +23,11 @@ export const MAX_LINES_PER_MESSAGE = 20;
 export const MAX_SENDS_PER_RUN = 25;
 export const PENDING_EXPIRY_MS = 48 * 60 * 60_000;
 export const SEND_TIMEOUT_MS = 5000;
+// A claimed outbox row whose run died is released after this long.
+export const LEASE_MS = 10 * 60_000;
+// Slack rejects a section block whose text is over 3,000 characters.
+export const SLACK_SECTION_MAX = 3000;
+export const MAX_LINE_CHARS = 300;
 export const MAX_ATTEMPTS = 4;
 const RETRY_DELAYS_MS = [15 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
 const SCAN_LIMIT = 500;
@@ -126,16 +131,58 @@ export function escapeSlack(text) {
   return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function clip(text, max) {
+  const chars = Array.from(text);
+  return chars.length > max ? chars.slice(0, max - 3).join("") + "..." : text;
+}
+
+const moreLine = (n) => "• and " + n + " more on " + ORIGIN + "/status";
+
+// Builds section texts, each at most SLACK_SECTION_MAX characters. Lines are
+// clipped first. When the lines do not fit, the last section ends with
+// "and N more".
+export function slackSections(message) {
+  const lines = message.lines.map((l) => clip("• " + escapeSlack(l), MAX_LINE_CHARS));
+  const sections = [];
+  let current = [];
+  let used = 0;
+  let shown = 0;
+  for (const line of lines) {
+    const add = (current.length ? 1 : 0) + line.length;
+    if (used + add > SLACK_SECTION_MAX) {
+      if (current.length) sections.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(line);
+    used += (current.length > 1 ? 1 : 0) + line.length;
+    shown++;
+  }
+  let more = message.more + (lines.length - shown);
+  if (current.length) sections.push(current);
+  if (!sections.length) sections.push([]);
+  if (more > 0) {
+    // Make room for the "and N more" line in the last section.
+    const last = sections[sections.length - 1];
+    const reserve = moreLine(more + last.length).length + 1;
+    while (last.length && last.join("\n").length + reserve > SLACK_SECTION_MAX) {
+      last.pop();
+      more++;
+    }
+    last.push(moreLine(more));
+  }
+  return sections.map((sec) => sec.join("\n") || "No changes.");
+}
+
 export function slackPayload(message) {
-  const lines = message.lines.map((l) => "• " + escapeSlack(l));
-  if (message.more > 0) lines.push("• and " + message.more + " more on " + ORIGIN + "/status");
-  const body = lines.join("\n");
+  const sectionTexts = slackSections(message);
+  const body = sectionTexts.join("\n");
   const stop = "Stop these alerts: " + UNSUBSCRIBE_PLACEHOLDER + ". Stopping alerts does not cancel the subscription.";
   return {
     text: escapeSlack(message.title) + "\n" + body,
     blocks: [
       { type: "header", text: { type: "plain_text", text: message.title, emoji: false } },
-      { type: "section", text: { type: "mrkdwn", text: body || "No changes." } },
+      ...sectionTexts.map((text) => ({ type: "section", text: { type: "mrkdwn", text } })),
       { type: "context", elements: [{ type: "mrkdwn", text: escapeSlack(stop) }] },
     ],
     unfurl_links: false,
@@ -157,7 +204,18 @@ async function deliverSlack(destination, message, { fetchImpl }) {
   } catch {
     return { ok: false, permanent: false, error: "network" };
   }
-  if (res.status >= 200 && res.status < 300) return { ok: true };
+  if (res.status >= 200 && res.status < 300) {
+    // Slack incoming webhooks answer a successful post with HTTP 200 and the
+    // body "ok". Any other 2xx body is a soft error and is retried.
+    let body = "";
+    try {
+      body = await res.text();
+    } catch {
+      body = "";
+    }
+    if (body.trim() === "ok") return { ok: true };
+    return { ok: false, permanent: false, error: "soft_error" };
+  }
   const retryable = res.status === 408 || res.status === 429 || res.status >= 500 || (res.status >= 300 && res.status < 400);
   let retryAfterMs = null;
   const ra = Number(res.headers?.get?.("retry-after"));
@@ -232,49 +290,78 @@ WHERE w.server_name = ?
   AND t.unsubscribed_at IS NULL
   AND s.opted_out = 0`;
 
+const TOOL_COLUMNS = "id, remote_id, server_name, seen_at, change_type, tool_name, list_hash, fields_json";
+
+// Reads tool_changes after a cursor { t: seen_at, id }. The order is
+// (seen_at, id), not id alone: tool_changes ids are reused after an opt-out
+// purge deletes the highest ids, but a new row always has a later seen_at.
+// Rows that share the last seen_at are read in full so the cursor never
+// stops in the middle of one timestamp.
+async function readToolChanges(db, cursor) {
+  const rows = (
+    await db
+      .prepare(
+        "SELECT " + TOOL_COLUMNS + " FROM tool_changes" +
+          " WHERE seen_at > ?1 OR (seen_at = ?1 AND id > ?2)" +
+          " ORDER BY seen_at, id LIMIT ?3",
+      )
+      .bind(cursor.t, cursor.id, SCAN_LIMIT)
+      .all()
+  ).results;
+  if (rows.length < SCAN_LIMIT) return rows;
+  const last = rows[rows.length - 1];
+  const rest = (
+    await db
+      .prepare("SELECT " + TOOL_COLUMNS + " FROM tool_changes WHERE seen_at = ? AND id > ? ORDER BY id")
+      .bind(last.seen_at, last.id)
+      .all()
+  ).results;
+  return rows.concat(rest);
+}
+
+function parseToolCursor(value) {
+  if (value === null) return null;
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed && typeof parsed.t === "string" && Number.isInteger(parsed.id)) return parsed;
+  } catch {
+    // Old or unreadable cursor: start again from the newest events.
+  }
+  return null;
+}
+
 // Queue events for watching teams and move both cursors in one batch.
 async function enqueueNewEvents(db, nowMs) {
   const nowIso = iso(nowMs);
-  let toolCursor = await getMeta(db, CURSOR_TOOL_KEY);
-  let stateCursor = await getMeta(db, CURSOR_STATE_KEY);
-  if (toolCursor === null || stateCursor === null) {
+  const toolCursor = parseToolCursor(await getMeta(db, CURSOR_TOOL_KEY));
+  const stateCursorRaw = await getMeta(db, CURSOR_STATE_KEY);
+  if (toolCursor === null || stateCursorRaw === null) {
     // First run after enabling: start from the newest events, no backlog.
-    const t = await db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM tool_changes").first();
+    const t = await db.prepare("SELECT id, seen_at FROM tool_changes ORDER BY seen_at DESC, id DESC LIMIT 1").first();
     const s = await db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM state_transitions").first();
     const stmts = [];
-    if (toolCursor === null) stmts.push(setMetaStmt(db, CURSOR_TOOL_KEY, Number(t?.m ?? 0)));
-    if (stateCursor === null) stmts.push(setMetaStmt(db, CURSOR_STATE_KEY, Number(s?.m ?? 0)));
+    if (toolCursor === null) stmts.push(setMetaStmt(db, CURSOR_TOOL_KEY, JSON.stringify({ t: t?.seen_at ?? "", id: Number(t?.id ?? 0) })));
+    // state_transitions is AUTOINCREMENT, so its ids are never reused.
+    if (stateCursorRaw === null) stmts.push(setMetaStmt(db, CURSOR_STATE_KEY, Number(s?.m ?? 0)));
     await db.batch(stmts);
     return { queued: 0, initialized: true };
   }
 
-  const tools = (
-    await db
-      .prepare(
-        `SELECT id, remote_id, server_name, seen_at, change_type, tool_name, list_hash, fields_json
-         FROM tool_changes WHERE id > ? ORDER BY id LIMIT ?`,
-      )
-      .bind(Number(toolCursor), SCAN_LIMIT)
-      .all()
-  ).results;
-  const states = (
-    await db
-      .prepare(
-        `SELECT id, remote_id, server_name, from_state, to_state, changed_at, failure_reason
-         FROM state_transitions
-         WHERE id > ? AND (to_state = 'down' OR (to_state = 'up' AND from_state IN ('down', 'degraded')))
-         ORDER BY id LIMIT ?`,
-      )
-      .bind(Number(stateCursor), SCAN_LIMIT)
-      .all()
-  ).results;
-  // The state query filters rows, so advance past every scanned id, not only matches.
+  const tools = await readToolChanges(db, toolCursor);
+  // One unfiltered read, filtered here, so the cursor always moves past
+  // exactly the rows that were scanned.
   const stateScan = (
     await db
-      .prepare("SELECT id FROM state_transitions WHERE id > ? ORDER BY id LIMIT ?")
-      .bind(Number(stateCursor), SCAN_LIMIT)
+      .prepare(
+        "SELECT id, remote_id, server_name, from_state, to_state, changed_at, failure_reason" +
+          " FROM state_transitions WHERE id > ? ORDER BY id LIMIT ?",
+      )
+      .bind(Number(stateCursorRaw), SCAN_LIMIT)
       .all()
   ).results;
+  const states = stateScan.filter(
+    (row) => row.to_state === "down" || (row.to_state === "up" && ["down", "degraded"].includes(row.from_state)),
+  );
 
   const stmts = [];
   let events = 0;
@@ -286,24 +373,26 @@ async function enqueueNewEvents(db, nowMs) {
   for (const row of states) {
     const e = stateEvent(row);
     if (e.kind === "recovered") {
-      // Recovery only for a team that has the matching down alert queued or
-      // sent. The down row is always queued in an earlier or the same batch,
-      // and a batch sends a team's pending rows together, oldest first.
+      // Recovery only when the team's latest down or recovered row for this
+      // remote is a down alert that is queued, claimed, or sent. An earlier
+      // recovery closes that outage, so a later degraded -> up sends nothing.
       stmts.push(
         db
           .prepare(
-            `INSERT OR IGNORE INTO alert_outbox
-              (team_id, event_key, server_name, remote_id, kind, event_at, summary, queued_at)
-             SELECT w.team_id, ?, ?, ?, ?, ?, ?, ?
-             FROM alert_watches w
-             JOIN alert_teams t ON t.id = w.team_id
-             JOIN servers s ON s.name = w.server_name
-             WHERE w.server_name = ? AND w.added_at <= ? AND t.status = 'active'
-               AND t.unsubscribed_at IS NULL AND s.opted_out = 0
-               AND EXISTS (
-                 SELECT 1 FROM alert_outbox d
-                 WHERE d.team_id = w.team_id AND d.remote_id = ? AND d.kind = 'down' AND d.status IN ('pending', 'sent')
-               )`,
+            "INSERT OR IGNORE INTO alert_outbox" +
+              " (team_id, event_key, server_name, remote_id, kind, event_at, summary, queued_at)" +
+              " SELECT w.team_id, ?, ?, ?, ?, ?, ?, ?" +
+              " FROM alert_watches w" +
+              " JOIN alert_teams t ON t.id = w.team_id" +
+              " JOIN servers s ON s.name = w.server_name" +
+              " WHERE w.server_name = ? AND w.added_at <= ? AND t.status = 'active'" +
+              " AND t.unsubscribed_at IS NULL AND s.opted_out = 0" +
+              " AND (" +
+              " SELECT d.kind FROM alert_outbox d" +
+              " WHERE d.team_id = w.team_id AND d.remote_id = ?" +
+              " AND d.kind IN ('down', 'recovered') AND d.status IN ('pending', 'sending', 'sent')" +
+              " ORDER BY d.event_at DESC, d.id DESC LIMIT 1" +
+              " ) = 'down'",
           )
           .bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at, e.remote_id),
       );
@@ -312,7 +401,10 @@ async function enqueueNewEvents(db, nowMs) {
     }
     events++;
   }
-  if (tools.length) stmts.push(setMetaStmt(db, CURSOR_TOOL_KEY, tools[tools.length - 1].id));
+  if (tools.length) {
+    const last = tools[tools.length - 1];
+    stmts.push(setMetaStmt(db, CURSOR_TOOL_KEY, JSON.stringify({ t: last.seen_at, id: Number(last.id) })));
+  }
   if (stateScan.length) stmts.push(setMetaStmt(db, CURSOR_STATE_KEY, stateScan[stateScan.length - 1].id));
   if (stmts.length) await db.batch(stmts);
   return { queued: events, initialized: false };
@@ -329,27 +421,39 @@ export function buildMessage(rows) {
   };
 }
 
+// Messages already sent today, plus messages claimed by a run that is still
+// delivering, so overlapping runs cannot pass the daily cap together.
 async function sentToday(db, teamId, nowMs) {
   const dayStart = iso(Math.floor(nowMs / DAY_MS) * DAY_MS);
   const row = await db
-    .prepare("SELECT COUNT(DISTINCT batch_id) AS n FROM alert_outbox WHERE team_id = ? AND status = 'sent' AND sent_at >= ?")
+    .prepare(
+      "SELECT COUNT(DISTINCT batch_id) AS n FROM alert_outbox WHERE team_id = ?" +
+        " AND ((status = 'sent' AND sent_at >= ?) OR status = 'sending')",
+    )
     .bind(teamId, dayStart)
     .first();
   return Number(row?.n ?? 0);
 }
 
+const idsJson = (rows) => JSON.stringify(rows.map((r) => r.id));
+
 async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
   const nowIso = iso(nowMs);
+  // Release claims left by a run that stopped before finishing.
+  await db
+    .prepare("UPDATE alert_outbox SET status = 'pending', claim_id = NULL, claimed_at = NULL WHERE status = 'sending' AND claimed_at < ?")
+    .bind(iso(nowMs - LEASE_MS))
+    .run();
   // Drop rows that can no longer be delivered.
   await db
     .prepare(
-      `UPDATE alert_outbox SET status = 'dropped'
-       WHERE status = 'pending' AND (
-         queued_at < ?
-         OR team_id IN (SELECT id FROM alert_teams WHERE status <> 'active' OR unsubscribed_at IS NOT NULL)
-         OR NOT EXISTS (SELECT 1 FROM alert_watches w WHERE w.team_id = alert_outbox.team_id AND w.server_name = alert_outbox.server_name)
-         OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)
-       )`,
+      "UPDATE alert_outbox SET status = 'dropped'" +
+        " WHERE status = 'pending' AND (" +
+        " queued_at < ?" +
+        " OR team_id IN (SELECT id FROM alert_teams WHERE status <> 'active' OR unsubscribed_at IS NOT NULL)" +
+        " OR NOT EXISTS (SELECT 1 FROM alert_watches w WHERE w.team_id = alert_outbox.team_id AND w.server_name = alert_outbox.server_name)" +
+        " OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)" +
+        " )",
     )
     .bind(iso(nowMs - PENDING_EXPIRY_MS))
     .run();
@@ -357,34 +461,24 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
   const teams = (
     await db
       .prepare(
-        `SELECT DISTINCT t.id, t.channel, t.destination_enc, t.destination_verified_at
-         FROM alert_teams t JOIN alert_outbox o ON o.team_id = t.id
-         WHERE o.status = 'pending' AND t.status = 'active' AND t.unsubscribed_at IS NULL
-           AND t.destination_verified_at IS NOT NULL
-         ORDER BY t.id`,
+        "SELECT DISTINCT t.id, t.channel, t.destination_enc, t.destination_verified_at" +
+          " FROM alert_teams t JOIN alert_outbox o ON o.team_id = t.id" +
+          " WHERE o.status = 'pending' AND t.status = 'active' AND t.unsubscribed_at IS NULL" +
+          " AND t.destination_verified_at IS NOT NULL" +
+          " AND NOT EXISTS (SELECT 1 FROM alert_outbox b WHERE b.team_id = t.id AND b.status = 'pending' AND b.next_attempt_at > ?)" +
+          " ORDER BY t.id",
       )
+      .bind(nowIso)
       .all()
   ).results;
 
-  const stats = { sent: 0, failed: 0, capped: 0, skipped: 0, sends: 0 };
+  const stats = { sent: 0, failed: 0, capped: 0, skipped: 0, decrypt_errors: 0, sends: 0 };
   for (const team of teams) {
     if (stats.sends >= MAX_SENDS_PER_RUN) break;
     if ((await sentToday(db, team.id, nowMs)) >= MAX_MESSAGES_PER_TEAM_PER_DAY) {
       stats.capped++;
       continue;
     }
-    const rows = (
-      await db
-        .prepare(
-          `SELECT id, summary, event_at FROM alert_outbox
-           WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-           ORDER BY event_at, id`,
-        )
-        .bind(team.id, nowIso)
-        .all()
-    ).results;
-    if (!rows.length) continue;
-
     const deliver = team.channel === "slack" ? deliverSlack : deliverers?.[team.channel];
     if (typeof deliver !== "function") {
       stats.skipped++;
@@ -394,41 +488,109 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     try {
       destination = await decryptDestination(env?.ALERTS_SECRET_KEY, team.id, team.destination_enc);
     } catch {
-      stats.skipped++;
+      stats.decrypt_errors++;
       continue;
     }
 
-    const ids = rows.map((r) => r.id);
-    const batchId = (await sha256Hex(team.id + "|" + ids.join(","))).slice(0, 32);
+    // Claim this team's due rows atomically. Only rows this claim updated are
+    // delivered, so a concurrent run cannot deliver the same rows.
+    const claimId = crypto.randomUUID();
+    await db
+      .prepare(
+        "UPDATE alert_outbox SET status = 'sending', claim_id = ?, claimed_at = ?" +
+          " WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
+      )
+      .bind(claimId, nowIso, team.id, nowIso)
+      .run();
+    const rows = (
+      await db
+        .prepare("SELECT id, summary, event_at FROM alert_outbox WHERE claim_id = ? AND status = 'sending' ORDER BY event_at, id")
+        .bind(claimId)
+        .all()
+    ).results;
+    if (!rows.length) continue;
+
+    const batchId = (await sha256Hex(team.id + "|" + claimId)).slice(0, 32);
     stats.sends++;
-    const result = await deliver(destination, buildMessage(rows), { fetchImpl, batchId });
+    let result;
+    try {
+      result = await deliver(destination, buildMessage(rows), { fetchImpl, batchId });
+    } catch {
+      result = { ok: false, permanent: false, error: "deliver_threw" };
+    }
     destination = null;
-    const idList = JSON.stringify(ids);
+    const idList = idsJson(rows);
     if (result?.ok) {
       await db
-        .prepare("UPDATE alert_outbox SET status = 'sent', sent_at = ?, batch_id = ?, attempts = attempts + 1, last_error = NULL WHERE id IN (SELECT value FROM json_each(?))")
-        .bind(nowIso, batchId, idList)
+        .prepare(
+          "UPDATE alert_outbox SET status = 'sent', sent_at = ?, batch_id = ?, attempts = attempts + 1, last_error = NULL, claim_id = NULL, claimed_at = NULL" +
+            " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(nowIso, batchId, claimId, idList)
         .run();
       stats.sent++;
       continue;
     }
     stats.failed++;
-    const attempts = Math.max(...(await db.prepare("SELECT attempts FROM alert_outbox WHERE id IN (SELECT value FROM json_each(?))").bind(idList).all()).results.map((r) => Number(r.attempts))) + 1;
     const error = String(result?.error ?? "unknown").slice(0, 40);
-    if (result?.permanent || attempts >= MAX_ATTEMPTS) {
+    // Count the attempt per row, so a new row batched with an older one keeps
+    // its own count. Backoff applies to every row in the team's message.
+    if (result?.permanent) {
       await db
-        .prepare("UPDATE alert_outbox SET status = 'dropped', attempts = ?, last_error = ? WHERE id IN (SELECT value FROM json_each(?))")
-        .bind(attempts, error, idList)
+        .prepare(
+          "UPDATE alert_outbox SET status = 'dropped', attempts = attempts + 1, last_error = ?, claim_id = NULL, claimed_at = NULL" +
+            " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(error, claimId, idList)
         .run();
     } else {
-      const delay = result?.retryAfterMs ?? RETRY_DELAYS_MS[Math.min(attempts - 1, RETRY_DELAYS_MS.length - 1)];
+      const delay = result?.retryAfterMs ?? null;
       await db
-        .prepare("UPDATE alert_outbox SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id IN (SELECT value FROM json_each(?))")
-        .bind(attempts, iso(nowMs + delay), error, idList)
+        .prepare(
+          "UPDATE alert_outbox SET attempts = attempts + 1," +
+            " status = CASE WHEN attempts + 1 >= ? THEN 'dropped' ELSE 'pending' END," +
+            " next_attempt_at = ?, last_error = ?, claim_id = NULL, claimed_at = NULL" +
+            " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(
+          MAX_ATTEMPTS,
+          delay !== null ? iso(nowMs + delay) : null,
+          error,
+          claimId,
+          idList,
+        )
         .run();
+      if (delay === null) {
+        // Per-row backoff from each row's own attempt count.
+        for (let n = 1; n < MAX_ATTEMPTS; n++) {
+          await db
+            .prepare(
+              "UPDATE alert_outbox SET next_attempt_at = ? WHERE team_id = ? AND status = 'pending' AND attempts = ? AND last_error = ? AND next_attempt_at IS NULL" +
+                " AND id IN (SELECT value FROM json_each(?))",
+            )
+            .bind(iso(nowMs + RETRY_DELAYS_MS[Math.min(n - 1, RETRY_DELAYS_MS.length - 1)]), team.id, n, error, idList)
+            .run();
+        }
+      }
     }
   }
   return stats;
+}
+
+// Claims the batch slot atomically. Returns true only for the one run whose
+// conditional write changed the row.
+async function claimBatchSlot(db, nowMs, force) {
+  const nowIso = iso(nowMs);
+  await db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, '')").bind(LAST_BATCH_KEY).run();
+  if (force) {
+    await db.prepare("UPDATE meta SET value = ? WHERE key = ?").bind(nowIso, LAST_BATCH_KEY).run();
+    return true;
+  }
+  const res = await db
+    .prepare("UPDATE meta SET value = ?1 WHERE key = ?2 AND (value = '' OR value <= ?3 OR value > ?1)")
+    .bind(nowIso, LAST_BATCH_KEY, iso(nowMs - BATCH_INTERVAL_MS))
+    .run();
+  return Number(res?.meta?.changes ?? 0) === 1;
 }
 
 // One batch. Returns a small summary of counts, or null when the switch is off.
@@ -438,11 +600,9 @@ export async function runAlertBatch(db, env, options = {}) {
   const fetchImpl = options.fetch ?? ((...args) => fetch(...args));
   if (!(await alertsReady(db))) return { skipped: "schema" };
 
-  const last = await getMeta(db, LAST_BATCH_KEY);
-  if (!options.force && last && nowMs - Date.parse(last) < BATCH_INTERVAL_MS && nowMs >= Date.parse(last)) {
+  if (!(await claimBatchSlot(db, nowMs, options.force === true))) {
     return { skipped: "interval" };
   }
-  await setMetaStmt(db, LAST_BATCH_KEY, iso(nowMs)).run();
   const queued = await enqueueNewEvents(db, nowMs);
   const delivered = await deliverPending(db, env, nowMs, { fetchImpl, deliverers: options.deliverers });
   return { ...queued, ...delivered };

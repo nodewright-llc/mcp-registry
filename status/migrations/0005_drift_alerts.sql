@@ -43,11 +43,23 @@ BEGIN
   SELECT RAISE(ABORT, 'alert_watches: a team can watch at most 10 servers');
 END;
 
+-- Moving a watch to another team must respect the same cap.
+CREATE TRIGGER alert_watches_max_10_update
+BEFORE UPDATE OF team_id ON alert_watches
+WHEN NEW.team_id <> OLD.team_id
+  AND (SELECT COUNT(*) FROM alert_watches WHERE team_id = NEW.team_id) >= 10
+BEGIN
+  SELECT RAISE(ABORT, 'alert_watches: a team can watch at most 10 servers');
+END;
+
+CREATE INDEX alert_watches_server ON alert_watches(server_name, team_id);
+
 -- Outbox, dedupe record, and sent log in one table. One row per team and
 -- event. event_key is built from the event content, not only its row id,
 -- because tool_changes ids can be reused after an opt-out purge.
--- status: pending (waiting for a batch), sent, or dropped (team no longer
--- eligible, server no longer watched, or older than 48 hours).
+-- status: pending (waiting for a batch), sending (claimed by a run), sent,
+-- or dropped (team no longer eligible, server no longer watched, or older
+-- than 48 hours).
 CREATE TABLE alert_outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   team_id INTEGER NOT NULL REFERENCES alert_teams(id) ON DELETE CASCADE,
@@ -57,9 +69,13 @@ CREATE TABLE alert_outbox (
   kind TEXT NOT NULL CHECK (kind IN ('tool_added', 'tool_removed', 'tool_changed', 'down', 'recovered')),
   event_at TEXT NOT NULL,
   summary TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'dropped')),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sending', 'sent', 'dropped')),
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at TEXT,
+  -- Lease: a run claims pending rows (status 'sending') before it delivers
+  -- them. A claim older than the lease time is released back to pending.
+  claimed_at TEXT,
+  claim_id TEXT,
   queued_at TEXT NOT NULL,
   sent_at TEXT,
   batch_id TEXT,

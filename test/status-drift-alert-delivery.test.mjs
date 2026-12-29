@@ -210,7 +210,7 @@ test("dedupe: the same event is never queued or sent twice", { skip }, async () 
   const fetch = recorder();
   await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch });
   // Rewind the cursor, as a retried or overlapping run could.
-  d.raw.prepare("UPDATE meta SET value = '0' WHERE key = 'alerts_cursor_tool_changes'").run();
+  d.raw.prepare("UPDATE meta SET value = ? WHERE key = 'alerts_cursor_tool_changes'").run(JSON.stringify({ t: "", id: 0 }));
   await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch });
   await runAlertBatch(d, on, { now: () => T0 + 45 * MIN, fetch });
   assert.equal(outbox(d, team).length, 1);
@@ -368,4 +368,294 @@ test("missing alert tables: batch skips and status checks still run", { skip }, 
   d.raw.exec("DROP TABLE alert_outbox; DROP TABLE alert_watches; DROP TABLE alert_teams;");
   const r = await runAlertBatch(d, on, { now: () => T0, fetch: recorder() });
   assert.equal(r.skipped, "schema");
+});
+
+// --- Review round 1 fixes ---------------------------------------------------
+
+function bodyRecorder(status, body, headers = {}) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url: String(url), init, body: JSON.parse(init.body) });
+    return new Response(body, { status, headers });
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+async function setupOne(d) {
+  const a = addServer(d, "acme/mcp");
+  const team = await addTeam(d);
+  watch(d, team, "acme/mcp");
+  await prime(d);
+  return { a, team };
+}
+
+test("r1 concurrent runs: one batch claim, one post, and the daily cap holds", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  const fetch = recorder();
+  const results = await Promise.all([
+    runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch }),
+    runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch }),
+    runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch }),
+  ]);
+  assert.equal(fetch.calls.length, 1, "only one run posts");
+  assert.equal(results.filter((r) => r?.skipped === "interval").length, 2);
+  assert.equal(outbox(d, team).filter((r) => r.status === "sent").length, 1);
+
+  // Near the cap: 19 messages already sent today, two overlapping runs.
+  const day = Date.parse("2026-12-29T13:00:00Z");
+  for (let i = 0; i < 18; i++) {
+    d.raw
+      .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, kind, event_at, summary, status, queued_at, sent_at, batch_id) VALUES (?, ?, 'acme/mcp', 'tool_changed', ?, 'x', 'sent', ?, ?, ?)")
+      .run(team, "seed-" + i, iso(day), iso(day), iso(day), "seed-batch-" + i);
+  }
+  assert.equal(d.raw.prepare("SELECT COUNT(DISTINCT batch_id) AS n FROM alert_outbox WHERE status = 'sent'").get().n, 19);
+  toolChange(d, a, "acme/mcp", { at: day + MIN, tool: "cap_a" });
+  const fetch2 = recorder();
+  await Promise.all([
+    runAlertBatch(d, on, { now: () => day + 15 * MIN, fetch: fetch2 }),
+    runAlertBatch(d, on, { now: () => day + 15 * MIN, fetch: fetch2 }),
+  ]);
+  assert.equal(fetch2.calls.length, 1);
+  toolChange(d, a, "acme/mcp", { at: day + 16 * MIN, tool: "cap_b" });
+  await Promise.all([
+    runAlertBatch(d, on, { now: () => day + 30 * MIN, fetch: fetch2 }),
+    runAlertBatch(d, on, { now: () => day + 30 * MIN, fetch: fetch2 }),
+  ]);
+  assert.equal(fetch2.calls.length, 1, "20th message sent, 21st held");
+  assert.equal(d.raw.prepare("SELECT COUNT(DISTINCT batch_id) AS n FROM alert_outbox WHERE team_id = ? AND status = 'sent'").get(team).n, 20);
+});
+
+test("r1 row lease: a row already claimed by another run is not delivered again", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  // Queue the event without delivering: make the destination undecryptable for one run.
+  await runAlertBatch(d, { ALERTS_SENDING: "on" }, { now: () => T0 + 15 * MIN, fetch: recorder() });
+  assert.equal(outbox(d, team)[0].status, "pending");
+  d.raw.prepare("UPDATE alert_outbox SET status = 'sending', claim_id = 'other-run', claimed_at = ? WHERE team_id = ?").run(iso(T0 + 29 * MIN), team);
+  const fetch = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch });
+  assert.equal(fetch.calls.length, 0, "claimed rows are left to the run that claimed them");
+  // An expired claim is released and then delivered.
+  await runAlertBatch(d, on, { now: () => T0 + 45 * MIN, fetch });
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(outbox(d, team)[0].status, "sent");
+});
+
+test("r1 Slack success needs 2xx and body ok", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: bodyRecorder(200, '{"ok":false,"error":"invalid_token"}') });
+  const row = outbox(d, team)[0];
+  assert.equal(row.status, "pending");
+  assert.equal(row.last_error, "soft_error");
+  assert.equal(row.attempts, 1);
+});
+
+test("r1 Slack 429 with Retry-After waits that long, then sends", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: bodyRecorder(429, "rate_limited", { "retry-after": "3600" }) });
+  let row = outbox(d, team)[0];
+  assert.equal(row.status, "pending");
+  assert.equal(row.last_error, "http_429");
+  assert.equal(row.next_attempt_at, iso(T0 + 15 * MIN + HOUR));
+  const early = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 45 * MIN, fetch: early });
+  assert.equal(early.calls.length, 0, "team backoff holds");
+  const later = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 75 * MIN, fetch: later });
+  assert.equal(later.calls.length, 1);
+  assert.equal(outbox(d, team)[0].status, "sent");
+});
+
+test("r1 Slack 502 is retried", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: bodyRecorder(502, "bad gateway") });
+  const row = outbox(d, team)[0];
+  assert.equal(row.status, "pending");
+  assert.equal(row.attempts, 1);
+  assert.equal(row.last_error, "http_502");
+});
+
+test("r1 Slack 410 drops the batch as permanent", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: bodyRecorder(410, "channel_is_archived") });
+  const row = outbox(d, team)[0];
+  assert.equal(row.status, "dropped");
+  assert.equal(row.last_error, "http_410");
+});
+
+test("r1 Slack retries stop after 4 attempts", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  const fetch = bodyRecorder(503, "unavailable");
+  for (let i = 1; i <= 6; i++) await runAlertBatch(d, on, { now: () => T0 + i * 7 * HOUR, fetch });
+  const row = outbox(d, team)[0];
+  assert.equal(fetch.calls.length, 4);
+  assert.equal(row.status, "dropped");
+  assert.equal(row.attempts, 4);
+});
+
+test("r1 moving a watch onto a team with 10 servers is rejected", { skip }, async () => {
+  const d = db();
+  const full = await addTeam(d);
+  const other = await addTeam(d);
+  for (let i = 0; i < 11; i++) addServer(d, "s" + i + "/mcp");
+  for (let i = 0; i < 10; i++) watch(d, full, "s" + i + "/mcp");
+  watch(d, other, "s10/mcp");
+  assert.throws(() => d.raw.prepare("UPDATE alert_watches SET team_id = ? WHERE team_id = ?").run(full, other), /at most 10 servers/);
+  assert.equal(d.raw.prepare("SELECT COUNT(*) AS n FROM alert_watches WHERE team_id = ?").get(full).n, 10);
+});
+
+test("r1 no false Back up after an outage already closed", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  const fetch = recorder();
+  transition(d, a, "acme/mcp", { at: T0 + MIN, from: "up", to: "down" });
+  transition(d, a, "acme/mcp", { at: T0 + 16 * MIN, from: "down", to: "up" });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch });
+  await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch });
+  assert.deepEqual(outbox(d, team).filter((r) => r.status === "sent").map((r) => r.kind), ["down", "recovered"]);
+  const day5 = T0 + 4 * 24 * HOUR;
+  transition(d, a, "acme/mcp", { at: day5, from: "degraded", to: "up" });
+  const before = fetch.calls.length;
+  await runAlertBatch(d, on, { now: () => day5 + 15 * MIN, fetch });
+  assert.equal(fetch.calls.length, before, "no Back up without a new down");
+  assert.equal(outbox(d, team).filter((r) => r.kind === "recovered").length, 1);
+});
+
+test("r1 Slack sections stay within 3,000 characters with 20 long lines", async () => {
+  const { slackSections, SLACK_SECTION_MAX } = await import("../status/src/alerts.mjs");
+  const long = (i) => "Tool changed: " + ("tool_" + i + "_").repeat(40) + " on " + ("server-" + i + "-").repeat(30) + "&<>";
+  const rows = Array.from({ length: 20 }, (_, i) => ({ summary: long(i), event_at: iso(T0) }));
+  const message = buildMessage(rows);
+  const sections = slackSections(message);
+  for (const text of sections) assert.ok(text.length <= SLACK_SECTION_MAX, "section length " + text.length);
+  const payload = slackPayload(message);
+  for (const block of payload.blocks.filter((b) => b.type === "section")) {
+    assert.ok(block.text.text.length <= 3000);
+    assert.ok(!/[<>]/.test(block.text.text.replace(/&(amp|lt|gt);/g, "")), "escaped");
+  }
+  const all = sections.join("\n");
+  const shownCount = all.split("\n").filter((l) => l.startsWith("• Tool")).length;
+  const moreMatch = all.match(/and (\d+) more/);
+  assert.equal(shownCount + (moreMatch ? Number(moreMatch[1]) : 0), 20, "every line is shown or counted");
+  const huge = slackSections({ lines: Array.from({ length: 20 }, () => "&".repeat(5000)), more: 0 });
+  for (const text of huge) assert.ok(text.length <= 3000);
+});
+
+test("r1 mixed-age retry counts attempts per row", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN, tool: "old" });
+  for (let i = 0; i < 3; i++) {
+    await runAlertBatch(d, on, { now: () => T0 + (15 + i * 7 * 60) * MIN, fetch: bodyRecorder(502, "bad gateway") });
+  }
+  const old = outbox(d, team).find((r) => r.summary.includes("old"));
+  assert.equal(old.attempts, 3);
+  const t = T0 + (15 + 3 * 7 * 60) * MIN;
+  toolChange(d, a, "acme/mcp", { at: t - MIN, tool: "fresh" });
+  await runAlertBatch(d, on, { now: () => t, fetch: bodyRecorder(502, "bad gateway") });
+  const rows = outbox(d, team);
+  const fresh = rows.find((r) => r.summary.includes("fresh"));
+  assert.equal(fresh.attempts, 1, "new row counts its own attempt");
+  assert.equal(fresh.status, "pending");
+  assert.equal(rows.find((r) => r.summary.includes("old")).status, "dropped");
+});
+
+test("r1 tool change with a reused id after an opt-out purge is still queued", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 - 30 * MIN, tool: "one" });
+  toolChange(d, a, "acme/mcp", { at: T0 - 20 * MIN, tool: "two" });
+  // Move the cursor past them.
+  d.raw.prepare("UPDATE meta SET value = ? WHERE key = 'alerts_cursor_tool_changes'").run(
+    JSON.stringify({ t: iso(T0 - 20 * MIN), id: d.raw.prepare("SELECT MAX(id) AS m FROM tool_changes").get().m }),
+  );
+  const maxId = d.raw.prepare("SELECT MAX(id) AS m FROM tool_changes").get().m;
+  d.raw.prepare("DELETE FROM tool_changes WHERE id >= ?").run(maxId - 1);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN, tool: "after_purge" });
+  const reused = d.raw.prepare("SELECT id FROM tool_changes WHERE tool_name = 'after_purge'").get().id;
+  assert.ok(reused <= maxId, "id was reused");
+  const fetch = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch });
+  assert.equal(fetch.calls.length, 1);
+  assert.match(fetch.calls[0].body.text, /after_purge/);
+});
+
+test("r1 pending rows older than 48 hours are dropped, and unwatched rows are dropped", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d, { ALERTS_SENDING: "on" }, { now: () => T0 + 15 * MIN, fetch: recorder() });
+  assert.equal(outbox(d, team)[0].status, "pending");
+  const fetch = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN + 49 * HOUR, fetch });
+  assert.equal(fetch.calls.length, 0);
+  assert.equal(outbox(d, team)[0].status, "dropped");
+
+  const d2 = db();
+  const s2 = await setupOne(d2);
+  toolChange(d2, s2.a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d2, { ALERTS_SENDING: "on" }, { now: () => T0 + 15 * MIN, fetch: recorder() });
+  d2.raw.prepare("DELETE FROM alert_watches WHERE team_id = ?").run(s2.team);
+  const fetch2 = recorder();
+  await runAlertBatch(d2, on, { now: () => T0 + 30 * MIN, fetch: fetch2 });
+  assert.equal(fetch2.calls.length, 0);
+  assert.equal(outbox(d2, s2.team)[0].status, "dropped");
+
+  const d3 = db();
+  const s3 = await setupOne(d3);
+  toolChange(d3, s3.a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d3, { ALERTS_SENDING: "on" }, { now: () => T0 + 15 * MIN, fetch: recorder() });
+  d3.raw.prepare("UPDATE alert_teams SET unsubscribed_at = ? WHERE id = ?").run(iso(T0 + 20 * MIN), s3.team);
+  const fetch3 = recorder();
+  await runAlertBatch(d3, on, { now: () => T0 + 30 * MIN, fetch: fetch3 });
+  assert.equal(fetch3.calls.length, 0);
+  assert.equal(outbox(d3, s3.team)[0].status, "dropped");
+});
+
+test("r1 decrypt failures are counted separately", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  const r = await runAlertBatch(d, { ALERTS_SENDING: "on", ALERTS_SECRET_KEY: "different-test-only-key-00" }, { now: () => T0 + 15 * MIN, fetch: recorder() });
+  assert.equal(r.decrypt_errors, 1);
+  assert.equal(r.skipped, 0);
+  assert.equal(outbox(d, team)[0].status, "pending");
+});
+
+test("r1 row lease: overlapping forced runs deliver each row once", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const calls = [];
+  const slow = async (url, init) => {
+    calls.push(String(url));
+    await gate;
+    return new Response("ok", { status: 200 });
+  };
+  const first = runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: slow, force: true });
+  // Let the first run reach its Slack post before the second run starts.
+  for (let i = 0; i < 50 && calls.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(calls.length, 1);
+  const second = runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: slow, force: true });
+  await new Promise((r) => setTimeout(r, 30));
+  release();
+  await Promise.all([first, second]);
+  assert.equal(calls.length, 1, "the second run does not post a row the first run claimed");
+  assert.equal(outbox(d, team).filter((r) => r.status === "sent").length, 1);
 });
