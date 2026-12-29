@@ -810,3 +810,30 @@ test("r2 same-timestamp tool changes are read in bounded pages", { skip }, async
   await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch, force: true });
   assert.equal(outbox(d, team).length, 1100, "later runs finish the same timestamp");
 });
+
+test("r3 Back up is sent when an earlier down was sent and a later down was dropped", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  transition(d, a, "acme/mcp", { at: T0 + MIN, from: "up", to: "down" });
+  const first = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch: first });
+  assert.equal(first.calls.length, 1);
+
+  transition(d, a, "acme/mcp", { at: T0 + 16 * MIN, from: "degraded", to: "down" });
+  const failing = bodyRecorder(503, "unavailable");
+  for (let i = 1; i <= 4; i++) {
+    await runAlertBatch(d, on, { now: () => T0 + 15 * MIN + i * 7 * HOUR, fetch: failing, force: true });
+  }
+  assert.equal(failing.calls.length, 4);
+  assert.deepEqual(outbox(d, team).map((r) => [r.kind, r.status]), [["down", "sent"], ["down", "dropped"]]);
+  assert.equal(outbox(d, team)[1].attempts, 4);
+
+  const end = T0 + 15 * MIN + 28 * HOUR;
+  transition(d, a, "acme/mcp", { at: end + MIN, from: "down", to: "up" });
+  const final = recorder();
+  await runAlertBatch(d, on, { now: () => end + 15 * MIN, fetch: final, force: true });
+  const recovery = outbox(d, team).find((r) => r.kind === "recovered");
+  assert.equal(recovery.status, "sent");
+  assert.equal(final.calls.length, 1);
+  assert.match(JSON.stringify(final.calls[0].body), /Back up: acme\/mcp/);
+});

@@ -454,13 +454,13 @@ async function dropOrphanRecoveries(db) {
     .prepare(
       "UPDATE alert_outbox SET status = 'dropped', last_error = 'down_dropped'" +
         " WHERE status = 'pending' AND kind = 'recovered'" +
-        " AND (" +
-        " SELECT d.kind || ':' || d.status FROM alert_outbox d" +
+        " AND COALESCE((" +
+        " SELECT d.kind FROM alert_outbox d" +
         " WHERE d.team_id = alert_outbox.team_id AND d.remote_id = alert_outbox.remote_id" +
-        " AND d.kind IN ('down', 'recovered')" +
+        " AND d.kind IN ('down', 'recovered') AND d.status IN ('pending', 'sending', 'sent')" +
         " AND (d.event_at < alert_outbox.event_at OR (d.event_at = alert_outbox.event_at AND d.id < alert_outbox.id))" +
         " ORDER BY d.event_at DESC, d.id DESC LIMIT 1" +
-        " ) = 'down:dropped'",
+        " ), '') <> 'down'",
     )
     .run();
 }
