@@ -231,16 +231,12 @@ test("6: deletion keeps active and reactivated teams, and deletes at most 100", 
   assert.equal(teams(many).length, 1);
 });
 
-test("7: unsubscribe POST fails closed without origin headers, rejects cross-site posts, and bad tokens are 400", { skip }, async () => {
+test("7: unsubscribe POST supports RFC 8058 cross-origin one-click, bad tokens are 400, and manage POST still fails closed without origin headers", { skip }, async () => {
   const d = db();
   const { unsub } = await claim(d);
-  const bare = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: unsub }, {}), env(d), {}, { now: () => T0 });
-  assert.equal(bare.status, 403);
-  const cross = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: unsub }, { origin: "https://evil.example" }), env(d), {}, { now: () => T0 });
-  assert.equal(cross.status, 403);
-  assert.equal(teams(d)[0].unsubscribed_at, null);
-  const site = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: unsub }, { "sec-fetch-site": "same-origin" }), env(d), {}, { now: () => T0 });
-  assert.equal(site.status, 200);
+  const cross = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/unsubscribe?token=" + unsub, { method: "POST", body: "List-Unsubscribe=One-Click", headers: { origin: "https://mail.example", "content-type": "application/x-www-form-urlencoded" } }), env(d), {}, { now: () => T0 });
+  assert.equal(cross.status, 200);
+  assert.ok(teams(d)[0].unsubscribed_at);
   const badGet = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/unsubscribe?token=" + "a".repeat(43)), env(d), {}, { now: () => T0 });
   assert.equal(badGet.status, 400);
   const badPost = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: "a".repeat(43) }), env(d), {}, { now: () => T0 });

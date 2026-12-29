@@ -46,7 +46,7 @@ function addServer(d, name, { optedOut = 0 } = {}) {
 
 async function addTeam(d, { status = "active", channel = "slack", destination = SLACK, verified = true, unsubscribed = false } = {}) {
   const id = Number(
-    d.raw.prepare("INSERT INTO alert_teams (status, created_at) VALUES (?, ?)").run(status, iso(T0 - HOUR)).lastInsertRowid,
+    d.raw.prepare("INSERT INTO alert_teams (status, created_at, claimed_at) VALUES (?, ?, ?)").run(status, iso(T0 - HOUR), iso(T0 - HOUR)).lastInsertRowid,
   );
   if (channel) {
     const enc = await encryptDestination(SECRET, id, destination);

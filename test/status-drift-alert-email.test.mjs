@@ -180,8 +180,8 @@ test("#126: /status/alerts uses border-box inputs with no pill radius so 390 px 
   const res = await handleStatusRequest(new Request(ORIGIN + "/status/alerts"), env(d), {}, { now: () => T0 });
   assert.equal(res.status, 200);
   const html = await res.text();
-  assert.match(html, /box-sizings*:s*border-box/);
-  assert.doesNotMatch(html, /border-radiuss*:s*(999|50%|1dpx|2dpx)/);
+  assert.match(html, /box-sizing\s*:\s*border-box/);
+  assert.doesNotMatch(html, /border-radius\s*:\s*(999|50%|1\dpx|2\dpx)/);
 });
 
 // --- Email delivery via Cloudflare Email Service binding --------------------
@@ -208,7 +208,7 @@ test("email delivery sends via ALERTS_EMAIL binding with unsubscribe link, heade
   const emailAddr = "alerts-target@example.com";
   d.raw
     .prepare(
-      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at) VALUES ('sub_em', 'active', 'email', ?, ?, ?, ?, ?)",
+      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at, claimed_at) VALUES ('sub_em', 'active', 'email', ?, ?, ?, ?, ?, '2026-12-29T17:00:00.000Z')",
     )
     .run(
       await encryptDestination(SECRET, 1, emailAddr),
@@ -293,7 +293,7 @@ test("permanent 4xx pauses destination, skips future sends, and Stripe renewal d
   const unsubToken = "v".repeat(43);
   d.raw
     .prepare(
-      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at) VALUES ('sub_pause', 'active', 'email', ?, ?, ?, ?, ?)",
+      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at, claimed_at) VALUES ('sub_pause', 'active', 'email', ?, ?, ?, ?, ?, '2026-12-29T17:00:00.000Z')",
     )
     .run(
       await encryptDestination(SECRET, 1, "bounced@example.com"),
@@ -367,7 +367,7 @@ test("email retryable errors retry up to 4 attempts and honor Retry-After", { sk
   const unsubToken = "w".repeat(43);
   d.raw
     .prepare(
-      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at) VALUES ('sub_retry', 'active', 'email', ?, ?, ?, ?, ?)",
+      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at, claimed_at) VALUES ('sub_retry', 'active', 'email', ?, ?, ?, ?, ?, '2026-12-29T17:00:00.000Z')",
     )
     .run(
       await encryptDestination(SECRET, 1, "retry@example.com"),
@@ -414,7 +414,7 @@ test("cron runs email delivery even when probe cycle throws, and catches its own
   const unsubToken = "x".repeat(43);
   d.raw
     .prepare(
-      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at) VALUES ('sub_cron', 'active', 'email', ?, ?, ?, ?, ?)",
+      "INSERT INTO alert_teams (stripe_subscription_id, status, channel, destination_enc, destination_verified_at, unsubscribe_token_hash, unsubscribe_token_enc, created_at, claimed_at) VALUES ('sub_cron', 'active', 'email', ?, ?, ?, ?, ?, '2026-12-29T17:00:00.000Z')",
     )
     .run(
       await encryptDestination(SECRET, 1, "cron@example.com"),
@@ -462,10 +462,17 @@ test("manage page saves, confirms, pauses, and resumes an email destination; uns
   assert.match(savedHtml, /Email destination saved/i);
   assert.doesNotMatch(savedHtml, /team@example\.com/);
 
-  // Confirm email destination
-  const confirmed = await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "confirm" }), env(d), {}, { now: () => T0 });
+  // Confirm email destination via 2-step confirmation link
+  let confirmMail = null;
+  const confirmBinding = { async send(p) { confirmMail = p; return { messageId: "mc1" }; } };
+  const sentConfirm = await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "send_confirm" }), env(d, { ALERTS_SENDING: "on", ALERTS_EMAIL: confirmBinding }), {}, { now: () => T0 });
+  assert.equal(sentConfirm.status, 200);
+  assert.ok(confirmMail);
+  const confirmTok = confirmMail.text.match(/\/status\/alerts\/confirm\?token=([A-Za-z0-9_-]{40,50})/)?.[1];
+  assert.ok(confirmTok);
+  const confirmed = await handleStatusRequest(form("/status/alerts/confirm", { token: confirmTok }), env(d), {}, { now: () => T0 });
   assert.equal(confirmed.status, 200);
-  assert.match(await confirmed.text(), /Destination confirmed/i);
+  assert.match(await confirmed.text(), /Email destination confirmed/i);
 
   // Pause and resume
   const paused = await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "pause" }), env(d), {}, { now: () => T0 });

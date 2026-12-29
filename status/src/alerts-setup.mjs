@@ -13,7 +13,7 @@ import { webcrypto } from "node:crypto";
 
 import { ORIGIN } from "./config.mjs";
 import { OPTOUT_HOST_SQL } from "./db.mjs";
-import { MAX_SERVERS_PER_TEAM, decryptDestination, encryptDestination, isEmailAddress, isSlackWebhookUrl } from "./alerts.mjs";
+import { MAX_SERVERS_PER_TEAM, alertsSendingEnabled, decryptDestination, encryptDestination, isEmailAddress, isSlackWebhookUrl, sendConfirmationEmail } from "./alerts.mjs";
 
 export const DRIFT_ALERTS_PRICE_ID = "price_1UrqDeChoFzQyE95B2Uf6sKk";
 export const DRIFT_ALERTS_PRODUCT_ID = "prod_VtdUd7pb1RZdh1";
@@ -23,6 +23,8 @@ export const DELETE_AFTER_CANCEL_MS = 30 * 24 * 60 * 60_000;
 const MAX_BODY_BYTES = 256 * 1024;
 const CLAIM_COOKIE_NAME = "nw_alerts_claim";
 const CLAIM_COOKIE_MAX_AGE_S = 600;
+const MAX_CONFIRM_EMAILS_PER_DAY = 3;
+const CONFIRM_TTL_MS = 24 * 60 * 60_000;
 
 const te = new TextEncoder();
 const iso = (ms) => new Date(ms).toISOString();
@@ -181,7 +183,7 @@ async function setupReady(db) {
       .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('alert_teams', 'alert_watches', 'alert_stripe_events')")
       .first();
     if (Number(row?.n) !== 3) return false;
-    await db.prepare("SELECT manage_token_hash, canceled_at, paused_at, unsubscribe_token_enc FROM alert_teams LIMIT 1").first();
+    await db.prepare("SELECT manage_token_hash, canceled_at, paused_at, unsubscribe_token_enc, email_confirm_token_hash FROM alert_teams LIMIT 1").first();
     return true;
   } catch {
     return false;
@@ -515,7 +517,13 @@ async function renderManage(db, team, token, { message = "", unsub = null, statu
   if (team.channel === "email" || team.channel === "slack") {
     const kindLabel = team.channel === "email" ? "An email" : "A Slack";
     html += "<p>" + kindLabel + " destination is saved" + (team.destination_verified_at ? " and confirmed." : ", not confirmed yet.") + "</p>";
-    if (!team.destination_verified_at) html += manageForm(token, "confirm", "", "Confirm this destination");
+    if (!team.destination_verified_at) {
+      if (team.channel === "email") {
+        html += manageForm(token, "send_confirm", "", "Send confirmation email");
+      } else {
+        html += manageForm(token, "confirm", "", "Confirm this destination");
+      }
+    }
     if (team.paused_at) {
       html += "<p><strong>Delivery is paused for this destination.</strong> Replace the destination or resume alerts below.</p>";
       html += manageForm(token, "resume", "", "Resume alerts");
@@ -571,20 +579,84 @@ async function handleManage(db, env, form, nowMs) {
     }
     const enc = await encryptDestination(env.ALERTS_SECRET_KEY, team.id, dest);
     await db
-      .prepare("UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = NULL, paused_at = NULL, pause_reason = NULL WHERE id = ?")
+      .prepare(
+        "UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = NULL, paused_at = NULL, pause_reason = NULL, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL WHERE id = ?",
+      )
       .bind(channel, enc, team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
-    const label = channel === "email" ? "Email" : "Slack";
-    return renderManage(db, fresh, token, { message: label + " destination saved. Confirm it below." });
+    const msg =
+      channel === "email"
+        ? "Email destination saved. Send a confirmation email below and press Confirm from the link."
+        : "Slack destination saved. Confirm it below.";
+    return renderManage(db, fresh, token, { message: msg });
   }
   if (action === "confirm") {
-    if ((team.channel !== "slack" && team.channel !== "email") || !team.destination_enc) {
+    if (team.channel === "email") {
+      return renderManage(db, team, token, {
+        message: "Email destinations must be confirmed from the link sent to that address.",
+        status: 400,
+      });
+    }
+    if (team.channel !== "slack" || !team.destination_enc) {
       return renderManage(db, team, token, { message: "Save a destination first.", status: 400 });
     }
     await db.prepare("UPDATE alert_teams SET destination_verified_at = ? WHERE id = ? AND destination_verified_at IS NULL").bind(iso(nowMs), team.id).run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
     return renderManage(db, fresh, token, { message: "Destination confirmed." });
+  }
+  if (action === "send_confirm") {
+    if (team.channel !== "email" || !team.destination_enc) {
+      return renderManage(db, team, token, { message: "Save an email destination first.", status: 400 });
+    }
+    if (team.destination_verified_at) {
+      return renderManage(db, team, token, { message: "This email destination is already confirmed." });
+    }
+    if (!alertsSendingEnabled(env)) {
+      return renderManage(db, team, token, { message: "Confirmation emails are not sending yet.", status: 503 });
+    }
+    if (typeof env?.ALERTS_SECRET_KEY !== "string" || env.ALERTS_SECRET_KEY.length < 16) {
+      return renderManage(db, team, token, { message: "Confirmation emails are not available yet.", status: 503 });
+    }
+    const dayKey = iso(nowMs).slice(0, 10);
+    const confirmToken = randomToken();
+    const confirmHash = await sha256Hex(confirmToken);
+    const expiresAt = iso(nowMs + CONFIRM_TTL_MS);
+    const upd = await db
+      .prepare(
+        "UPDATE alert_teams SET email_confirm_token_hash = ?, email_confirm_expires_at = ?," +
+          " email_confirm_count = CASE WHEN email_confirm_day = ? THEN email_confirm_count + 1 ELSE 1 END," +
+          " email_confirm_day = ?" +
+          " WHERE id = ? AND channel = 'email' AND destination_verified_at IS NULL" +
+          " AND (email_confirm_day IS NULL OR email_confirm_day <> ? OR email_confirm_count < ?)",
+      )
+      .bind(confirmHash, expiresAt, dayKey, dayKey, team.id, dayKey, MAX_CONFIRM_EMAILS_PER_DAY)
+      .run();
+    if (Number(upd?.meta?.changes ?? 0) !== 1) {
+      return renderManage(db, team, token, {
+        message: "Limit: at most 3 confirmation emails per team per day.",
+        status: 429,
+      });
+    }
+    let dest;
+    try {
+      dest = await decryptDestination(env.ALERTS_SECRET_KEY, team.id, team.destination_enc);
+    } catch {
+      return renderManage(db, team, token, { message: "Could not read saved destination. Save it again.", status: 500 });
+    }
+    const batchId = (await sha256Hex("confirm|" + team.id + "|" + nowMs + "|" + confirmHash)).slice(0, 32);
+    const confirmUrl = ORIGIN + "/status/alerts/confirm?token=" + confirmToken;
+    const sent = await sendConfirmationEmail(dest, confirmUrl, { env, batchId });
+    const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
+    if (!sent?.ok) {
+      return renderManage(db, fresh, token, {
+        message: "Could not send confirmation email right now. Please try again later.",
+        status: 502,
+      });
+    }
+    return renderManage(db, fresh, token, {
+      message: "Confirmation email sent. Open the link in that email and press Confirm.",
+    });
   }
   if (action === "pause") {
     await db
@@ -610,6 +682,27 @@ async function handleManage(db, env, form, nowMs) {
 async function teamByUnsubToken(db, token) {
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{40,50}$/.test(token)) return null;
   return db.prepare("SELECT id, unsubscribed_at FROM alert_teams WHERE unsubscribe_token_hash = ?").bind(await sha256Hex(token)).first();
+}
+
+async function teamByConfirmToken(db, token) {
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{40,50}$/.test(token)) return null;
+  return db
+    .prepare(
+      "SELECT id, status, channel, destination_verified_at, email_confirm_expires_at FROM alert_teams WHERE email_confirm_token_hash = ?",
+    )
+    .bind(await sha256Hex(token))
+    .first();
+}
+
+function confirmPage(token, message, withButton, status = 200) {
+  let html = "<h1>Confirm email destination</h1><p>" + esc(message) + "</p>";
+  if (withButton) {
+    html +=
+      "<form method=\"post\" action=\"/status/alerts/confirm\"><input type=\"hidden\" name=\"token\" value=\"" + esc(token) + "\">" +
+      "<button type=\"submit\">Confirm email destination</button></form>";
+  }
+  html += "<p class=\"note\">Limit: at most 1 message per 15 minutes and 20 messages per day. Only public servers with no sign in are watched.</p>";
+  return page("Confirm email destination", html, status);
 }
 
 function unsubPage(token, message, withButton, status = 200) {
@@ -824,7 +917,7 @@ export async function handleAlertsRequest(request, env, options = {}) {
       return landing("This setup session has expired. Open the manage page with your private token.", 400);
     }
     const team = await teamByManageToken(db, receipt.manage);
-    if (!team || team.id !== receipt.teamId) {
+    if (!team || team.id !== receipt.teamId || team.stripe_checkout_session_id !== receipt.sessionId) {
       return landing("This setup session has expired. Open the manage page with your private token.", 400);
     }
     return renderManage(db, team, receipt.manage, { unsub: receipt.unsub, message: "Setup created." });
@@ -839,6 +932,48 @@ export async function handleAlertsRequest(request, env, options = {}) {
     return handleManage(db, env, form, nowMs);
   }
 
+  if (path === "/status/alerts/confirm") {
+    if (method === "GET" || method === "HEAD") {
+      const token = url.searchParams.get("token") ?? "";
+      const team = await teamByConfirmToken(db, token);
+      if (!team || team.channel !== "email" || team.status !== "active") {
+        return confirmPage("", "This confirmation link is not valid.", false, 400);
+      }
+      if (team.destination_verified_at) {
+        return confirmPage("", "This email destination is already confirmed.", false);
+      }
+      if (!team.email_confirm_expires_at || team.email_confirm_expires_at < iso(nowMs)) {
+        return confirmPage("", "This confirmation link has expired. Send a new confirmation email from your setup page.", false, 400);
+      }
+      return confirmPage(token, "Press the button below to confirm this email address for Team Drift Alerts.", true);
+    }
+    if (method !== "POST") return text("method not allowed", 405);
+    if (!sameOrigin(request)) return confirmPage("", "This request did not come from this site.", false, 403);
+    const confirmBody = await readBody(request);
+    if (confirmBody === null) return confirmPage("", "This request is too large.", false, 413);
+    const form = new URLSearchParams(confirmBody);
+    const token = String(form.get("token") ?? "");
+    const team = await teamByConfirmToken(db, token);
+    if (!team || team.channel !== "email" || team.status !== "active") {
+      return confirmPage("", "This confirmation link is not valid.", false, 400);
+    }
+    if (team.destination_verified_at) {
+      return confirmPage("", "This email destination is already confirmed.", false);
+    }
+    if (!team.email_confirm_expires_at || team.email_confirm_expires_at < iso(nowMs)) {
+      return confirmPage("", "This confirmation link has expired. Send a new confirmation email from your setup page.", false, 400);
+    }
+    const tokenHash = await sha256Hex(token);
+    await db
+      .prepare(
+        "UPDATE alert_teams SET destination_verified_at = ?, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL" +
+          " WHERE id = ? AND email_confirm_token_hash = ? AND channel = 'email' AND destination_verified_at IS NULL",
+      )
+      .bind(iso(nowMs), team.id, tokenHash)
+      .run();
+    return confirmPage("", "Email destination confirmed.", false);
+  }
+
   if (path === "/status/alerts/unsubscribe") {
     if (method === "GET" || method === "HEAD") {
       const token = url.searchParams.get("token") ?? "";
@@ -848,11 +983,12 @@ export async function handleAlertsRequest(request, env, options = {}) {
       return unsubPage(token, "Press the button to stop alerts for this team.", true);
     }
     if (method !== "POST") return text("method not allowed", 405);
-    if (!sameOrigin(request)) return unsubPage("", "This request did not come from this site.", false, 403);
+    // RFC 8058 one-click unsubscribe: mail clients send cross-origin POST with ?token= in the URL
+    // and body List-Unsubscribe=One-Click. No sameOrigin check here; the token only stops alerts.
     const unsubBody = await readBody(request);
     if (unsubBody === null) return unsubPage("", "This request is too large.", false, 413);
     const form = new URLSearchParams(unsubBody);
-    const token = String(form.get("token") ?? "");
+    const token = String(url.searchParams.get("token") || form.get("token") || "");
     const team = await teamByUnsubToken(db, token);
     if (!team) return unsubPage("", "This unsubscribe link is not valid.", false, 400);
     await db.prepare("UPDATE alert_teams SET unsubscribed_at = ? WHERE id = ? AND unsubscribed_at IS NULL").bind(iso(nowMs), team.id).run();

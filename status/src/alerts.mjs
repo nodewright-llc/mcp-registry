@@ -61,7 +61,8 @@ export async function alertsReady(db) {
       .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('alert_teams', 'alert_watches', 'alert_outbox')")
       .first();
     if (Number(row?.n) !== 3) return false;
-    await db.prepare("SELECT paused_at, unsubscribe_token_enc FROM alert_teams LIMIT 1").first();
+    await db.prepare("SELECT paused_at, unsubscribe_token_enc, email_confirm_token_hash FROM alert_teams LIMIT 1").first();
+    await db.prepare("SELECT channel FROM alert_outbox LIMIT 1").first();
     return true;
   } catch {
     return false;
@@ -315,6 +316,13 @@ const RETRYABLE_EMAIL_CODES = new Set([
   "E_TIMEOUT",
 ]);
 
+const RECIPIENT_PERMANENT_CODES = new Set([
+  "E_RECIPIENT_SUPPRESSED",
+  "E_INVALID_RECIPIENT",
+  "bad_destination",
+  "permanent_bounce",
+]);
+
 function classifyEmailError(err) {
   const rawCode = String(err?.code ?? err?.name ?? "email_error").slice(0, 40);
   const status = Number(err?.status ?? err?.statusCode ?? 0);
@@ -326,35 +334,38 @@ function classifyEmailError(err) {
   else if (Number.isFinite(raSec) && raSec > 0) retryAfterMs = Math.min(raSec, 6 * 3600) * 1000;
 
   if (
+    RECIPIENT_PERMANENT_CODES.has(rawCode) ||
+    /E_RECIPIENT_SUPPRESSED|E_INVALID_RECIPIENT|permanent_bounce|bad_destination|invalid_recipient|mailbox_unavailable|user_unknown/i.test(msg)
+  ) {
+    return { ok: false, permanent: true, halt: false, error: rawCode, retryAfterMs: null };
+  }
+  if (
     RETRYABLE_EMAIL_CODES.has(rawCode) ||
     /E_RATE_LIMIT_EXCEEDED|E_DAILY_LIMIT_EXCEEDED|E_INTERNAL_SERVER_ERROR/i.test(msg) ||
     status === 408 ||
     status === 429 ||
     status >= 500
   ) {
-    return { ok: false, permanent: false, error: rawCode, retryAfterMs };
+    return { ok: false, permanent: false, halt: false, error: rawCode, retryAfterMs };
   }
   if (
-    /^E_(RECIPIENT_SUPPRESSED|INVALID_|VALIDATION_|HEADER_|SENDER_|DOMAIN_)/.test(rawCode) ||
-    /E_RECIPIENT_SUPPRESSED|permanent_bounce/i.test(msg) ||
+    /^E_(SENDER_|DOMAIN_|HEADER_|VALIDATION_|AUTH_|FORBIDDEN)/.test(rawCode) ||
+    status === 401 ||
+    status === 403 ||
     (status >= 400 && status < 500)
   ) {
-    return { ok: false, permanent: true, error: rawCode, retryAfterMs: null };
+    return { ok: false, permanent: false, halt: true, error: rawCode, retryAfterMs };
   }
-  return { ok: false, permanent: false, error: rawCode, retryAfterMs };
+  return { ok: false, permanent: false, halt: false, error: rawCode, retryAfterMs };
 }
 
-async function deliverEmail(destination, message, { env, batchId, unsubscribeUrl }) {
-  if (!isEmailAddress(destination)) return { ok: false, permanent: true, error: "bad_destination" };
-  const binding = env?.ALERTS_EMAIL;
-  if (!binding || typeof binding.send !== "function") {
-    return { ok: false, permanent: false, error: "email_binding_missing" };
-  }
-  const payload = { to: destination, ...emailPayload(message, unsubscribeUrl, batchId) };
+async function sendViaBinding(binding, payload) {
   let timer;
+  const sendPromise = Promise.resolve().then(() => binding.send(payload));
+  sendPromise.catch(() => {});
   try {
     const res = await Promise.race([
-      binding.send(payload),
+      sendPromise,
       new Promise((_resolve, reject) => {
         timer = setTimeout(() => {
           const err = new Error("email timeout");
@@ -364,11 +375,11 @@ async function deliverEmail(destination, message, { env, batchId, unsubscribeUrl
       }),
     ]);
     if (Array.isArray(res?.permanent_bounces) && res.permanent_bounces.length > 0) {
-      return { ok: false, permanent: true, error: "permanent_bounce" };
+      return { ok: false, permanent: true, halt: false, error: "permanent_bounce" };
     }
     if (res && typeof res === "object" && Array.isArray(res.delivered) && Array.isArray(res.queued)) {
       if (res.delivered.length > 0 || res.queued.length > 0) return { ok: true };
-      return { ok: false, permanent: false, error: "not_accepted" };
+      return { ok: false, permanent: false, halt: false, error: "not_accepted" };
     }
     return { ok: true };
   } catch (err) {
@@ -376,6 +387,66 @@ async function deliverEmail(destination, message, { env, batchId, unsubscribeUrl
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function emailConfirmPayload(confirmUrl, batchId) {
+  const subject = "Confirm your NodeWright MCP drift alerts email";
+  const text = [
+    subject,
+    "",
+    "Someone entered this email address for NodeWright Team Drift Alerts.",
+    "Limit: at most 1 message per 15 minutes and 20 messages per day. Only public servers with no sign in are watched.",
+    "",
+    "Open this link and press Confirm to start email alerts:",
+    confirmUrl,
+    "",
+    "This link expires in 24 hours. If you did not request alerts, ignore this email and nothing will be sent.",
+    "Questions: email " + ALERTS_REPLY_TO + ".",
+  ].join("\n");
+  const html =
+    "<!doctype html><html lang=\"en\"><body style=\"font-family:system-ui,sans-serif;line-height:1.5;color:#111;max-width:40rem\">" +
+    "<h1 style=\"font-size:1.2rem\">" + escHtml(subject) + "</h1>" +
+    "<p>Someone entered this email address for NodeWright Team Drift Alerts.</p>" +
+    "<p style=\"color:#444;font-size:.9rem\">Limit: at most 1 message per 15 minutes and 20 messages per day. Only public servers with no sign in are watched.</p>" +
+    "<p><a href=\"" + escHtml(confirmUrl) + "\">Open the confirmation page and press Confirm</a></p>" +
+    "<p style=\"color:#444;font-size:.9rem\">This link expires in 24 hours. If you did not request alerts, ignore this email and nothing will be sent. Questions: email <a href=\"mailto:" + ALERTS_REPLY_TO + "\">" + ALERTS_REPLY_TO + "</a>.</p>" +
+    "</body></html>";
+  const headers = {};
+  if (batchId) headers["X-NodeWright-Delivery-Id"] = String(batchId);
+  return {
+    from: { email: ALERTS_FROM_EMAIL, name: ALERTS_FROM_NAME },
+    replyTo: ALERTS_REPLY_TO,
+    subject,
+    text,
+    html,
+    headers,
+  };
+}
+
+export async function sendConfirmationEmail(destination, confirmUrl, { env, batchId }) {
+  if (!alertsSendingEnabled(env)) return { ok: false, permanent: false, halt: false, error: "sending_disabled" };
+  if (!isEmailAddress(destination)) return { ok: false, permanent: true, halt: false, error: "bad_destination" };
+  const binding = env?.ALERTS_EMAIL;
+  if (!binding || typeof binding.send !== "function") {
+    return { ok: false, permanent: false, halt: false, error: "email_binding_missing" };
+  }
+  const payload = { to: destination, ...emailConfirmPayload(confirmUrl, batchId) };
+  const res = await sendViaBinding(binding, payload);
+  console.log(
+    "mcp-status: alert_confirm_delivery",
+    JSON.stringify({ delivery_id: batchId, status: res.ok ? "sent" : "error", code: res.ok ? 200 : res.error }),
+  );
+  return res;
+}
+
+async function deliverEmail(destination, message, { env, batchId, unsubscribeUrl }) {
+  if (!isEmailAddress(destination)) return { ok: false, permanent: true, halt: false, error: "bad_destination" };
+  const binding = env?.ALERTS_EMAIL;
+  if (!binding || typeof binding.send !== "function") {
+    return { ok: false, permanent: false, halt: false, error: "email_binding_missing" };
+  }
+  const payload = { to: destination, ...emailPayload(message, unsubscribeUrl, batchId) };
+  return sendViaBinding(binding, payload);
 }
 
 // --- events -----------------------------------------------------------------
@@ -598,13 +669,19 @@ async function emailsSentToday(db, nowMs) {
   const dayStart = iso(Math.floor(nowMs / DAY_MS) * DAY_MS);
   const row = await db
     .prepare(
-      "SELECT COUNT(DISTINCT COALESCE(o.batch_id, 'claim:' || o.claim_id)) AS n" +
-        " FROM alert_outbox o JOIN alert_teams t ON t.id = o.team_id" +
-        " WHERE t.channel = 'email' AND ((o.status = 'sent' AND o.sent_at >= ?) OR o.status = 'sending')",
+      "SELECT COUNT(DISTINCT COALESCE(batch_id, 'claim:' || claim_id)) AS n" +
+        " FROM alert_outbox" +
+        " WHERE channel = 'email' AND ((status = 'sent' AND sent_at >= ?) OR status = 'sending')",
     )
     .bind(dayStart)
     .first();
   return Number(row?.n ?? 0);
+}
+
+function randomBase64UrlToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return b64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 const idsJson = (rows) => JSON.stringify(rows.map((r) => r.id));
@@ -663,7 +740,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
       .prepare(
         "SELECT DISTINCT t.id, t.channel, t.destination_enc, t.destination_verified_at, t.unsubscribe_token_enc" +
           " FROM alert_teams t JOIN alert_outbox o ON o.team_id = t.id" +
-          " WHERE o.status = 'pending' AND t.status = 'active' AND t.unsubscribed_at IS NULL" +
+          " WHERE o.status = 'pending' AND t.status = 'active' AND t.claimed_at IS NOT NULL AND t.unsubscribed_at IS NULL" +
           " AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL" +
           " AND NOT EXISTS (SELECT 1 FROM alert_outbox b WHERE b.team_id = t.id AND b.status = 'pending' AND b.next_attempt_at > ?)" +
           " ORDER BY t.id",
@@ -672,6 +749,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
       .all()
   ).results;
 
+  let emailCountToday = await emailsSentToday(db, nowMs);
   const stats = { sent: 0, failed: 0, capped: 0, skipped: 0, decrypt_errors: 0, sends: 0 };
   for (const team of teams) {
     if (stats.sends >= MAX_SENDS_PER_RUN) break;
@@ -679,7 +757,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
       stats.capped++;
       continue;
     }
-    if (team.channel === "email" && (await emailsSentToday(db, nowMs)) >= MAX_EMAILS_PER_DAY) {
+    if (team.channel === "email" && emailCountToday >= MAX_EMAILS_PER_DAY) {
       stats.capped++;
       continue;
     }
@@ -694,12 +772,32 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     let unsubscribeUrl = null;
     try {
       destination = await decryptDestination(env?.ALERTS_SECRET_KEY, team.id, team.destination_enc);
-      if (team.unsubscribe_token_enc) {
-        const unsubToken = await decryptDestination(env?.ALERTS_SECRET_KEY, team.id + ":unsub", team.unsubscribe_token_enc);
+      let unsubEnc = team.unsubscribe_token_enc;
+      if (team.channel === "email" && !unsubEnc) {
+        const freshToken = randomBase64UrlToken();
+        const freshHash = await sha256Hex(freshToken);
+        const freshEnc = await encryptDestination(env?.ALERTS_SECRET_KEY, team.id + ":unsub", freshToken);
+        const up = await db
+          .prepare("UPDATE alert_teams SET unsubscribe_token_hash = ?, unsubscribe_token_enc = ? WHERE id = ? AND unsubscribe_token_enc IS NULL")
+          .bind(freshHash, freshEnc, team.id)
+          .run();
+        if (Number(up?.meta?.changes ?? 0) === 1) {
+          unsubEnc = freshEnc;
+        } else {
+          const cur = await db.prepare("SELECT unsubscribe_token_enc FROM alert_teams WHERE id = ?").bind(team.id).first();
+          unsubEnc = cur?.unsubscribe_token_enc ?? null;
+        }
+      }
+      if (unsubEnc) {
+        const unsubToken = await decryptDestination(env?.ALERTS_SECRET_KEY, team.id + ":unsub", unsubEnc);
         if (unsubToken) unsubscribeUrl = ORIGIN + "/status/alerts/unsubscribe?token=" + unsubToken;
       }
     } catch {
       stats.decrypt_errors++;
+      continue;
+    }
+    if (team.channel === "email" && !unsubscribeUrl) {
+      stats.skipped++;
       continue;
     }
 
@@ -708,14 +806,14 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     const claimId = crypto.randomUUID();
     await db
       .prepare(
-        "UPDATE alert_outbox SET status = 'sending', claim_id = ?, claimed_at = ?" +
+        "UPDATE alert_outbox SET status = 'sending', channel = ?, claim_id = ?, claimed_at = ?" +
           " WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)" +
           " AND EXISTS (SELECT 1 FROM alert_teams t WHERE t.id = alert_outbox.team_id AND t.status = 'active'" +
-          " AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL)" +
+          " AND t.claimed_at IS NOT NULL AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL)" +
           " AND server_name NOT IN (SELECT name FROM servers WHERE opted_out = 1)" +
           " AND (remote_id IS NULL OR remote_id NOT IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + "))",
       )
-      .bind(claimId, nowIso, team.id, nowIso)
+      .bind(team.channel, claimId, nowIso, team.id, nowIso)
       .run();
     const rows = (
       await db
@@ -745,14 +843,16 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         )
         .bind(nowIso, batchId, claimId, idList)
         .run();
+      if (team.channel === "email") emailCountToday++;
       stats.sent++;
       continue;
     }
     stats.failed++;
     const error = String(result?.error ?? "unknown").slice(0, 40);
+    const logStatus = result?.permanent ? "permanent_error" : result?.halt ? "halt_error" : "retry_error";
     console.log(
       "mcp-status: alert_delivery",
-      JSON.stringify({ delivery_id: batchId, status: result?.permanent ? "permanent_error" : "retry_error", code: error }),
+      JSON.stringify({ delivery_id: batchId, status: logStatus, code: error }),
     );
     // Count the attempt per row, so a new row batched with an older one keeps
     // its own count. Backoff applies to every row in the team's message.
@@ -766,9 +866,9 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
           .bind(error, claimId, idList),
         db
           .prepare(
-            "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = ? WHERE id = ?",
+            "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = ? WHERE id = ? AND destination_enc = ?",
           )
-          .bind(nowIso, error, team.id),
+          .bind(nowIso, error, team.id, team.destination_enc),
       ]);
     } else {
       const retryAfter = result?.retryAfterMs ?? null;
@@ -797,6 +897,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
           idList,
         )
         .run();
+      if (result?.halt) break;
     }
     await dropOrphanRecoveries(db);
   }
