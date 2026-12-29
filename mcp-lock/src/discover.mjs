@@ -109,12 +109,6 @@ export function validatePublicRemoteUrl(raw) {
   };
 }
 
-export function normalizeUrl(raw) {
-  const check = validatePublicRemoteUrl(raw);
-  return check.ok ? check.normalizedUrl : null;
-}
-
-
 function remoteUrlOf(entry) {
   if (typeof entry.url === "string") return entry.url;
   if (typeof entry.serverUrl === "string") return entry.serverUrl;
