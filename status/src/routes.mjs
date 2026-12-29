@@ -5,6 +5,7 @@
 // the canonical URL without the query string, so query strings can't bust it.
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
+import { handleAlertsRequest, isAlertsPath } from "./alerts-setup.mjs";
 import { CACHE_TTL, DAILY_RETENTION_DAYS, ORIGIN, SUMMARY_MAX_PAGE_SIZE, SUMMARY_PAGE_SIZE, TIER_LABEL } from "./config.mjs";
 import {
   getDaily,
@@ -581,6 +582,17 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const url = new URL(request.url);
   const nowFn = options.now ?? (() => Date.now());
   const nowMs = nowFn();
+  // Private Team Drift Alerts setup routes run before the public cache, so
+  // tokens and setup pages are never cached, and they accept form POSTs.
+  if (isAlertsPath(url.pathname)) {
+    try {
+      const response = await handleAlertsRequest(request, env, { ...options, now: () => nowMs, currentTime: nowFn });
+      return method === "HEAD" ? new Response(null, response) : response;
+    } catch (err) {
+      options.onError?.(err);
+      return respond(method === "HEAD" ? null : renderError(), { status: 500 });
+    }
+  }
   // Feed pages are paged by the query string. summary.json is paged by page
   // and pageSize. Other pages ignore the query so it cannot bust the cache.
   // Atom and RSS ignore the query entirely.
