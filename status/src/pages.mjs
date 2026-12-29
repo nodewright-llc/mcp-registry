@@ -75,7 +75,7 @@ export function vendorKeysOf(server) {
 }
 
 function upLabel(state, authHint) {
-  if (state === "up" && (authHint === "oauth" || authHint === "auth_required")) return "Up (sign-in required)";
+  if (state === "up" && (authHint === "oauth" || authHint === "auth_required")) return "Reachable (sign-in required)";
   return STATE_LABEL[state] ?? "Unknown";
 }
 
@@ -239,7 +239,7 @@ ${installBox(server.name)}`,
 ${isPinnedXAds(server) ? `<p><b>${esc(PINNED_X_ADS.label)}</b></p>` : ""}
 <p>${stateBadge(state, label)} <span class="muted">Last checked ${esc(relativeTime(lastChecked, nowMs))} from Cloudflare's network. Checked every ${esc(interval)}.</span></p>
 ${stateLine}
-<p class="muted">“Up” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
+<p class="muted">“Reachable” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
 <h2>Remote endpoints</h2>
 <div class="scroll"><table><thead><tr><th>URL</th><th>Transport</th><th>Status</th><th>Auth</th><th>Failure reason</th><th>HTTP</th><th>Latency</th><th>p50 (24 h)</th><th>Uptime 24 h</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Checked</th></tr></thead>
 <tbody>
@@ -534,20 +534,22 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <div class="title"><h1>Live MCP server status</h1>
 <a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a></div>
 <p>${n} remote MCP servers from ${visible.some(isPinnedXAds) ? "the official MCP Registry and pinned entries" : "the official MCP Registry"}, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} ${esc(coverageSentence(checkCoverage(visible, nowMs)))} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
+<p class="muted count-note">Since December 28, when this board listed 2,059 servers, automatic discovery has added servers from the official MCP Registry, and we added X Ads MCP separately.</p>
 </header>
 <ul class="metrics">
-<li>${stateBadge("up", "Up")} <b>${counts.up}</b></li>
-<li>${stateBadge("up", "Up, sign-in required")} <b>${counts.upAuth}</b></li>
+<li>${stateBadge("up", "Reachable")} <b>${counts.up}</b></li>
+<li>${stateBadge("up", "Reachable, sign-in required")} <b>${counts.upAuth}</b></li>
 <li>${stateBadge("degraded", "Degraded")} <b>${counts.degraded}</b></li>
 <li>${stateBadge("down", "Not reachable")} <b>${counts.down}</b></li>
 <li>${stateBadge("unknown", "Unknown")} <b>${counts.unknown}</b></li>
 </ul>
+<p class="muted state-note">Answered a basic request, including sign-in responses. We don't call tools.</p>
 ${mcpLockFunnel()}
 ${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
 ${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
-${vendorRows ? `<div class="scroll"><table><thead><tr><th>Vendor</th><th>Servers</th><th>Up</th></thead><tbody>${vendorRows}</tbody></table></div>` : "<p>No vendor servers tracked yet.</p>"}
+${vendorRows ? `<div class="scroll"><table><thead><tr><th>Vendor</th><th>Servers</th><th>Reachable</th></thead><tbody>${vendorRows}</tbody></table></div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
 ${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}
@@ -785,7 +787,7 @@ export function renderAbout({ publicKey = null } = {}) {
 ${keyBlock}
 <h2>What the states mean</h2>
 <ul>
-<li><b>Up</b>: the endpoint answered, including an authentication challenge (401/403). It does not mean the server's tools work.</li>
+<li><b>Reachable</b>: the endpoint answered, including an authentication challenge (401/403). It does not mean the server's tools work.</li>
 <li><b>Degraded</b>: one or two recent failures, a p50 latency over 3 seconds, or three answers in a row with an unexpected status (for example 404 or 405, or a redirect). An answer like 404 or 405 is never counted as down.</li>
 <li><b>Not reachable</b>: our checker could not reach it at least 3 times in a row over at least 15 minutes, including a confirmation re-check. The cause may be the network between Cloudflare and the server.</li>
 <li><b>Unknown</b>: not checked yet, or our checker has not run recently.</li>
@@ -806,7 +808,7 @@ ${installBox(null)}`;
   const html = detailLayout(
     {
       title: "How NodeWright checks MCP server status | NodeWright",
-      description: "Methodology for NodeWright's live MCP server status: what we check, what up and down mean, how often, our User-Agent, and how to opt out.",
+      description: "Methodology for NodeWright's live MCP server status: what we check, what reachable and not reachable mean, how often, our User-Agent, and how to opt out.",
       canonical: "/status/about",
       indexable: true,
       jsonLd: [breadcrumbLd([{ name: "Status", path: "/status" }, { name: "About", path: "/status/about" }])],

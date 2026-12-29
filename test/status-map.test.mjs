@@ -193,7 +193,7 @@ test("map HTML escapes hostile titles, has search, add-server, and social tags",
   assert.match(html, /issues\/new/);
   assert.match(html, /Add%20MCP%20Server/);
   assert.match(html, /href="\/status\/com-evil--mcp"/);
-  assert.match(html, /aria-label="[^"]+ · com\.evil\/mcp · Up · 7-day uptime 100% · Latency 12 ms"/);
+  assert.match(html, /aria-label="[^"]+ · com\.evil\/mcp · Reachable · 7-day uptime 100% · Latency 12 ms"/);
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /innerHTML/);

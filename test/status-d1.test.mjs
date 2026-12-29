@@ -335,7 +335,7 @@ for (const deadCount of [6, 9, 12]) {
       const i = Number(/^fleet(\d+)\./.exec(r.host)[1]);
       const label = STATE_LABEL[effectiveState(r, r.tier, endMs)];
       if (isDead(i, endMs)) assert.equal(label, "Not reachable", r.host);
-      else assert.equal(label, "Up", r.host);
+      else assert.equal(label, "Reachable", r.host);
     }
     // Dead ones are down within 2 hours; the one that died at 1 h within 2 h of dying.
     const downBy = (host) => states.find((s) => s.rows.find((r) => r.host === host).state === "down")?.at;
@@ -1291,7 +1291,7 @@ test("badge SVG per server", { skip }, async () => {
   const b = await get(d, "/status/badge/com-stripe--mcp.svg");
   assert.equal(b.status, 200);
   assert.match(b.type, /image\/svg\+xml/);
-  assert.match(b.body, />up</);
+  assert.match(b.body, />reachable</);
   assert.equal((await get(d, "/status/badge/nope.svg")).status, 404);
 });
 

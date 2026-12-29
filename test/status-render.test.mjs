@@ -215,7 +215,7 @@ test("non-indexable server pages say noindex,follow; indexable ones index,follow
 test("server page has a clean title, meta description, canonical and JSON-LD", () => {
   const html = page({ title: "Stripe", official: 1, vendor_keys: ",stripe,", publisher: "stripe.com" });
   assert.match(html, /<title>Stripe MCP Server Status: Is It Down\? \| NodeWright<\/title>/);
-  assert.match(html, /<meta name="description" content="Stripe MCP server is up \(sign-in required\), checked 6 min ago\. Live uptime, latency, and one-click install for Cursor, VS Code, and Claude\.">/);
+  assert.match(html, /<meta name="description" content="Stripe MCP server is reachable \(sign-in required\), checked 6 min ago\. Live uptime, latency, and one-click install for Cursor, VS Code, and Claude\.">/);
   assert.match(html, new RegExp(`<link rel="canonical" href="${ORIGIN}/status/com-example--mcp">`));
   const blocks = [...html.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
   const app = blocks.find((b) => b["@type"] === "SoftwareApplication");

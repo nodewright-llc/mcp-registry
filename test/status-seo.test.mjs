@@ -124,12 +124,12 @@ test("detail page title is a clean non-live-state pattern within the length boun
 test("detail page meta description leads with live status and freshness", () => {
   const html = detailHtml({ title: "Stripe" });
   const description = descriptionOf(html);
-  assert.match(description, /^Stripe MCP server is up \(sign-in required\), checked 6 min ago\./);
+  assert.match(description, /^Stripe MCP server is reachable \(sign-in required\), checked 6 min ago\./);
   assert.match(description, /Live uptime, latency, and one-click install for Cursor, VS Code, and Claude\./);
   assert.ok(description.length <= 160, `${description.length}: ${description}`);
   assert.doesNotMatch(description, /\u2013|\u2014|AI-powered/i);
   assert.equal(
-    serverSeoDescription("Stripe", "up (sign-in required)", "6 min ago"),
+    serverSeoDescription("Stripe", "reachable (sign-in required)", "6 min ago"),
     description,
   );
 
