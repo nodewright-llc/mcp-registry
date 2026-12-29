@@ -4,6 +4,7 @@
 import { runDaily, runDiscoverySlice } from "./daily.mjs";
 import { parseCanaries, runProbeCycle } from "./scheduler.mjs";
 import { watchRemotes } from "./tool-watch.mjs";
+import { runAlertsAfterProbe } from "./alerts.mjs";
 
 export const DAILY_CRON = "17 3 * * *";
 export const DISCOVERY_CRON = "7,22,37,52 * * * *";
@@ -32,6 +33,7 @@ export async function scheduled(event, env, options = {}) {
     return null;
   }
   const started = Date.now();
+  let probeRan = false;
   try {
     if (event?.cron === DAILY_CRON) {
       const summary = await runDaily(db, { ...options, archiveBucket: options.archiveBucket ?? env?.ARCHIVE_BUCKET ?? null });
@@ -45,6 +47,7 @@ export async function scheduled(event, env, options = {}) {
       console.log("mcp-status: discover", JSON.stringify(summary));
       return summary;
     }
+    probeRan = true;
     const summary = await runProbeCycle(db, {
       ...options,
       canaries: options.canaries ?? parseCanaries(env?.STATUS_CANARY_URLS),
@@ -58,5 +61,10 @@ export async function scheduled(event, env, options = {}) {
     // remote stays due and the next run retries. Never marks anything down.
     logError(err);
     return null;
+  } finally {
+    // Team Drift Alerts, after probe runs only: does nothing unless
+    // ALERTS_SENDING is "on", and never throws, so it cannot change the
+    // probe result.
+    if (probeRan) await runAlertsAfterProbe(db, env, options);
   }
 }
