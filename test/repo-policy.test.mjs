@@ -3,8 +3,8 @@
 // and the Claude Code Stop hook.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, cpSync } from "node:fs";
+import { spawnSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: builds a throwaway git repo for the secrets scan test
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -61,24 +61,53 @@ test("protected paths fail without the approval label and pass with it", () => {
   assert.equal(decide(["status/migrations-notes.md"], [], patterns).ok, true);
 });
 
+function failingProject() {
+  const dir = mkdtempSync(join(tmpdir(), "stop-hook-"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "stop-hook-proof", scripts: { test: 'node -e "process.exit(1)"' } }));
+  return dir;
+}
+
+function runHook(hookPath, dir, input) {
+  return spawnSync(process.execPath, [hookPath], { // tracelamp:ignore tracelamp/shell-execution reason: runs the Stop hook script with node and feeds it hook JSON
+    cwd: dir,
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir },
+    input: JSON.stringify(input),
+    encoding: "utf8",
+    timeout: 120_000,
+  }).status;
+}
+
 test("Claude Code Stop hook is configured to run the repo tests", () => {
   const settings = JSON.parse(readFileSync(join(root, ".claude", "settings.json"), "utf8"));
   const commands = settings.hooks.Stop.flatMap((group) => group.hooks.map((h) => h.command));
   assert.ok(commands.some((c) => c.includes("scripts/claude-stop-tests.mjs")), commands.join("; "));
-  const hook = readFileSync(join(root, "scripts", "claude-stop-tests.mjs"), "utf8");
-  assert.match(hook, /"npm", \["test"\]/);
-  assert.match(hook, /process\.exit\(2\)/);
+});
+
+test("Stop hook exits 2 when tests fail and stop_hook_active is false", () => {
+  const hook = join(root, "scripts", "claude-stop-tests.mjs");
+  assert.equal(runHook(hook, failingProject(), { hook_event_name: "Stop", stop_hook_active: false }), 2);
+});
+
+test("Stop hook exits 0 when stop_hook_active is true, even if tests fail, so it cannot loop", () => {
+  const hook = join(root, "scripts", "claude-stop-tests.mjs");
+  assert.equal(runHook(hook, failingProject(), { hook_event_name: "Stop", stop_hook_active: true }), 0);
+});
+
+test("Stop hook exits 0 when tests pass", () => {
+  const hook = join(root, "scripts", "claude-stop-tests.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "stop-hook-"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "stop-hook-proof", scripts: { test: 'node -e "process.exit(0)"' } }));
+  assert.equal(runHook(hook, dir, { hook_event_name: "Stop", stop_hook_active: false }), 0);
 });
 
 test("secrets scan reports a planted key by file and line without printing it", () => {
   const dir = mkdtempSync(join(tmpdir(), "secrets-"));
-  spawnSync("git", ["init", "-q"], { cwd: dir });
+  spawnSync("git", ["init", "-q"], { cwd: dir }); // tracelamp:ignore tracelamp/shell-execution reason: fixed command: git init in a temp dir
   const fake = "ghp_" + "A".repeat(36);
   writeFileSync(join(dir, "leak.txt"), "ok\n" + fake + "\n");
-  spawnSync("git", ["add", "leak.txt"], { cwd: dir });
+  spawnSync("git", ["add", "leak.txt"], { cwd: dir }); // tracelamp:ignore tracelamp/shell-execution reason: fixed command: git add in a temp dir
   assert.deepEqual(checkSecrets(dir), ["leak.txt:2: GitHub token"]);
-  const run = spawnSync(process.execPath, [join(root, "scripts", "check-secrets.mjs"), dir], { encoding: "utf8" });
+  const run = spawnSync(process.execPath, [join(root, "scripts", "check-secrets.mjs"), dir], { encoding: "utf8" }); // tracelamp:ignore tracelamp/shell-execution reason: runs this repo's secrets scan script with node
   assert.equal(run.status, 1);
   assert.equal((run.stdout + run.stderr).includes(fake), false, "matched text must not be printed");
-  void cpSync;
 });

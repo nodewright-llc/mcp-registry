@@ -5,7 +5,7 @@
 // one "<path>: <exact fake value>" entry per line.
 // Run: node scripts/check-secrets.mjs [root]
 
-import { execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: lists tracked files with git
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ export const RULES = [
 ];
 
 function trackedFiles(root) {
-  const out = execFileSync("git", ["-C", root, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const out = execFileSync("git", ["-C", root, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }); // tracelamp:ignore tracelamp/shell-execution reason: fixed command: git ls-files, no user input
   return out.split("\0").filter(Boolean);
 }
 

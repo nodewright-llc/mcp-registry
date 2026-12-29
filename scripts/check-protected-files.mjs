@@ -6,7 +6,7 @@
 // Locally: node scripts/check-protected-files.mjs --base <sha> [--labels a,b]
 // Exit 0 when nothing protected changed or the label is present, else 1.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: lists changed files with git
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,13 +64,13 @@ if (isMain) {
     }
     const base = event.pull_request.base.sha;
     const head = event.pull_request.head.sha;
-    changed = execFileSync("git", ["-C", root, "diff", "--name-only", `${base}...${head}`], { encoding: "utf8" })
+    changed = execFileSync("git", ["-C", root, "diff", "--name-only", `${base}...${head}`], { encoding: "utf8" }) // tracelamp:ignore tracelamp/shell-execution reason: fixed command: git diff --name-only between PR base and head
       .split("\n")
       .filter(Boolean);
     labels = (event.pull_request.labels ?? []).map((l) => l.name);
   } else {
     const base = arg("--base") ?? "origin/main";
-    changed = execFileSync("git", ["-C", root, "diff", "--name-only", `${base}...HEAD`], { encoding: "utf8" })
+    changed = execFileSync("git", ["-C", root, "diff", "--name-only", `${base}...HEAD`], { encoding: "utf8" }) // tracelamp:ignore tracelamp/shell-execution reason: fixed command: git diff --name-only against a base ref
       .split("\n")
       .filter(Boolean);
     labels = (arg("--labels") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
