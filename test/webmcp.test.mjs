@@ -4,7 +4,7 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 
 import { handleMcpHttp } from "../remote/http.mjs";
-import { WEBMCP_JS } from "../remote/webmcp.mjs";
+import { WEBMCP_JS, WEBMCP_ORIGIN_TRIAL } from "../remote/webmcp.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { slugify } from "../status/src/slug.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
@@ -165,4 +165,31 @@ test("WebMCP script stays independent of Worker bundler helpers", () => {
   assert.ok(source.includes("const WEBMCP_JS = " + String.fromCharCode(96) + "(function webmcpClient() {"));
   assert.ok(!source.includes("webmcpClient.toString"));
   assert.doesNotMatch(WEBMCP_JS, /__name\(/);
+});
+
+test("home and status HTML responses carry the Chrome origin trial token", { skip }, async () => {
+  const decoded = Buffer.from(WEBMCP_ORIGIN_TRIAL, "base64").toString("latin1");
+  const payload = JSON.parse(decoded.slice(decoded.indexOf('{"origin"')));
+  assert.equal(payload.origin, "https://mcp.nodewright.com:443");
+  assert.equal(payload.feature, "WebMCP");
+
+  const env = { STATUS_DB: createFakeD1(sqlite) };
+  for (const method of ["GET", "HEAD"]) {
+    const home = await handleMcpHttp(new Request(ORIGIN + "/", { method, headers: { Accept: "text/html" } }));
+    const status = await handleStatusRequest(new Request(ORIGIN + "/status", { method }), env, undefined, { cache: null });
+    for (const r of [home, status]) {
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get("content-type"), /text\/html/);
+      assert.equal(r.headers.get("origin-trial"), WEBMCP_ORIGIN_TRIAL);
+    }
+  }
+
+  const others = [
+    await handleMcpHttp(new Request(ORIGIN + "/", { headers: { Accept: "application/json" } })),
+    await handleMcpHttp(new Request(ORIGIN + "/webmcp.js")),
+    await handleMcpHttp(new Request(ORIGIN + "/terms")),
+    await handleStatusRequest(new Request(ORIGIN + "/status/pricing"), env, undefined, { cache: null }),
+    await handleStatusRequest(new Request(ORIGIN + "/status/webmcp.js"), env, undefined, { cache: null }),
+  ];
+  for (const r of others) assert.equal(r.headers.get("origin-trial"), null);
 });

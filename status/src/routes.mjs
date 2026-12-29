@@ -29,7 +29,7 @@ import { failureReason, uptimePercent } from "./failure.mjs";
 import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-sign.mjs";
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
-import { webmcpResponse } from "../../remote/webmcp.mjs";
+import { WEBMCP_ORIGIN_TRIAL, webmcpResponse } from "../../remote/webmcp.mjs";
 import { buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
 import { MAP_JS, renderMap } from "./map-page.mjs";
@@ -413,6 +413,7 @@ export async function route(request, env, { now = () => Date.now(), registryLook
     }
     return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total, breakingUnavailable: breaking.unavailable === true }).html.replace("</body>", '<script src="/status/webmcp.js" defer></script>\n</body>'), CACHE_TTL.page, {
       "content-security-policy": OVERVIEW_CSP,
+      "origin-trial": WEBMCP_ORIGIN_TRIAL,
     });
   }
   if (path === "/status/map" || path === "/status/api/map.json") {

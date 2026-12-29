@@ -220,6 +220,10 @@ const WEBMCP_JS = `(function webmcpClient() {
 })();
 `;
 
+// Chrome WebMCP origin trial token for https://mcp.nodewright.com only. Expires May 24, 2027.
+// Public by design: Chrome reads it from the responses for the home page and /status.
+const WEBMCP_ORIGIN_TRIAL = "AglnsgKfA6gRSpMTsYYLVZuhathQcL5sjEkRFS/8xn/7gx7FwhNr1uUI39ZjcOzpaftsnkOzq6YQudyaUDx7qQwAAABSeyJvcmlnaW4iOiJodHRwczovL21jcC5ub2Rld3JpZ2h0LmNvbTo0NDMiLCJmZWF0dXJlIjoiV2ViTUNQIiwiZXhwaXJ5IjoxODExMjAzMjAwfQ==";
+
 function webmcpResponse(method) {
   const allowed = method === "GET" || method === "HEAD";
   return new Response(allowed && method !== "HEAD" ? WEBMCP_JS : null, {
@@ -233,4 +237,4 @@ function webmcpResponse(method) {
   });
 }
 
-export { WEBMCP_JS, webmcpResponse };
+export { WEBMCP_JS, WEBMCP_ORIGIN_TRIAL, webmcpResponse };
