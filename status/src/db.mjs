@@ -249,7 +249,7 @@ export async function recentBreakingServers(db, nowMs) {
     return names;
   } catch (err) {
     console.error("mcp-status: breaking-change query failed:", err instanceof Error ? err.message : String(err));
-    return new Set();
+    return Object.assign(new Set(), { unavailable: true });
   }
 }
 

@@ -409,7 +409,7 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       server.uptime7d = extra?.uptime_7d ?? null;
       server.uptime30d = extra?.uptime_30d ?? null;
     }
-    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total }).html, CACHE_TTL.page, {
+    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total, breakingUnavailable: breaking.unavailable === true }).html, CACHE_TTL.page, {
       "content-security-policy": OVERVIEW_CSP,
     });
   }

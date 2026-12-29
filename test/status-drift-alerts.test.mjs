@@ -144,3 +144,61 @@ test("live /status route renders the drift alerts section with real counters", {
   assert.deepEqual(Object.keys(c).sort(), ["breaking-7d", "checked-24h", "tracked"]);
   for (const v of Object.values(c)) assert.match(v, /^[0-9,]+$/);
 });
+
+test("a failed breaking-change query shows unavailable, never 0, in the new counter", { skip: sqlite ? false : "node:sqlite unavailable" }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const get = async (d) => {
+    const res = await handleStatusRequest(new Request(ORIGIN + "/status"), { STATUS_DB: d }, null, { now: () => NOW, cache: null });
+    assert.equal(res.status, 200);
+    return section(await res.text());
+  };
+  const ok = counters(await get(createFakeD1(sqlite)));
+  assert.equal(ok["breaking-7d"], "0", "a successful query with no changes is a real 0");
+
+  const d = createFakeD1(sqlite);
+  const prepare = d.prepare.bind(d);
+  let failures = 0;
+  d.prepare = (sql) => {
+    if (sql.includes("SELECT c.server_name, c.change_type, c.fields_json")) {
+      failures++;
+      throw new Error("simulated D1 failure");
+    }
+    return prepare(sql);
+  };
+  const sec = await get(d);
+  assert.equal(failures, 1);
+  const c = counters(sec);
+  assert.equal(c["breaking-7d"], "unavailable");
+  assert.equal(c["checked-24h"], ok["checked-24h"]);
+  assert.equal(c.tracked, ok.tracked);
+});
+
+test("terms page describes the paid plan, and both checkout buttons link to that section", async () => {
+  const { termsHtml } = await import("../remote/site-pages.mjs");
+  const { renderPricing } = await import("../status/src/pages.mjs");
+  const terms = termsHtml();
+  const start = terms.indexOf('<h2 id="paid">');
+  assert.ok(start > 0, "paid plan section exists on /terms");
+  const next = terms.indexOf("<h2", start + 1);
+  const paid = terms.slice(start, next < 0 ? terms.indexOf("<footer", start) : next);
+  assert.match(paid, /\$49 per month/);
+  assert.match(paid, /starting at checkout/i);
+  assert.match(paid, /alerts are not sending yet/i);
+  assert.match(paid, /cancel anytime/i);
+  assert.match(paid, /To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com<\/a>/);
+  assert.doesNotMatch(paid, /\u2013|\u2014|&ndash;|&mdash;|full refund|guarantee/i);
+
+  const pricing = renderPricing();
+  const teamStart = pricing.indexOf('id="tier-team"');
+  const regions = {
+    "/status": section(renderOverview({ servers: [srv(1)], nowMs: NOW }).html).split('class="drift-cta"')[1],
+    "/status/pricing": pricing.slice(teamStart, pricing.indexOf("</article>", teamStart)),
+  };
+  for (const [path, region] of Object.entries(regions)) {
+    const button = region.indexOf('<a class="drift-buy" href="' + STRIPE + '">');
+    const link = region.indexOf('<a href="/terms#paid">Terms</a>');
+    assert.ok(button > 0, path + " has the checkout button");
+    assert.ok(link > 0 && link < button, path + " links to the paid plan terms above the checkout button");
+    assert.ok(region.slice(link, button).length < 60, path + " terms link is near the checkout button");
+  }
+});

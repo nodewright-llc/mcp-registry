@@ -371,9 +371,10 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .lock-links a+a{margin-left:12px}
 .lock-meta{grid-column:1/-1;margin:0;font-size:12px;color:var(--soft)}
 .drift{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);margin:12px 0 0;border:1px solid var(--line);border-left:2px solid var(--mint);background:#0d131d}
-.drift-main{padding:14px 18px;border-right:1px solid var(--line)}
-.drift-cta{padding:14px 18px;background:#0a1019}
-.drift .kicker{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mint);font-weight:600;margin:0 0 4px}
+.drift>div{padding:14px 18px}
+.drift-main{border-right:1px solid var(--line)}
+.drift-cta{background:#0a1019}
+.drift .kicker{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mint);font-weight:600}
 .overview .drift h2{font-size:19px;margin:0 0 6px}
 .drift p{margin:0 0 10px;color:var(--soft)}
 .drift-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-block:1px solid var(--line);margin:0 0 10px}
@@ -381,27 +382,25 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .drift-counts div:first-child{padding-left:0}
 .drift-counts div:last-child{border-right:0}
 .drift-counts b{display:block;font-size:24px}
-.drift-counts span,.drift .fine{font-size:12px;color:var(--soft)}
+.drift-counts span,.drift .fine{font-size:12px}
 .drift-triggers{margin:0;padding:0;list-style:none;font-size:13px;columns:2;color:#dce6f6}
-.drift .price{font-size:28px;margin:0 0 10px;color:#eef3fa}
-.drift .price small{font-size:14px;color:var(--soft)}
+.drift .price{font-size:28px;color:#eef3fa}
 .drift-buy,.drift-mail{display:block;text-align:center;border-radius:4px;font:650 14px/1.3 system-ui;padding:9px 14px;text-decoration:none}
 .drift-buy{background:var(--mint);color:#06231d}
 .drift-mail{border:1px solid var(--line);color:#eef3fa;margin-top:8px}
-.drift .fine{margin:8px 0 0}
 @media(max-width:720px){
 .drift{grid-template-columns:minmax(0,1fr);padding:10px 14px;gap:8px}
-.drift-main,.drift-cta{padding:0;border:0;background:none}
+.drift>div{padding:0;border:0;background:none}
 .drift .kicker,.drift-triggers,.drift .price,.drift-lead{display:none}
-.overview .drift h2{font-size:15px;margin:0 0 2px}
-.drift-counts{display:block;border:0;margin:4px 0 0;font-size:13px}
+.overview .drift h2{font-size:15px;margin:0}
+.drift-counts{display:block;border:0;margin:4px 0 0}
 .drift-counts div{display:inline-block;padding:0;border:0}
 .drift-counts div+div::before{content:" · "}
 .drift-counts b,.drift-counts span{display:inline;font-size:13px}
 .drift-counts b{color:var(--mint)}
 .drift-cta{display:flex;flex-wrap:wrap;gap:8px}
 .drift-buy,.drift-mail{display:inline-block;margin:0}
-.drift .fine{flex-basis:100%;margin:0 0 4px;order:-1}
+.drift .fine{flex-basis:100%;margin:0;order:-1}
 }
 @media(max-width:760px){
   .lock{grid-template-columns:minmax(0,1fr)}
@@ -438,18 +437,18 @@ function mcpLockFunnel() {
 export const DRIFT_ALERTS_STRIPE_URL = "https://buy.stripe.com/3cIfZgby55HU1qz90df7i02";
 export const DRIFT_ALERTS_MAILTO = "mailto:support@nodewright.com?subject=Team%20Drift%20Alerts%20early%20access";
 
-function driftAlertsSection(visible, nowMs, tracked) {
+function driftAlertsSection(visible, nowMs, tracked, breakingUnavailable) {
   const checked = checkCoverage(visible, nowMs).checked;
   const breaking = visible.filter((s) => s.breakingChange).length;
   const fmt = (n) => Number(n).toLocaleString("en-US");
   return `<section class="drift" id="drift-alerts">
 <div class="drift-main"><p class="kicker">Team drift alerts</p>
-<h2 id="drift-title">Know when an approved MCP server changes, between CI runs</h2>
+<h2>Know when an approved MCP server changes, between CI runs</h2>
 <p class="drift-lead">Team drift alerts will email your team when an approved server changes, between CI runs. Limit: alerts are not sending yet, and only public servers that need no sign-in can be watched.</p>
 <div class="drift-counts">
-<div><b data-count="checked-24h">${fmt(checked)}</b> <span>servers checked in the last 24 hours</span></div>
-<div><b data-count="tracked">${fmt(tracked)}</b> <span>remote MCP servers tracked</span></div>
-<div><b data-count="breaking-7d">${fmt(breaking)}</b> <span>servers with a breaking tool change in the last 7 days</span></div>
+<div><b data-count="checked-24h">${fmt(checked)}</b> <span>servers checked in 24 hours</span></div>
+<div><b data-count="tracked">${fmt(tracked)}</b> <span>MCP servers tracked</span></div>
+<div><b data-count="breaking-7d">${breakingUnavailable ? "unavailable" : fmt(breaking)}</b> <span>servers with a breaking tool change in 7 days</span></div>
 </div>
 <p class="drift-lead">Planned alert triggers:</p>
 <ul class="drift-triggers">
@@ -458,8 +457,8 @@ function driftAlertsSection(visible, nowMs, tracked) {
 <li>Auth mode or endpoint change</li>
 <li>Repository or owner change</li>
 </ul></div>
-<div class="drift-cta"><p class="kicker">Early access</p><p class="price">$49 / month</p>
-<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Only public servers with no sign-in can be watched. Cancel anytime.</p>
+<div class="drift-cta"><p class="price">$49 / month</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Only public servers with no sign-in can be watched. Cancel anytime. <a href="/terms#paid">Terms</a></p>
 <a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a>
 <a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></div>
 </section>`;
@@ -490,7 +489,7 @@ export function coverageSentence({ checked, total, windowHours }) {
   return `${checked} of ${total} checked in the last ${windowHours} ${hours}.`;
 }
 
-export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null }) {
+export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null, breakingUnavailable = false }) {
   const counts = givenCounts ?? { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
   if (!givenCounts) {
     for (const s of servers) {
@@ -544,7 +543,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <li>${stateBadge("unknown", "Unknown")} <b>${counts.unknown}</b></li>
 </ul>
 ${mcpLockFunnel()}
-${driftAlertsSection(visible, nowMs, n)}
+${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
 ${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
@@ -630,7 +629,7 @@ export function renderPricing() {
 <li>Planned: each alert will show which tool changed and which fields changed.</li>
 </ul>
 <p class="tier-limit">Limit: this is an early-access subscription, and alerts are rolling out, so alerts are not sending yet. Only public servers that need no sign-in can be watched. A drift alert is not a security audit.</p>
-<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Cancel anytime.</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Cancel anytime. <a href="/terms#paid">Terms</a></p>
 <p><a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a><a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></p>
 </article>
 <article class="tier" id="tier-vendor">

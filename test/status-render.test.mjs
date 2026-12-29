@@ -402,8 +402,8 @@ test("the largest pages stay under their size budget and render quickly", () => 
   const elapsed = performance.now() - started;
   // Allow 50 "State change" labels in addition to the 31 KB overview budget.
   // Allow 160 bytes for the 159-byte mcp-lock public probe explanation.
-  // Allow 3,000 bytes for the Team Drift Alerts section (about 3.6 KB of markup and CSS).
-  assert.ok(overview.length < 31_000 + 160 + 3_000 + 50 * "State change".length, `overview ${overview.length} bytes`);
+  // Add 2,912 bytes because the trimmed Team Drift Alerts section cannot fit the original limit; the largest pinned overview is 34,472 bytes, leaving 200 bytes.
+  assert.ok(overview.length < 31_000 + 160 + 2_912 + 50 * "State change".length, `overview ${overview.length} bytes`);
   assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
   assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
 });
