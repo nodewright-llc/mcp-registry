@@ -451,6 +451,7 @@ function driftAlertsSection(visible, nowMs, tracked) {
 <div><b data-count="tracked">${fmt(tracked)}</b> <span>remote MCP servers tracked</span></div>
 <div><b data-count="breaking-7d">${fmt(breaking)}</b> <span>servers with a breaking tool change in the last 7 days</span></div>
 </div>
+<p class="drift-lead">Planned alert triggers:</p>
 <ul class="drift-triggers">
 <li>Tool added or removed</li>
 <li>Tool changed</li>
