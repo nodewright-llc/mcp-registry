@@ -381,7 +381,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .drift-counts div{padding:8px 12px;border-right:1px solid var(--line)}
 .drift-counts div:first-child{padding-left:0}
 .drift-counts div:last-child{border-right:0}
-.drift-counts b{display:block;font-size:24px}
+.drift-counts b{display:block;font-size:24px;overflow-wrap:anywhere}
 .drift-counts span,.drift .fine{font-size:12px}
 .drift-triggers{margin:0;padding:0;list-style:none;font-size:13px;columns:2;color:#dce6f6}
 .drift .price{font-size:28px;color:#eef3fa}

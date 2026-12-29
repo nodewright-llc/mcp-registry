@@ -86,6 +86,7 @@ test("no pill boxes or pill badges in the section or its CSS", () => {
   assert.doesNotMatch(sec, /class="[^"]*(pill|badge|chip)/);
   const css = [...html.matchAll(/\.drift[^{]*\{([^}]*)\}/g)].map((m) => m[1]).join("\n");
   assert.ok(css.length > 0, "drift CSS present");
+  assert.match(html, /\.drift-counts b\{[^}]*overflow-wrap:anywhere/, "unavailable counter wraps inside its column");
   for (const m of css.matchAll(/border-radius:\s*([^;}]+)/g)) {
     assert.ok(["0", "4px"].includes(m[1].trim()), `radius ${m[1]} is square or 4px`);
   }

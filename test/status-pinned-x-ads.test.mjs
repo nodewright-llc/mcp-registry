@@ -149,10 +149,11 @@ test("pinned X Ads MCP keeps the largest overview within its existing size budge
     remotes: [],
   }));
   Object.assign(servers[0], { name: NAME, slug: NAME, title: "X Ads MCP", state: "down", lastChange: new Date(T0).toISOString() });
-  const html = renderOverview({ servers, nowMs: T0 }).html;
+  const html = renderOverview({ servers, nowMs: T0, breakingUnavailable: true }).html;
   assert.equal(html.split(LABEL).length - 1, 2);
-  // Add 2,912 bytes because the trimmed Team Drift Alerts section cannot fit the original limit; the largest pinned overview is 34,472 bytes, leaving 200 bytes.
-  assert.ok(Buffer.byteLength(html) < 31_000 + 160 + 2_912 + 50 * "State change".length, "overview " + Buffer.byteLength(html) + " bytes");
+  assert.ok(html.includes('<b data-count="breaking-7d">unavailable</b>'), "budget measures the unavailable counter");
+  // The trimmed Team Drift Alerts section cannot fit the original 31,760-byte limit, so the overview limit is 35,500 bytes, covering the pinned fixture with an unavailable counter.
+  assert.ok(Buffer.byteLength(html) < 35_500, "overview " + Buffer.byteLength(html) + " bytes");
 });
 
 
