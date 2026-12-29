@@ -10,9 +10,9 @@ inputs:
     required: false
     default: "https://mcp.nodewright.com"
   node-version:
-    description: "Node.js version to use (18+)"
+    description: "Node.js version to use (22.13+)"
     required: false
-    default: "20"
+    default: "22"
   json:
     description: "Emit JSON report output (true or false)"
     required: false

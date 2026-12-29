@@ -5,7 +5,7 @@ description: Use when verifying mcp-registry after a code or docs change, before
 
 # Verify mcp-registry
 
-Zero runtime dependencies. No install, no build, no lint script. Node.js 18 or newer (`node -v`).
+Zero runtime dependencies. No install, no build, no lint script. Node.js 22.13 or newer (`node -v`).
 
 ## Tests
 
@@ -15,7 +15,7 @@ From the repo root:
 npm test
 ```
 
-That is the CI check (`.github/workflows/ci.yml`, Node 18 / 20 / 24). Status D1 tests need Node 22.13+ (`node:sqlite`); on older Node they skip and the rest still run.
+That is the CI check (`.github/workflows/ci.yml`, Node 22 / 24). Status D1 tests use `node:sqlite`, which needs Node 22.13+, and CI fails if any test is skipped.
 
 Use made-up example words in tests. Never put real search query text, user agents, or IPs in tests, fixtures, commits, or logs.
 

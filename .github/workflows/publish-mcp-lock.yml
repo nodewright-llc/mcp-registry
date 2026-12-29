@@ -45,8 +45,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Test mcp-lock
-        run: node --test test/mcp-lock.test.mjs
+      - name: Test
+        run: npm test
 
   publish:
     name: npm publish
