@@ -163,12 +163,22 @@ export function teamStatusFor(subStatus) {
 // - At the same event.created second, inactive does not replace active unless the price changed.
 // - A canceled subscription stays canceled.
 // The WHERE clause on the conflict update makes concurrent deliveries safe.
-async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false } = {}) {
+async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false, env, fetchImpl, fetched = false } = {}) {
   const subId = typeof sub?.id === "string" ? sub.id : null;
   if (!subId) return "ignored";
   const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   const matches = subscriptionMatches(sub);
   if (!existing && !matches) return "other_product";
+  if (!existing) {
+    // Events can arrive out of order. Use Stripe's current state before creating a team.
+    if (deleted || teamStatusFor(sub.status) === "canceled") return "ignored";
+    const current = fetched ? sub : await stripeGet(env, "subscriptions/" + encodeURIComponent(subId), fetchImpl);
+    if (!current) return "not_found";
+    if (current.id !== subId) throw stripeError("stripe_retry");
+    if (!subscriptionMatches(current)) return "other_product";
+    if (current.deleted === true || teamStatusFor(current.status) === "canceled") return "ignored";
+    sub = current;
+  }
   const status = deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !matches ? "inactive" : teamStatusFor(sub.status);
   const nowIso = iso(nowMs);
   const res = await db
@@ -238,10 +248,10 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
       case "customer.subscription.updated":
       case "customer.subscription.paused":
       case "customer.subscription.resumed":
-        outcome = await applySubscription(db, obj, created, nowMs);
+        outcome = await applySubscription(db, obj, created, nowMs, { env, fetchImpl });
         break;
       case "customer.subscription.deleted":
-        outcome = await applySubscription(db, obj, created, nowMs, { deleted: true });
+        outcome = await applySubscription(db, obj, created, nowMs, { deleted: true, env, fetchImpl });
         break;
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded":
@@ -312,7 +322,7 @@ async function linkCheckoutViaApi(db, env, session, created, nowMs, fetchImpl) {
   const sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(subId), fetchImpl);
   if (!sub) return "not_found";
   if (!subscriptionMatches(sub)) return "other_product";
-  await applySubscription(db, sub, created, nowMs);
+  await applySubscription(db, sub, created, nowMs, { env, fetchImpl, fetched: true });
   return linkCheckoutSession(db, session);
 }
 

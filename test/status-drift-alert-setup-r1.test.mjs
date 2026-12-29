@@ -43,7 +43,10 @@ async function postEvent(d, event, { nowMs = T0, fetchImpl, extraEnv = {} } = {}
     new Request(ORIGIN + "/status/alerts/stripe", { method: "POST", body, headers: { "content-type": "application/json", "stripe-signature": "t=" + t + ",v1=" + (await sign(body, t)) } }),
     env(d, extraEnv),
     {},
-    { now: () => nowMs, fetch: fetchImpl ?? (async () => { throw new Error("no network"); }) },
+    { now: () => nowMs, fetch: fetchImpl ?? (async (url) => {
+      if (String(event.type).startsWith("customer.subscription.") && String(url).includes("/subscriptions/")) return Response.json(event.data.object);
+      throw new Error("no network");
+    }) },
   );
 }
 
@@ -375,4 +378,50 @@ test("r2 5: daily job prunes Stripe events older than 30 days in multiple batche
   ins.run("evt_recent", iso(T0 - 29 * DAY));
   await scheduled({ cron: DAILY_CRON }, env(d), { now: () => T0 });
   assert.deepEqual(d.raw.prepare("SELECT id FROM alert_stripe_events ORDER BY id").all().map((r) => r.id), ["evt_boundary", "evt_recent"]);
+});
+
+for (const [name, type, status, currentStatus] of [
+  ["price-removal update first", "customer.subscription.updated", "active", "active"],
+  ["deleted event with another price first", "customer.subscription.deleted", "canceled", "deleted"],
+  ["updated(canceled) event with another price first", "customer.subscription.updated", "canceled", "canceled"],
+]) {
+  test("r3: " + name + " followed by an older created event creates no team", { skip }, async () => {
+    const d = db();
+    const t = Math.floor(T0 / 1000);
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      calls.push({ url: String(url), signal: init?.signal });
+      if (currentStatus === "deleted") return new Response("missing", { status: 404 });
+      const current = paidSession().subscription;
+      current.status = currentStatus;
+      current.items.data = [{ price: { id: "price_other", product: DRIFT_ALERTS_PRODUCT_ID } }];
+      return Response.json(current);
+    };
+    const first = await postEvent(d, subEvent(type, { status, price: "price_other", created: t + 10 }), { fetchImpl });
+    assert.equal(first.status, 200);
+    assert.equal(teams(d).length, 0);
+
+    const older = await postEvent(d, subEvent("customer.subscription.created", { status: "active", created: t }), { fetchImpl });
+    assert.equal(older.status, 200);
+    assert.equal(teams(d).length, 0);
+    assert.equal(events(d), 2);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://api.stripe.com/v1/subscriptions/sub_1");
+    assert.ok(calls[0].signal);
+  });
+}
+
+test("r3: Stripe 5xx before creating a new team returns 500 and does not record the event", { skip }, async () => {
+  const d = db();
+  const ev = subEvent("customer.subscription.created");
+  const failed = await postEvent(d, ev, { fetchImpl: async () => new Response("unavailable", { status: 503 }) });
+  assert.equal(failed.status, 500);
+  assert.equal(events(d), 0);
+  assert.equal(teams(d).length, 0);
+
+  const retry = await postEvent(d, ev, { fetchImpl: async () => Response.json(paidSession().subscription) });
+  assert.equal(retry.status, 200);
+  assert.equal(await retry.text(), "created");
+  assert.equal(events(d), 1);
+  assert.equal(teams(d)[0].status, "active");
 });

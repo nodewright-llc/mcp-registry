@@ -55,7 +55,10 @@ async function postEvent(d, event, { nowMs = T0, secret = SIGNING, t = Math.floo
     new Request("https://mcp.nodewright.com/status/alerts/stripe", { method: "POST", body, headers }),
     env(d, extraEnv),
     {},
-    { now: () => nowMs, fetch: fetchImpl ?? (async () => { throw new Error("no network"); }) },
+    { now: () => nowMs, fetch: fetchImpl ?? (async (url) => {
+      if (String(event.type).startsWith("customer.subscription.") && String(url).includes("/subscriptions/")) return Response.json(event.data.object);
+      throw new Error("no network");
+    }) },
   );
 }
 
