@@ -68,7 +68,7 @@ function resultCountOf(tool, payload) {
 const REASON_CODES = Object.freeze([
   "ok", "zero_results",
   "missing_field", "invalid_type", "invalid_length", "invalid_value",
-  "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found",
+  "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "upstream_inconsistent_exact_match", "version_not_found",
   "fallback_failed",
   "registry_404", "registry_http_error", "registry_timeout", "registry_error",
   "cancelled", "internal_error", "deadline",
@@ -83,7 +83,7 @@ function reasonCodeOf(status, reasonCode, zeroResult) {
       : "invalid_value";
   }
   if (status === "not_found") {
-    return ["upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found", "fallback_failed"].includes(reasonCode)
+    return ["upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "upstream_inconsistent_exact_match", "version_not_found", "fallback_failed"].includes(reasonCode)
       ? reasonCode
       : "registry_404";
   }

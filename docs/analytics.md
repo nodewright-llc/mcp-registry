@@ -37,9 +37,10 @@ One data point per tool call, and nothing else:
 | `upstream_404_no_fallback_match` | The registry returned 404 and the fallback search found no candidates, or the name was too short to search. |
 | `ambiguous_name` | Close candidates were found, but none could be chosen as the only safe match. Includes names that differ only in separators. |
 | `no_exact_match` | The fallback search returned candidates, but none resolved to the requested name. |
+| `upstream_inconsistent_exact_match` | The direct registry lookup returned 404, but the fallback search returned the exact full name. A request for a specific version is recorded as `version_not_found`. |
 | `version_not_found` | The server exists, but the requested version was not found. |
 | `fallback_failed` | The fallback search after an initial 404 failed. The caller still sees the same "Server not found" response, and `blob3` remains `not_found`. |
-| `registry_404` | The registry returned 404 for a request that did not run a name-lookup fallback, such as a search or list.
+| `registry_404` | The registry returned 404 for a request that did not run a name-lookup fallback, such as a search or list. |
 | `registry_http_error`, `registry_timeout`, `registry_error`, `cancelled`, `internal_error`, `deadline` | Other failures, matching the status in `blob3`. |
 
 The reason code never stores an argument or anything derived from one.
