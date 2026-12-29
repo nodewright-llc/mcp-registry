@@ -3,14 +3,15 @@
 // and the Claude Code Stop hook.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: builds a throwaway git repo for the secrets scan test
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: builds throwaway fixtures for repo policy tests
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { checkCopy } from "../scripts/check-copy.mjs";
+import { checkTapNoSkips } from "../scripts/check-no-skipped-tests.mjs";
 import { checkSecrets } from "../scripts/check-secrets.mjs";
 import { decide, readProtected } from "../scripts/check-protected-files.mjs";
 
@@ -113,4 +114,190 @@ test("secrets scan reports a planted key by file and line without printing it", 
   const run = spawnSync(process.execPath, [join(root, "scripts", "check-secrets.mjs"), dir], { encoding: "utf8" }); // tracelamp:ignore tracelamp/shell-execution reason: runs this repo's secrets scan script with node
   assert.equal(run.status, 1);
   assert.equal((run.stdout + run.stderr).includes(fake), false, "matched text must not be printed");
+});
+
+function parseMinNodeEngine(spec) {
+  const match = String(spec ?? "").match(/^>=(\d+)\.(\d+)(?:\.(\d+))?$/);
+  assert.ok(match, `expected engines.node to match >=major.minor, got ${JSON.stringify(spec)}`);
+  return { major: Number(match[1]), minor: Number(match[2]) };
+}
+
+function workflowJobBlock(source, name) {
+  const match = source.replace(/\r\n/g, "\n").match(
+    new RegExp(`\\n  ${name}:\\n[\\s\\S]*?(?=\\n  [a-z0-9-]+:\\n|$)`),
+  );
+  assert.ok(match, `missing job ${name}`);
+  return match[0];
+}
+
+test("engines.node, mcp-lock/action.yml default Node, CI matrix, and docs stay consistent (>=22.13)", () => {
+  const rootPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const lockPkg = JSON.parse(readFileSync(join(root, "mcp-lock", "package.json"), "utf8"));
+  assert.equal(rootPkg.engines?.node, lockPkg.engines?.node, "both package.json files must share engines.node");
+
+  const min = parseMinNodeEngine(rootPkg.engines?.node);
+  assert.ok(
+    min.major > 22 || (min.major === 22 && min.minor >= 13),
+    `engines.node must be >=22.13 for node:sqlite, got ${rootPkg.engines?.node}`,
+  );
+
+  const action = readFileSync(join(root, "mcp-lock", "action.yml"), "utf8").replace(/\r\n/g, "\n");
+  const nodeInputBlock = action.match(/^  node-version:\n(?:    .*\n)*/m)?.[0];
+  assert.ok(nodeInputBlock, "mcp-lock/action.yml must declare inputs.node-version");
+  const actionDefault = nodeInputBlock.match(/^\s*default:\s*"?(\d+)(?:\.\d+)*"?\s*$/m)?.[1];
+  assert.ok(actionDefault, "mcp-lock/action.yml inputs.node-version must have a numeric default");
+  const actionMajor = Number(actionDefault);
+  assert.ok(
+    actionMajor >= min.major,
+    `mcp-lock/action.yml default Node ${actionMajor} must be >= engines major ${min.major}`,
+  );
+  assert.ok(
+    nodeInputBlock.includes(`${min.major}.${min.minor}+`),
+    `mcp-lock/action.yml node-version description must mention ${min.major}.${min.minor}+`,
+  );
+
+  const ci = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8").replace(/\r\n/g, "\n");
+  const testJob = workflowJobBlock(ci, "test");
+  const matrixLine = testJob.match(/^\s*node:\s*\[([^\]]+)\]/m)?.[1];
+  assert.ok(matrixLine, "ci.yml test job must declare matrix.node");
+  const matrixMajors = matrixLine
+    .split(",")
+    .map((entry) => entry.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean)
+    .map((entry) => {
+      assert.match(entry, /^\d+$/, `matrix.node entry must be a major version, got ${entry}`);
+      return Number(entry);
+    });
+
+  assert.ok(matrixMajors.length >= 2, "ci.yml matrix.node must test at least two Node majors");
+  for (const major of matrixMajors) {
+    assert.ok(
+      major >= min.major,
+      `ci.yml matrix includes Node ${major}, below engines.node ${rootPkg.engines.node}`,
+    );
+  }
+  assert.ok(matrixMajors.includes(min.major), `ci.yml matrix must include engines major ${min.major}`);
+  assert.ok(
+    matrixMajors.includes(actionMajor),
+    `ci.yml matrix must include mcp-lock/action.yml default Node ${actionMajor}`,
+  );
+  assert.match(testJob, /--test-reporter=tap/, "ci.yml must emit TAP output to detect skipped tests");
+  assert.match(testJob, /node scripts\/check-no-skipped-tests\.mjs/, "ci.yml must fail when tests are skipped");
+
+  for (const docPath of ["README.md", "mcp-lock/README.md", ".claude/skills/verify/SKILL.md"]) {
+    const doc = readFileSync(join(root, docPath), "utf8");
+    assert.doesNotMatch(doc, /Node(?:\.js)?\s+18\b/, `${docPath} must not reference Node 18`);
+    assert.ok(doc.includes(`${min.major}.${min.minor}`), `${docPath} must mention ${min.major}.${min.minor}`);
+  }
+});
+
+test("every publish workflow runs the full npm test before publishing", () => {
+  const rootPkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const min = parseMinNodeEngine(rootPkg.engines?.node);
+  const workflowsDir = join(root, ".github", "workflows");
+  const publishWorkflows = readdirSync(workflowsDir)
+    .filter((name) => /^publish.*\.(?:yml|yaml)$/.test(name))
+    .sort();
+
+  assert.ok(publishWorkflows.includes("publish.yml"));
+  assert.ok(publishWorkflows.includes("publish-mcp-lock.yml"));
+  assert.ok(publishWorkflows.includes("publish-mcp-registry.yml"));
+
+  for (const name of publishWorkflows) {
+    const yml = readFileSync(join(workflowsDir, name), "utf8").replace(/\r\n/g, "\n");
+    const testJob = workflowJobBlock(yml, "test");
+    const publishJob = workflowJobBlock(yml, "publish");
+
+    assert.match(testJob, /^\s*run:\s*npm test\s*$/m, `${name}: test job must run the full npm test`);
+    assert.doesNotMatch(testJob, /node --test\s+test\//, `${name}: test job must not narrow to a subset of test files`);
+    assert.doesNotMatch(testJob, /id-token:\s*write/, `${name}: test job must not request id-token: write`);
+
+    const nodeMatch = testJob.match(/node-version:\s*"?(\d+)(?:\.\d+)*"?/);
+    assert.ok(nodeMatch, `${name}: test job must configure node-version`);
+    assert.ok(
+      Number(nodeMatch[1]) >= min.major,
+      `${name}: test job Node ${nodeMatch[1]} must be >= ${min.major}`,
+    );
+
+    assert.match(
+      publishJob,
+      /^\s*needs:\s*(?:test|\[[^\]]*\btest\b[^\]]*\])\s*$/m,
+      `${name}: publish job must depend on the test job`,
+    );
+  }
+});
+
+test("no-skips checker accepts clean TAP and rejects skipped tests, skipped suites, or missing summaries", () => {
+  const clean = [
+    "TAP version 13",
+    "# Subtest: passes",
+    "ok 1 - passes",
+    "# Subtest: name with \\# SKIP inside",
+    "ok 2 - name with \\# SKIP inside",
+    "  ---",
+    "  note: 'ok 99 - fake # SKIP inside yaml diagnostic'",
+    "  ...",
+    "1..2",
+    "# tests 2",
+    "# suites 0",
+    "# pass 2",
+    "# fail 0",
+    "# cancelled 0",
+    "# skipped 0",
+    "# todo 0",
+  ].join("\n");
+  assert.equal(checkTapNoSkips(clean).ok, true);
+
+  const withSkippedTest = clean.replace("# skipped 0", "# skipped 1").replace("ok 1 - passes", "ok 1 - passes # SKIP reason");
+  assert.equal(checkTapNoSkips(withSkippedTest).ok, false);
+
+  const withSkippedSuite = [
+    "TAP version 13",
+    "ok 1 - passes",
+    "ok 2 - skipped suite # SKIP",
+    "1..2",
+    "# tests 1",
+    "# suites 1",
+    "# pass 1",
+    "# fail 0",
+    "# cancelled 0",
+    "# skipped 0",
+  ].join("\n");
+  assert.equal(checkTapNoSkips(withSkippedSuite).ok, false);
+
+  assert.equal(checkTapNoSkips("").ok, false);
+  assert.equal(checkTapNoSkips("# tests 0\n# skipped 0\n").ok, false);
+
+  const dir = mkdtempSync(join(tmpdir(), "no-skips-"));
+  try {
+    const testFile = join(dir, "sample.test.mjs");
+    const tapFile = join(dir, "sample.tap");
+    writeFileSync(testFile, 'import test from "node:test";\ntest("skipped case", { skip: "example" }, () => {});\n');
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_TEST_CONTEXT;
+    const tapRun = spawnSync(process.execPath, ["--test", "--test-reporter=tap", `--test-reporter-destination=${tapFile}`, testFile], { // tracelamp:ignore tracelamp/shell-execution reason: runs node --test on a throwaway skipped test file
+      env: cleanEnv,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(tapRun.status, 0, tapRun.stderr);
+
+    const checkRun = spawnSync(process.execPath, [join(root, "scripts", "check-no-skipped-tests.mjs"), tapFile], { // tracelamp:ignore tracelamp/shell-execution reason: runs this repo's no-skips checker script with node
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(checkRun.status, 1);
+    assert.match(checkRun.stderr, /recorded 1 skipped test/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Dependabot config covers github-actions and the pip requirements in .github", () => {
+  const dependabot = readFileSync(join(root, ".github", "dependabot.yml"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(dependabot, /^version:\s*2$/m);
+  assert.match(dependabot, /package-ecosystem:\s*"?github-actions"?\n\s*directory:\s*"?\/"?/);
+  assert.match(dependabot, /package-ecosystem:\s*"?github-actions"?\n\s*directory:\s*"?\/mcp-lock"?/);
+  assert.match(dependabot, /package-ecosystem:\s*"?pip"?\n\s*directory:\s*"?\/\.github"?/);
+  assert.equal(existsSync(join(root, ".github", "mcp-security-scanner-requirements.txt")), true);
 });
