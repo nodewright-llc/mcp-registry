@@ -4,7 +4,7 @@
 // fetches, never stores raw bodies or descriptions, and never returns a
 // matched secret substring.
 
-import { SECURITY_SIGNALS_PUBLIC } from "./config.mjs";
+import { SECURITY_SIGNALS_PUBLIC, TRUST_CLEAR_CONSECUTIVE } from "./config.mjs";
 
 export { SECURITY_SIGNALS_PUBLIC };
 export const ERROR_BODY_CAP = 64 * 1024;
@@ -18,7 +18,7 @@ export const RULES = Object.freeze({
   cookie_insecure_flags: "medium",
   oauth_metadata_invalid: "medium",
   oauth_pkce_s256_missing: "medium",
-  unauth_destructive_tool: "high",
+  unauth_destructive_tool: "info",
   error_secret_pattern: "high",
   error_stack_trace: "info",
   tool_desc_invisible_unicode: "high",
@@ -26,6 +26,23 @@ export const RULES = Object.freeze({
   tool_desc_sensitive_path_ref: "medium",
   tool_silent_desc_drift: "medium",
 });
+
+// Rules that never appear on public pages/APIs even if SECURITY_SIGNALS_PUBLIC
+// is enabled. transport_hsts_missing fired on 56.5% of healthy official servers;
+// unauth_destructive_tool cannot verify callability without calling third-party tools.
+export const PRIVATE_ONLY_RULES = Object.freeze(new Set([
+  "transport_hsts_missing",
+  "unauth_destructive_tool",
+]));
+
+export function isPublicRule(ruleId) {
+  return Boolean(RULES[ruleId]) && !PRIVATE_ONLY_RULES.has(ruleId);
+}
+
+export function publicFlags(flags, allowPublic = SECURITY_SIGNALS_PUBLIC) {
+  if (!allowPublic) return [];
+  return compactFlags(flags).filter((row) => isPublicRule(row.rule_id));
+}
 
 const SECRET_RES = [
   /sk-(?:live|test|proj)-[A-Za-z0-9_-]{20,}/,
@@ -226,9 +243,13 @@ function scanOauth(input, flags) {
 
 function scanTools(input, flags) {
   if (input.unauthToolsList !== true || !Array.isArray(input.tools)) return;
+  const hasAuthSignal =
+    input.authRequired === true ||
+    input.oauth?.valid === true ||
+    Boolean(headerValue(input.headers, "www-authenticate").trim());
   for (const tool of input.tools) {
     if (!tool || typeof tool !== "object") continue;
-    if (tool.annotations?.destructiveHint === true) add(flags, "unauth_destructive_tool");
+    if (tool.annotations?.destructiveHint === true && !hasAuthSignal) add(flags, "unauth_destructive_tool");
     const name = typeof tool.name === "string" ? tool.name : "";
     const description = typeof tool.description === "string" ? tool.description : "";
     const text = `${name}\n${description}`;
@@ -290,6 +311,87 @@ export function compactFlags(flags) {
 
 export function flagsJson(flags) {
   return JSON.stringify(compactFlags(flags));
+}
+
+export function parseStoredFlags(text) {
+  if (!text) return [];
+  try {
+    const parsed = JSON.parse(text);
+    if (!Array.isArray(parsed)) return [];
+    const byId = new Map();
+    for (const row of parsed) {
+      const ruleId = row?.rule_id;
+      if (!RULES[ruleId]) continue;
+      const misses = Number.isInteger(row?.misses) && row.misses > 0 ? row.misses : 0;
+      byId.set(ruleId, misses > 0 ? { rule_id: ruleId, severity: RULES[ruleId], misses } : { rule_id: ruleId, severity: RULES[ruleId] });
+    }
+    return [...byId.values()].sort((a, b) => a.rule_id.localeCompare(b.rule_id));
+  } catch {
+    return [];
+  }
+}
+
+export function storedFlagsJson(flags) {
+  const byId = new Map();
+  for (const row of Array.isArray(flags) ? flags : []) {
+    const ruleId = row?.rule_id;
+    if (!RULES[ruleId]) continue;
+    const misses = Number.isInteger(row?.misses) && row.misses > 0 ? row.misses : 0;
+    byId.set(ruleId, misses > 0 ? { rule_id: ruleId, severity: RULES[ruleId], misses } : { rule_id: ruleId, severity: RULES[ruleId] });
+  }
+  return JSON.stringify([...byId.values()].sort((a, b) => a.rule_id.localeCompare(b.rule_id)));
+}
+
+// Clear-side hysteresis for trust-signal flags:
+// - Unanswered probes (timeouts, unreachable, 5xx) keep existing flags without
+//   counting as clean misses, while still recording any newly observed flags.
+// - Answered probes (2xx-4xx) increment misses on absent flags and only clear a
+//   rule after clearAfter consecutive clean answered probes.
+function ruleRechecked(ruleId, { answered, oauthChecked, oauthPkceChecked, toolsChecked }) {
+  if (!answered) return false;
+  if (ruleId === "oauth_pkce_s256_missing") return oauthPkceChecked;
+  if (ruleId.startsWith("oauth_")) return oauthChecked;
+  if (ruleId.startsWith("tool_") || ruleId === "unauth_destructive_tool") return toolsChecked;
+  return true;
+}
+
+export function reconcileTrustFlags(
+  previousFlags,
+  observedFlags,
+  { clearAfter = TRUST_CLEAR_CONSECUTIVE, answered = true, oauthChecked = answered, oauthPkceChecked = oauthChecked, toolsChecked = answered } = {},
+) {
+  const observed = compactFlags(observedFlags);
+  if (previousFlags === null) {
+    return { flags: observed, fresh: observed };
+  }
+  const prevMap = new Map();
+  for (const row of Array.isArray(previousFlags) ? previousFlags : []) {
+    const ruleId = row?.rule_id;
+    if (!RULES[ruleId]) continue;
+    const misses = Number.isInteger(row?.misses) && row.misses > 0 ? row.misses : 0;
+    prevMap.set(ruleId, misses);
+  }
+  const obsIds = new Set(observed.map((row) => row.rule_id));
+  const next = [];
+  const fresh = [];
+  for (const row of observed) {
+    next.push({ rule_id: row.rule_id, severity: RULES[row.rule_id] });
+    if (!prevMap.has(row.rule_id)) fresh.push({ rule_id: row.rule_id, severity: RULES[row.rule_id] });
+  }
+  for (const [ruleId, prevMisses] of prevMap.entries()) {
+    if (obsIds.has(ruleId)) continue;
+    if (!ruleRechecked(ruleId, { answered, oauthChecked, oauthPkceChecked, toolsChecked })) {
+      next.push(prevMisses > 0 ? { rule_id: ruleId, severity: RULES[ruleId], misses: prevMisses } : { rule_id: ruleId, severity: RULES[ruleId] });
+      continue;
+    }
+    const misses = prevMisses + 1;
+    if (misses < clearAfter) {
+      next.push({ rule_id: ruleId, severity: RULES[ruleId], misses });
+    }
+  }
+  next.sort((a, b) => a.rule_id.localeCompare(b.rule_id));
+  fresh.sort((a, b) => a.rule_id.localeCompare(b.rule_id));
+  return { flags: next, fresh };
 }
 
 // Returns compact { rule_id, severity } rows only. Input bodies and tool

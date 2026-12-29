@@ -634,6 +634,9 @@ function ensureTrust(ctx) {
 
 function scanHttpResponse(ctx, url, status, headers, extra = {}) {
   const trust = ensureTrust(ctx);
+  if (headers && typeof headers.get === "function" && String(headers.get("www-authenticate") ?? "").trim()) {
+    trust.sawWwwAuthenticate = true;
+  }
   const snap = headerSnapshot(headers);
   trust.flags.push(
     ...scanTrustSignals({
@@ -654,10 +657,16 @@ function attachTrustFlags(outcome, url, ctx) {
     ...(trust.flags ?? []),
     ...scanTrustSignals({
       oauth: trust.oauth ?? null,
+      authRequired: outcome.authHint === "oauth" || outcome.authHint === "auth_required" || !!trust.sawWwwAuthenticate,
       tools: trust.tools ?? null,
       unauthToolsList: !!trust.unauthToolsList,
     }),
   ]);
+  outcome.trustMeta = {
+    oauthChecked: trust.oauthChecked === true,
+    oauthPkceChecked: trust.oauthPkceChecked === true,
+    toolsChecked: !!trust.unauthToolsList,
+  };
   if (ctx) ctx.trust = null;
   return outcome;
 }
@@ -1047,6 +1056,8 @@ async function watchOne(url, transport, options) {
     // A reachable 401/403 stays an auth challenge even if the secondary
     // OAuth metadata fetch times out. Only a broken document changes the hint.
     if (oauth.broken) outcome.authHint = "oauth_broken";
+    ctx.trust.oauthChecked = !oauth.timedOut && !oauth.skipped;
+    ctx.trust.oauthPkceChecked = Boolean(oauth.valid && oauth.authServer);
     ctx.trust.oauth = {
       broken: !!oauth.broken,
       valid: !!oauth.valid,

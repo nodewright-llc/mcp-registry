@@ -11,7 +11,7 @@ import { isUptimeOnlyRemote } from "./pinned.mjs";
 import { failureReason } from "./failure.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
-import { compactFlags, flagsJson, scanSilentDescDrift } from "./trust-signals.mjs";
+import { compactFlags, parseStoredFlags, reconcileTrustFlags, scanSilentDescDrift, storedFlagsJson } from "./trust-signals.mjs";
 import {
   BREAKER_FAILURE_RATIO,
   BREAKER_MIN_SAMPLE,
@@ -125,7 +125,7 @@ FROM remotes r JOIN servers s ON s.name = r.server_name
 WHERE r.next_check_at <= ?1
   AND (r.backoff_until IS NULL OR r.backoff_until <= ?1)
   AND s.opted_out = 0 AND s.removed_at IS NULL
-ORDER BY s.tier, r.next_check_at
+ORDER BY CASE WHEN s.tier = 1 THEN 0 WHEN r.last_checked_at IS NULL THEN 1 ELSE s.tier END, r.next_check_at
 LIMIT ?2`;
 
 // D1 rejects a bound value or row over 2_000_000 bytes. Stay under that for
@@ -317,14 +317,9 @@ function groupToolWrites(toolStates, snapshots, toolChanges) {
   return [...map.values()];
 }
 
-function previousRuleIds(remote) {
+function previousTrustFlags(remote) {
   if (!remote?.security_checked_at) return null;
-  try {
-    const parsed = JSON.parse(remote.security_flags_json || "[]");
-    return new Set((Array.isArray(parsed) ? parsed : []).map((row) => row?.rule_id).filter(Boolean));
-  } catch {
-    return new Set();
-  }
+  return parseStoredFlags(remote.security_flags_json);
 }
 
 function statusBindValues(update) {
@@ -589,14 +584,18 @@ export async function runProbeCycle(db, options = {}) {
       }
     }
     if (trustReady && check && Array.isArray(result.trustFlags)) {
-      const flags = compactFlags([...result.trustFlags, ...scanSilentDescDrift(plannedChanges)]);
-      const previous = previousRuleIds(remote);
-      const fresh = previous == null ? flags : flags.filter((flag) => !previous.has(flag.rule_id));
+      const observed = compactFlags([...result.trustFlags, ...scanSilentDescDrift(plannedChanges)]);
+      const previous = previousTrustFlags(remote);
+      const answered = typeof result.httpStatus === "number" && result.httpStatus >= 200 && result.httpStatus < 500;
+      const oauthChecked = result.trustMeta?.oauthChecked ?? answered;
+      const oauthPkceChecked = result.trustMeta?.oauthPkceChecked ?? oauthChecked;
+      const toolsChecked = result.trustMeta?.toolsChecked ?? Boolean(result.toolSnapshot);
+      const { flags, fresh } = reconcileTrustFlags(previous, observed, { answered, oauthChecked, oauthPkceChecked, toolsChecked });
       trustRows.push({
         id: remote.id,
         server_name: remote.server_name,
         checked_at: check.checked_at,
-        flags_json: flagsJson(flags),
+        flags_json: storedFlagsJson(flags),
         events: fresh.map((flag) => ({
           remote_id: remote.id,
           server_name: remote.server_name,
