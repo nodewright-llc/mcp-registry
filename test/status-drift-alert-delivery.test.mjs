@@ -659,3 +659,154 @@ test("r1 row lease: overlapping forced runs deliver each row once", { skip }, as
   assert.equal(calls.length, 1, "the second run does not post a row the first run claimed");
   assert.equal(outbox(d, team).filter((r) => r.status === "sent").length, 1);
 });
+
+test("r2 in-flight sending rows count toward the 20 per day cap", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  const day = T0 + 15 * MIN;
+  for (let i = 0; i < 19; i++) {
+    d.raw
+      .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, remote_id, kind, event_at, summary, status, queued_at, sent_at, batch_id) VALUES (?, ?, 'acme/mcp', ?, 'tool_changed', ?, 'x', 'sent', ?, ?, ?)")
+      .run(team, "sent-" + i, a, iso(day), iso(day), iso(day), "batch-" + i);
+  }
+  d.raw
+    .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, remote_id, kind, event_at, summary, status, queued_at, claimed_at, claim_id) VALUES (?, 'inflight', 'acme/mcp', ?, 'tool_changed', ?, 'x', 'sending', ?, ?, 'claim-inflight')")
+    .run(team, a, iso(day), iso(day), iso(day + 14 * MIN));
+  d.raw
+    .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, remote_id, kind, event_at, summary, status, queued_at) VALUES (?, 'waiting', 'acme/mcp', ?, 'tool_changed', ?, 'x', 'pending', ?)")
+    .run(team, a, iso(day), iso(day));
+  const fetch = recorder();
+  const result = await runAlertBatch(d, on, { now: () => day + 15 * MIN, fetch, force: true });
+  assert.equal(fetch.calls.length, 0, "19 sent + 1 sending + 1 pending sends nothing");
+  assert.equal(result.capped, 1);
+  assert.equal(outbox(d, team).find((r) => r.event_key === "waiting").status, "pending");
+});
+
+test("r2 host opt-out drops pending alerts and stops new ones", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  await runAlertBatch(d, on, { now: () => T0 + 2 * MIN, fetch: bodyRecorder(503, "unavailable"), force: true });
+  assert.equal(outbox(d, team).filter((r) => r.status === "pending").length, 1);
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES (?, ?)").run("example.com", iso(T0));
+  const fetch = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch, force: true });
+  assert.equal(fetch.calls.length, 0, "pending alert for an opted-out host is not sent");
+  assert.equal(outbox(d, team)[0].status, "dropped");
+  toolChange(d, a, "acme/mcp", { at: T0 + 16 * MIN, tool: "later" });
+  transition(d, a, "acme/mcp", { at: T0 + 17 * MIN, from: "up", to: "down" });
+  await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch, force: true });
+  assert.equal(outbox(d, team).length, 1, "new events for an opted-out host are not queued");
+  assert.equal(fetch.calls.length, 0);
+});
+
+test("r2 batch slot stays held when the next clock is 1ms behind", { skip }, async () => {
+  const d = db();
+  await setupOne(d);
+  const t1 = T0 + 15 * MIN;
+  const first = await runAlertBatch(d, on, { now: () => t1, fetch: recorder() });
+  assert.notEqual(first.skipped, "interval");
+  const second = await runAlertBatch(d, on, { now: () => t1 - 1, fetch: recorder() });
+  assert.deepEqual(second, { skipped: "interval" });
+});
+
+test("r2 stale lease release counts an attempt and drops at 4", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  const stale = iso(T0 - HOUR);
+  d.raw
+    .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, remote_id, kind, event_at, summary, status, attempts, queued_at, claimed_at, claim_id) VALUES (?, 'crash', 'acme/mcp', ?, 'tool_changed', ?, 'x', 'sending', 3, ?, ?, 'dead-claim')")
+    .run(team, a, iso(T0), iso(T0), stale);
+  const fetch = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch, force: true });
+  const row = outbox(d, team).find((r) => r.event_key === "crash");
+  assert.equal(row.attempts, 4);
+  assert.equal(row.status, "dropped");
+  assert.equal(fetch.calls.length, 0);
+});
+
+test("r2 dropping a down alert at attempt 4 also drops its Back up", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  d.raw
+    .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, remote_id, kind, event_at, summary, status, attempts, queued_at) VALUES (?, 'down-1', 'acme/mcp', ?, 'down', ?, 'down', 'pending', 3, ?)")
+    .run(team, a, iso(T0 + MIN), iso(T0 + MIN));
+  d.raw
+    .prepare("INSERT INTO alert_outbox (team_id, event_key, server_name, remote_id, kind, event_at, summary, status, attempts, queued_at) VALUES (?, 'up-1', 'acme/mcp', ?, 'recovered', ?, 'Back up', 'pending', 0, ?)")
+    .run(team, a, iso(T0 + 2 * MIN), iso(T0 + 2 * MIN));
+  const fetch = bodyRecorder(503, "unavailable");
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch, force: true });
+  const rows = Object.fromEntries(outbox(d, team).map((r) => [r.event_key, r]));
+  assert.equal(rows["down-1"].status, "dropped");
+  assert.equal(rows["up-1"].status, "dropped", "Back up is not left pending after its down alert dropped");
+  const later = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 8 * HOUR, fetch: later, force: true });
+  assert.equal(later.calls.length, 0);
+});
+
+test("r2 Slack line clip happens before escaping", async () => {
+  const { slackSections } = await import("../status/src/alerts.mjs");
+  const sections = slackSections({ title: "t", lines: ["&".repeat(400)], more: 0 });
+  const text = sections.join("\n");
+  assert.equal(text.includes("&am...") || /&a?\.\.\./.test(text), false, text.slice(-20));
+  assert.match(text, /(&amp;)+\.\.\./);
+});
+
+test("r2 non-2xx Slack responses cancel the body", { skip }, async () => {
+  const d = db();
+  const { a } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  let cancelled = 0;
+  const fetch = async () => ({
+    status: 503,
+    headers: { get: () => null },
+    body: { cancel: async () => { cancelled++; } },
+  });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch, force: true });
+  assert.equal(cancelled, 1);
+});
+
+test("r2 claim skips a team unsubscribed after it was selected", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  toolChange(d, a, "acme/mcp", { at: T0 + MIN });
+  const orig = d.prepare.bind(d);
+  d.prepare = (sql) => {
+    if (String(sql).includes("SET status = 'sending'")) {
+      d.raw.prepare("UPDATE alert_teams SET unsubscribed_at = ? WHERE id = ?").run(iso(T0 + 15 * MIN), team);
+    }
+    return orig(sql);
+  };
+  const fetch = recorder();
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch, force: true });
+  assert.equal(fetch.calls.length, 0, "unsubscribed team is not claimed");
+});
+
+test("r2 host opt-out also blocks a Back up alert", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  const fetch = recorder();
+  transition(d, a, "acme/mcp", { at: T0 + MIN, from: "up", to: "down" });
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch });
+  assert.equal(outbox(d, team).filter((r) => r.kind === "down" && r.status === "sent").length, 1);
+  d.raw.prepare("INSERT INTO optouts (host, added_at) VALUES (?, ?)").run("acme.example.com", iso(T0));
+  transition(d, a, "acme/mcp", { at: T0 + 16 * MIN, from: "down", to: "up" });
+  const before = fetch.calls.length;
+  await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch });
+  assert.equal(outbox(d, team).filter((r) => r.kind === "recovered").length, 0, "no Back up queued for an opted-out host");
+  assert.equal(fetch.calls.length, before);
+});
+
+test("r2 same-timestamp tool changes are read in bounded pages", { skip }, async () => {
+  const d = db();
+  const { a, team } = await setupOne(d);
+  const at = T0 + MIN;
+  for (let i = 0; i < 1100; i++) toolChange(d, a, "acme/mcp", { at, tool: "t" + i });
+  const fetch = bodyRecorder(503, "unavailable");
+  await runAlertBatch(d, on, { now: () => T0 + 15 * MIN, fetch, force: true });
+  const first = outbox(d, team).length;
+  assert.ok(first <= 1000, "one run reads at most two pages of 500, got " + first);
+  assert.ok(first >= 500, "one run still reads a full page, got " + first);
+  await runAlertBatch(d, on, { now: () => T0 + 30 * MIN, fetch, force: true });
+  assert.equal(outbox(d, team).length, 1100, "later runs finish the same timestamp");
+});

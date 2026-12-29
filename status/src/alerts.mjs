@@ -14,6 +14,7 @@
 // never logged. Logs carry counts and status codes only.
 
 import { ORIGIN } from "./config.mjs";
+import { OPTOUT_HOST_SQL } from "./db.mjs";
 
 export const ALERTS_SENDING_ON = "on";
 export const BATCH_INTERVAL_MS = 15 * 60_000;
@@ -142,7 +143,7 @@ const moreLine = (n) => "• and " + n + " more on " + ORIGIN + "/status";
 // clipped first. When the lines do not fit, the last section ends with
 // "and N more".
 export function slackSections(message) {
-  const lines = message.lines.map((l) => clip("• " + escapeSlack(l), MAX_LINE_CHARS));
+  const lines = message.lines.map((l) => "• " + escapeSlack(clip(l, MAX_LINE_CHARS)));
   const sections = [];
   let current = [];
   let used = 0;
@@ -216,6 +217,11 @@ async function deliverSlack(destination, message, { fetchImpl }) {
     if (body.trim() === "ok") return { ok: true };
     return { ok: false, permanent: false, error: "soft_error" };
   }
+  try {
+    await res.body?.cancel?.();
+  } catch {
+    // Best effort: frees the connection.
+  }
   const retryable = res.status === 408 || res.status === 429 || res.status >= 500 || (res.status >= 300 && res.status < 400);
   let retryAfterMs = null;
   const ra = Number(res.headers?.get?.("retry-after"));
@@ -288,15 +294,18 @@ WHERE w.server_name = ?
   AND w.added_at <= ?
   AND t.status = 'active'
   AND t.unsubscribed_at IS NULL
-  AND s.opted_out = 0`;
+  AND s.opted_out = 0
+  AND NOT EXISTS (
+    SELECT 1 FROM remotes hr WHERE hr.id = ?10 AND ${OPTOUT_HOST_SQL("hr.host")}
+  )`;
 
 const TOOL_COLUMNS = "id, remote_id, server_name, seen_at, change_type, tool_name, list_hash, fields_json";
 
 // Reads tool_changes after a cursor { t: seen_at, id }. The order is
 // (seen_at, id), not id alone: tool_changes ids are reused after an opt-out
 // purge deletes the highest ids, but a new row always has a later seen_at.
-// Rows that share the last seen_at are read in full so the cursor never
-// stops in the middle of one timestamp.
+// Rows that share the last seen_at are read in bounded pages. The cursor is
+// (seen_at, id), so a later page continues inside the same timestamp.
 async function readToolChanges(db, cursor) {
   const rows = (
     await db
@@ -312,8 +321,8 @@ async function readToolChanges(db, cursor) {
   const last = rows[rows.length - 1];
   const rest = (
     await db
-      .prepare("SELECT " + TOOL_COLUMNS + " FROM tool_changes WHERE seen_at = ? AND id > ? ORDER BY id")
-      .bind(last.seen_at, last.id)
+      .prepare("SELECT " + TOOL_COLUMNS + " FROM tool_changes WHERE seen_at = ? AND id > ? ORDER BY id LIMIT ?")
+      .bind(last.seen_at, last.id, SCAN_LIMIT)
       .all()
   ).results;
   return rows.concat(rest);
@@ -367,7 +376,7 @@ async function enqueueNewEvents(db, nowMs) {
   let events = 0;
   for (const row of tools) {
     const e = toolEvent(row);
-    stmts.push(db.prepare(INSERT_OUTBOX_SQL).bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at));
+    stmts.push(db.prepare(INSERT_OUTBOX_SQL).bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at, e.remote_id));
     events++;
   }
   for (const row of states) {
@@ -387,6 +396,7 @@ async function enqueueNewEvents(db, nowMs) {
               " JOIN servers s ON s.name = w.server_name" +
               " WHERE w.server_name = ? AND w.added_at <= ? AND t.status = 'active'" +
               " AND t.unsubscribed_at IS NULL AND s.opted_out = 0" +
+              " AND NOT EXISTS (SELECT 1 FROM remotes hr WHERE hr.id = ?10 AND " + OPTOUT_HOST_SQL("hr.host") + ")" +
               " AND (" +
               " SELECT d.kind FROM alert_outbox d" +
               " WHERE d.team_id = w.team_id AND d.remote_id = ?" +
@@ -394,10 +404,10 @@ async function enqueueNewEvents(db, nowMs) {
               " ORDER BY d.event_at DESC, d.id DESC LIMIT 1" +
               " ) = 'down'",
           )
-          .bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at, e.remote_id),
+          .bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at, e.remote_id, e.remote_id),
       );
     } else {
-      stmts.push(db.prepare(INSERT_OUTBOX_SQL).bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at));
+      stmts.push(db.prepare(INSERT_OUTBOX_SQL).bind(e.key, e.server_name, e.remote_id, e.kind, e.event_at, e.summary, nowIso, e.server_name, e.event_at, e.remote_id));
     }
     events++;
   }
@@ -427,7 +437,7 @@ async function sentToday(db, teamId, nowMs) {
   const dayStart = iso(Math.floor(nowMs / DAY_MS) * DAY_MS);
   const row = await db
     .prepare(
-      "SELECT COUNT(DISTINCT batch_id) AS n FROM alert_outbox WHERE team_id = ?" +
+      "SELECT COUNT(DISTINCT COALESCE(batch_id, 'claim:' || claim_id)) AS n FROM alert_outbox WHERE team_id = ?" +
         " AND ((status = 'sent' AND sent_at >= ?) OR status = 'sending')",
     )
     .bind(teamId, dayStart)
@@ -437,13 +447,39 @@ async function sentToday(db, teamId, nowMs) {
 
 const idsJson = (rows) => JSON.stringify(rows.map((r) => r.id));
 
+// A pending "Back up" row is dropped when the down alert it answers was
+// dropped (for example after 4 failed attempts), so it never goes out alone.
+async function dropOrphanRecoveries(db) {
+  await db
+    .prepare(
+      "UPDATE alert_outbox SET status = 'dropped', last_error = 'down_dropped'" +
+        " WHERE status = 'pending' AND kind = 'recovered'" +
+        " AND (" +
+        " SELECT d.kind || ':' || d.status FROM alert_outbox d" +
+        " WHERE d.team_id = alert_outbox.team_id AND d.remote_id = alert_outbox.remote_id" +
+        " AND d.kind IN ('down', 'recovered')" +
+        " AND (d.event_at < alert_outbox.event_at OR (d.event_at = alert_outbox.event_at AND d.id < alert_outbox.id))" +
+        " ORDER BY d.event_at DESC, d.id DESC LIMIT 1" +
+        " ) = 'down:dropped'",
+    )
+    .run();
+}
+
 async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
   const nowIso = iso(nowMs);
   // Release claims left by a run that stopped before finishing.
+  // A released claim counts as a failed attempt, so a crash loop stops after
+  // MAX_ATTEMPTS instead of retrying until the 48 hour expiry.
   await db
-    .prepare("UPDATE alert_outbox SET status = 'pending', claim_id = NULL, claimed_at = NULL WHERE status = 'sending' AND claimed_at < ?")
-    .bind(iso(nowMs - LEASE_MS))
+    .prepare(
+      "UPDATE alert_outbox SET attempts = attempts + 1," +
+        " status = CASE WHEN attempts + 1 >= ? THEN 'dropped' ELSE 'pending' END," +
+        " last_error = 'lease_expired', claim_id = NULL, claimed_at = NULL" +
+        " WHERE status = 'sending' AND claimed_at < ?",
+    )
+    .bind(MAX_ATTEMPTS, iso(nowMs - LEASE_MS))
     .run();
+  await dropOrphanRecoveries(db);
   // Drop rows that can no longer be delivered.
   await db
     .prepare(
@@ -453,10 +489,12 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         " OR team_id IN (SELECT id FROM alert_teams WHERE status <> 'active' OR unsubscribed_at IS NOT NULL)" +
         " OR NOT EXISTS (SELECT 1 FROM alert_watches w WHERE w.team_id = alert_outbox.team_id AND w.server_name = alert_outbox.server_name)" +
         " OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)" +
+        " OR remote_id IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + ")" +
         " )",
     )
     .bind(iso(nowMs - PENDING_EXPIRY_MS))
     .run();
+  await dropOrphanRecoveries(db);
 
   const teams = (
     await db
@@ -498,7 +536,11 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     await db
       .prepare(
         "UPDATE alert_outbox SET status = 'sending', claim_id = ?, claimed_at = ?" +
-          " WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
+          " WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)" +
+          " AND EXISTS (SELECT 1 FROM alert_teams t WHERE t.id = alert_outbox.team_id AND t.status = 'active'" +
+          " AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL)" +
+          " AND server_name NOT IN (SELECT name FROM servers WHERE opted_out = 1)" +
+          " AND (remote_id IS NULL OR remote_id NOT IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + "))",
       )
       .bind(claimId, nowIso, team.id, nowIso)
       .run();
@@ -544,41 +586,42 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         .bind(error, claimId, idList)
         .run();
     } else {
-      const delay = result?.retryAfterMs ?? null;
+      const retryAfter = result?.retryAfterMs ?? null;
+      // One statement: count this row's own attempt, drop it at MAX_ATTEMPTS,
+      // and set its backoff from its own attempt count (or Retry-After).
       await db
         .prepare(
           "UPDATE alert_outbox SET attempts = attempts + 1," +
-            " status = CASE WHEN attempts + 1 >= ? THEN 'dropped' ELSE 'pending' END," +
-            " next_attempt_at = ?, last_error = ?, claim_id = NULL, claimed_at = NULL" +
-            " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
+            " status = CASE WHEN attempts + 1 >= ?1 THEN 'dropped' ELSE 'pending' END," +
+            " next_attempt_at = CASE" +
+            " WHEN ?2 IS NOT NULL THEN ?2" +
+            " WHEN attempts + 1 <= 1 THEN ?3" +
+            " WHEN attempts + 1 = 2 THEN ?4" +
+            " ELSE ?5 END," +
+            " last_error = ?6, claim_id = NULL, claimed_at = NULL" +
+            " WHERE claim_id = ?7 AND id IN (SELECT value FROM json_each(?8))",
         )
         .bind(
           MAX_ATTEMPTS,
-          delay !== null ? iso(nowMs + delay) : null,
+          retryAfter !== null ? iso(nowMs + retryAfter) : null,
+          iso(nowMs + RETRY_DELAYS_MS[0]),
+          iso(nowMs + RETRY_DELAYS_MS[1]),
+          iso(nowMs + RETRY_DELAYS_MS[2]),
           error,
           claimId,
           idList,
         )
         .run();
-      if (delay === null) {
-        // Per-row backoff from each row's own attempt count.
-        for (let n = 1; n < MAX_ATTEMPTS; n++) {
-          await db
-            .prepare(
-              "UPDATE alert_outbox SET next_attempt_at = ? WHERE team_id = ? AND status = 'pending' AND attempts = ? AND last_error = ? AND next_attempt_at IS NULL" +
-                " AND id IN (SELECT value FROM json_each(?))",
-            )
-            .bind(iso(nowMs + RETRY_DELAYS_MS[Math.min(n - 1, RETRY_DELAYS_MS.length - 1)]), team.id, n, error, idList)
-            .run();
-        }
-      }
     }
+    await dropOrphanRecoveries(db);
   }
   return stats;
 }
 
 // Claims the batch slot atomically. Returns true only for the one run whose
-// conditional write changed the row.
+// conditional write changed the row. A stored time slightly ahead of this
+// run's clock (clock skew between isolates) still blocks the slot. Only a
+// stored time more than one interval ahead is treated as broken.
 async function claimBatchSlot(db, nowMs, force) {
   const nowIso = iso(nowMs);
   await db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, '')").bind(LAST_BATCH_KEY).run();
@@ -587,8 +630,8 @@ async function claimBatchSlot(db, nowMs, force) {
     return true;
   }
   const res = await db
-    .prepare("UPDATE meta SET value = ?1 WHERE key = ?2 AND (value = '' OR value <= ?3 OR value > ?1)")
-    .bind(nowIso, LAST_BATCH_KEY, iso(nowMs - BATCH_INTERVAL_MS))
+    .prepare("UPDATE meta SET value = ?1 WHERE key = ?2 AND (value = '' OR value <= ?3 OR value > ?4)")
+    .bind(nowIso, LAST_BATCH_KEY, iso(nowMs - BATCH_INTERVAL_MS), iso(nowMs + BATCH_INTERVAL_MS))
     .run();
   return Number(res?.meta?.changes ?? 0) === 1;
 }
