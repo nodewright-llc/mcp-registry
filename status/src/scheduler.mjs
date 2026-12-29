@@ -7,6 +7,7 @@
 // has one bound parameter.
 
 import { blockedReason, probeRemotes } from "../../lib/health.mjs";
+import { isXAdsUptimeUrl, PINNED_X_ADS } from "./pinned.mjs";
 import { failureReason } from "./failure.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
@@ -508,7 +509,7 @@ export async function runProbeCycle(db, options = {}) {
   const batchKeys = new Set(batch.map((r) => `${r.transport === "sse" ? "sse" : "streamable-http"} ${String(r.url).trim()}`));
   const canaryTargets = canaries.filter((url) => !batchKeys.has(`streamable-http ${url.trim()}`));
   const targets = [
-    ...batch.map((r) => ({ url: String(r.url).trim(), type: r.transport, watchTools: true })),
+    ...batch.map((r) => ({ url: String(r.url).trim(), type: r.transport, watchTools: r.server_name !== PINNED_X_ADS.name && !isXAdsUptimeUrl(String(r.url).trim()) })),
     ...canaryTargets.map((url) => ({ url: url.trim(), type: "streamable-http", watchTools: false })),
   ];
   let results = [];

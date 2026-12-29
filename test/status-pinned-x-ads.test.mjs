@@ -1,0 +1,155 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { discoverServers } from "../status/src/daily.mjs";
+import { DUE_SQL, runProbeCycle } from "../status/src/scheduler.mjs";
+import { handleStatusRequest } from "../status/src/routes.mjs";
+import { renderOverview } from "../status/src/pages.mjs";
+import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
+
+const sqlite = await loadSqlite();
+const skip = sqlite ? false : "node:sqlite is not available in this Node version";
+const T0 = Date.parse("2026-12-28T12:00:00.000Z");
+const NAME = "x-ads-mcp-pinned";
+const URL_X = "https://ads-api.x.com/mcp";
+const LABEL = "Uptime only. Not in the official MCP Registry. Tool changes not tracked because sign-in is required.";
+const empty = async () => ({ servers: [], metadata: {} });
+const fresh = () => {
+  const d = createFakeD1(sqlite);
+  return d.db ?? d;
+};
+const run = (db, at = T0, fetchPage = empty) =>
+  discoverServers(db, at, { fetchPage, pinnedXAds: true, ownServerLookup: async () => null });
+const rows = (db, sql, ...args) => db.raw.prepare(sql).all(...args).map((r) => ({ ...r }));
+
+test("pinned X Ads MCP is inserted once, due now, and reused by later registry discovery", { skip }, async () => {
+  const db = fresh();
+  await run(db);
+  const servers = rows(db, "SELECT name, slug, title, official, vendor_keys, tier FROM servers");
+  assert.deepEqual(servers, [{ name: NAME, slug: NAME, title: "X Ads MCP", official: 0, vendor_keys: "", tier: 3 }]);
+  assert.deepEqual(rows(db, "SELECT server_name, url, transport, host, next_check_at FROM remotes"), [
+    { server_name: NAME, url: URL_X, transport: "streamable-http", host: "ads-api.x.com", next_check_at: new Date(T0).toISOString() },
+  ]);
+  assert.equal(rows(db, DUE_SQL, new Date(T0).toISOString(), 100).length, 1);
+
+  const later = new Date(T0 + 3600_000).toISOString();
+  db.raw.prepare("UPDATE remotes SET next_check_at = ?").run(later);
+  let served = false;
+  const registered = async () => {
+    if (served) return { servers: [], metadata: {} };
+    served = true;
+    return {
+      servers: [{
+        server: {
+          name: "com.example/x-ads",
+          title: "Example registered server",
+          version: "1.0.0",
+          remotes: [{ type: "streamable-http", url: URL_X + "/" }],
+        },
+        _meta: { "io.modelcontextprotocol.registry/official": { status: "active", isLatest: true, updatedAt: later } },
+      }],
+      metadata: {},
+    };
+  };
+  await run(db, T0 + 15 * 60_000, registered);
+  await run(db, T0 + 30 * 60_000);
+  assert.deepEqual(rows(db, "SELECT name FROM servers"), [{ name: NAME }]);
+  assert.deepEqual(rows(db, "SELECT server_name, next_check_at FROM remotes"), [{ server_name: NAME, next_check_at: later }]);
+});
+
+test("pinned X Ads MCP is inserted even when the daily discovery limit is reached", { skip }, async () => {
+  const db = fresh();
+  db.raw.prepare("INSERT INTO meta (key, value) VALUES ('discover_day', '2026-12-28'), ('discover_day_count', '1000')").run();
+  await run(db);
+  assert.equal(rows(db, "SELECT name FROM servers WHERE name = ?", NAME).length, 1);
+});
+
+test("pinned X Ads MCP reuses an existing server that already tracks the same URL", { skip }, async () => {
+  const db = fresh();
+  const now = new Date(T0).toISOString();
+  db.raw.prepare("INSERT INTO servers (name, slug, tier, added_at) VALUES ('com.example/existing', 'com-example--existing', 3, ?)").run(now);
+  db.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES ('com.example/existing', ?, 'streamable-http', 'ads-api.x.com', ?)").run(URL_X, now);
+  await run(db);
+  // Baseline has no pinned server either; prove the feature exists in production discovery.
+  const production = fresh();
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ servers: [], metadata: {} }), { headers: { "Content-Type": "application/json" } });
+  try {
+    await discoverServers(production, T0, { ownServerLookup: async () => null });
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(rows(production, "SELECT name FROM servers WHERE name = ?", NAME).length, 1);
+  assert.deepEqual(rows(db, "SELECT server_name FROM remotes"), [{ server_name: "com.example/existing" }]);
+  assert.deepEqual(rows(db, "SELECT name FROM servers"), [{ name: "com.example/existing" }]);
+});
+
+test("pinned X Ads MCP shows its uptime-only label on detail and overview rows", { skip }, async () => {
+  const db = fresh();
+  await run(db);
+  const res = await handleStatusRequest(new Request("https://mcp.nodewright.com/status/" + NAME), { STATUS_DB: db }, null, { now: () => T0 });
+  assert.equal(res.status, 200);
+  const detail = await res.text();
+  assert.match(detail, /X Ads MCP/);
+  assert.ok(detail.includes(LABEL));
+  assert.doesNotMatch(detail, /Publisher-supplied text from the official MCP Registry/);
+  assert.ok(detail.includes("Added by NodeWright from X public documentation."));
+  assert.ok(!detail.includes("REGISTRYDESC"));
+
+  const pinned = { name: NAME, slug: NAME, title: "X Ads MCP", state: "down", lastChange: new Date(T0).toISOString(), breakingChange: true };
+  const normal = { name: "com.example/mcp", slug: "com-example--mcp", title: "Example", state: "down", lastChange: new Date(T0).toISOString() };
+  const html = renderOverview({ servers: [pinned, normal], nowMs: T0 }).html;
+  const rendered = html.split("<tr>").slice(1).map((r) => r.split("</tbody>")[0]);
+  const pinnedRows = rendered.filter((r) => r.includes('/status/' + NAME + '"'));
+  assert.equal(pinnedRows.length, 3);
+  for (const r of pinnedRows) assert.ok(r.includes(LABEL), r);
+  for (const r of rendered.filter((r) => r.includes("/status/com-example--mcp"))) assert.ok(!r.includes(LABEL));
+});
+
+for (const responseStatus of [200, 401]) {
+  test(`pinned X Ads MCP probe is uptime only and sends no credentials (HTTP ${responseStatus})`, { skip }, async () => {
+    const db = fresh();
+    await run(db);
+    const { watchRemotes } = await import("../status/src/tool-watch.mjs");
+    const original = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (input, init = {}) => {
+      calls.push({ url: String(input), headers: new Headers(init.headers), body: init.body ? JSON.parse(init.body) : null });
+      if (responseStatus === 401) return new Response("", { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: "discover-1", result: { supportedVersions: ["2026-07-28"], tools: [] } }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    try {
+      await runProbeCycle(db, { now: () => T0, canaries: [], probe: watchRemotes });
+    } finally {
+      globalThis.fetch = original;
+    }
+    assert.ok(calls.length > 0);
+    for (const c of calls) {
+      assert.equal(c.headers.has("authorization"), false);
+      assert.equal(c.headers.has("cookie"), false);
+      assert.notEqual(c.body?.method, "tools/list");
+    }
+    const remote = rows(db, "SELECT state, last_http_status, list_hash FROM remotes")[0];
+    assert.equal(remote.last_http_status, responseStatus);
+    assert.equal(remote.list_hash, null);
+  });
+}
+
+test("pinned X Ads MCP keeps the largest overview within its existing size budget", () => {
+  const servers = Array.from({ length: 1000 }, (_, i) => ({
+    name: "com.v" + i + "/mcp",
+    slug: "com-v" + i + "--mcp",
+    title: "Vendor " + i,
+    vendor_keys: i % 3 ? "" : ",stripe,",
+    state: i % 7 ? "up" : "down",
+    authHint: "oauth",
+    lastChange: new Date(T0 - (i % 50) * 3600_000).toISOString(),
+    indexable: true,
+    remotes: [],
+  }));
+  Object.assign(servers[0], { name: NAME, slug: NAME, title: "X Ads MCP", state: "down", lastChange: new Date(T0).toISOString() });
+  const html = renderOverview({ servers, nowMs: T0 }).html;
+  assert.equal(html.split(LABEL).length - 1, 2);
+  assert.ok(Buffer.byteLength(html) < 31_000 + 160 + 50 * "State change".length, "overview " + Buffer.byteLength(html) + " bytes");
+});

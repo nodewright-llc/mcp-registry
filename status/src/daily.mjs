@@ -30,6 +30,7 @@ import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
+import { PINNED_X_ADS } from "./pinned.mjs";
 
 const DAY_MS = 24 * 3600_000;
 
@@ -426,7 +427,9 @@ function discoverySkip(item, nowMs) {
 
 // Two capped registry walks that insert newly seen servers. Unknown servers
 // stay skipped by syncRegistry; this is the only path that adds them.
-export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } = {}) {
+export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, pinnedXAds } = {}) {
+  // Stubbed registry pages leave the pinned server out unless a test enables it.
+  const pinXAds = pinnedXAds ?? !fetchPage;
   const options = { ownServerLookup };
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
   const [metaRows, serverRows, aliasRows, remoteRows, remoteCount, tierCounts] = await Promise.all([
@@ -568,6 +571,37 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } 
       // Registry unavailable: try again on the next discovery slice.
     }
   }
+  // One manually pinned server, checked for uptime only. Exempt this single
+  // entry from the daily general discovery limit so its first check is prompt.
+  let pinnedInserted = 0;
+  if (pinXAds && !trackedNames.has(PINNED_X_ADS.name)
+      && !trackedUrls.has(remoteDedupKey(PINNED_X_ADS.url))
+      && remoteTotal + ownInserted < MAX_TRACKED_REMOTES) {
+    const slug = assignSlugs([PINNED_X_ADS.name], takenSlugs).get(PINNED_X_ADS.name);
+    statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
+      name: PINNED_X_ADS.name,
+      slug,
+      title: PINNED_X_ADS.title,
+      description: PINNED_X_ADS.label,
+      publisher: null,
+      official: 0,
+      vendor_keys: "",
+      version: null,
+      repository_url: null,
+      registry_updated_at: null,
+      tier: 3,
+      added_at: nowIso,
+      meta_updated_at: nowIso,
+    }])));
+    statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify([{
+      server_name: PINNED_X_ADS.name,
+      url: PINNED_X_ADS.url,
+      transport: "streamable-http",
+      host: hostOf(PINNED_X_ADS.url),
+      next_check_at: nowIso,
+    }])));
+    pinnedInserted = 1;
+  }
   statements.push(
     db.prepare(
       `INSERT OR REPLACE INTO meta (key, value) VALUES
@@ -588,7 +622,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup } 
     pages: recent.pages + backfill.pages,
     recentPages: recent.pages,
     backfillPages: backfill.pages,
-    inserted: servers.length + ownInserted,
+    inserted: servers.length + ownInserted + pinnedInserted,
     remotesOffered: newRemotes.length,
   };
 }

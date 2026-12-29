@@ -9,6 +9,7 @@ import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { ADD_SERVER_URL, statusViewTabs } from "./map-page.mjs";
 import { STATE_LABEL } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
+import { isPinnedXAds, PINNED_X_ADS } from "./pinned.mjs";
 
 export function displayName(server) {
   return server.title && String(server.title).trim() ? String(server.title).trim() : server.name;
@@ -235,6 +236,7 @@ ${installBox(server.name)}`,
 
   const body = `<nav class="crumbs"><a href="/status">Status</a>${vendorCrumb} › ${esc(name)}</nav>
 <h1>${esc(heading)} MCP server status</h1>
+${isPinnedXAds(server) ? `<p><b>${esc(PINNED_X_ADS.label)}</b></p>` : ""}
 <p>${stateBadge(state, label)} <span class="muted">Last checked ${esc(relativeTime(lastChecked, nowMs))} from Cloudflare's network. Checked every ${esc(interval)}.</span></p>
 ${stateLine}
 <p class="muted">“Up” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
@@ -245,10 +247,10 @@ ${rows || `<tr><td colspan="12">No remote endpoints are tracked.</td></tr>`}
 </tbody></table></div>
 ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sparkline(daily)}</p>` : ""}
 ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
-<h2>Registry data</h2>
-<p class="muted">Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is.</p>
+<h2>${isPinnedXAds(server) ? "Pinned server data" : "Registry data"}</h2>
+<p class="muted">${isPinnedXAds(server) ? "Added by NodeWright from X public documentation." : "Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is."}</p>
 <div class="scroll"><table class="kv"><tbody>
-<tr><th>Registry name</th><td><code>${esc(server.name)}</code></td></tr>
+<tr><th>${isPinnedXAds(server) ? "Name" : "Registry name"}</th><td><code>${esc(server.name)}</code></td></tr>
 <tr><th>Description</th><td>${esc(server.description ?? "n/a")}</td></tr>
 <tr><th>Publisher namespace</th><td>${esc(server.publisher ?? "n/a")}${server.official ? ` (official ${esc(vendors.map(vendorLabel).join(", "))} namespace)` : ""}</td></tr>
 <tr><th>Version</th><td>${esc(server.version ?? "n/a")}</td></tr>
@@ -454,7 +456,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
   // row at the next tr or the end of the section. Omit optional end tags
   // to keep the overview tables within the page budget.
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}${overviewBadge(s)}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td>`)
@@ -623,16 +625,29 @@ ${installBox(null)}`;
   return { html, indexable };
 }
 
+// Put the overview badge on the cell itself to save space for pinned labels.
+function overviewBadge(server) {
+  const cls = server.state;
+  const known = ["up", "degraded", "down", "unknown", "blocked"].includes(cls);
+  if (!known) return "<td>" + stateBadge(cls, upLabel(cls, server.authHint));
+  return '<td class="s s-' + cls + '">' + esc(upLabel(cls, server.authHint));
+}
+
+function pinnedOverviewLabel(server) {
+  return isPinnedXAds(server) ? "<br><small>" + esc(PINNED_X_ADS.label) + "</small>" : "";
+}
+
 function breakingSection(servers) {
   const rows = servers.filter((s) => s.breakingChange).slice(0, 25);
   if (!rows.length) return "";
   return `<h2>Breaking tool-list changes</h2>
 <div class="scroll"><table><thead><tr><th>Server</th><th>Status</th></thead><tbody>${rows
-    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`)
+    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}</td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`)
     .join("")}</tbody></table></div>`;
 }
 
 function toolWatchSection(server, remotes, changes = []) {
+  if (isPinnedXAds(server)) return "";
   const watched = remotes.filter((r) => r.list_hash);
   if (!watched.length) {
     return `<h2>Tool list</h2>
