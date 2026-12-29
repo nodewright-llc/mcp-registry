@@ -64,7 +64,10 @@ test("copy near the button says early access, alerts rolling out, cancel anytime
   assert.match(cta, /early-access subscription/i);
   assert.match(cta, /alerts are rolling out/i);
   assert.match(cta, /cancel anytime/i);
-  assert.match(cta, /billed \$49 a month starting today/i);
+  assert.match(cta, /billing starts today at \$49 a month/i);
+  assert.match(cta, /not sending yet/i);
+  assert.match(cta, /only public servers with no sign-in/i);
+  assert.ok(cta.indexOf("Billing starts today") < cta.indexOf("drift-buy"), "billing disclosure comes before the checkout button");
   assert.match(sec, /Limit:/);
   assert.doesNotMatch(sec, /billing starts when alerts launch|founding|refundable/i, "no stale mockup billing promise");
   assert.doesNotMatch(sec, /\u2013|\u2014|&ndash;|&mdash;/);

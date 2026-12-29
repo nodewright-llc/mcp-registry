@@ -401,7 +401,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .drift-counts b{color:var(--mint)}
 .drift-cta{display:flex;flex-wrap:wrap;gap:8px}
 .drift-buy,.drift-mail{display:inline-block;margin:0}
-.drift .fine{flex-basis:100%;margin:0;order:3}
+.drift .fine{flex-basis:100%;margin:0 0 4px;order:-1}
 }
 @media(max-width:760px){
   .lock{grid-template-columns:minmax(0,1fr)}
@@ -425,7 +425,7 @@ function mcpLockFunnel() {
 <div><h2 id="mcp-lock-title">Pin your remote MCP servers in CI</h2>
 <p>mcp-lock writes <code>mcp-lock.json</code> from your MCP config. <code>mcp-lock check</code> fails CI when a remote server quietly changes its tools, auth, or owner. It covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes.</p></div>
 <div class="lock-run"><div class="lock-cmd"><code>${esc(MCP_LOCK_COMMAND)}</code><button type="button" data-copy-lock="${attr(MCP_LOCK_COMMAND)}">Copy</button></div>
-<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a><a href="/status/pricing">Planned pricing</a></p></div>
+<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a><a href="/status/pricing">Pricing</a></p></div>
 <p class="lock-meta">MIT · Zero runtime deps · SLSA v1 provenance</p>
 </section>
 <script src="/status/lock.js"></script>`;
@@ -458,9 +458,9 @@ function driftAlertsSection(visible, nowMs, tracked) {
 <li>Repository or owner change</li>
 </ul></div>
 <div class="drift-cta"><p class="kicker">Early access</p><p class="price">$49 / month</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Only public servers with no sign-in can be watched. Cancel anytime.</p>
 <a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a>
-<a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a>
-<p class="fine">This is an early-access subscription. You are billed $49 a month starting today. Alerts are rolling out and are not sending yet. Cancel anytime.</p></div>
+<a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></div>
 </section>`;
 }
 
@@ -625,12 +625,12 @@ export function renderPricing() {
 <p class="price">$49/mo</p>
 <p class="early">Early access</p>
 <ul>
-<li>Email alerts when a remote server your team approved changes, between CI runs.</li>
-<li>Each alert shows which tool changed and which fields changed.</li>
+<li>Planned: email alerts when a remote server your team approved changes, between CI runs.</li>
+<li>Planned: each alert will show which tool changed and which fields changed.</li>
 </ul>
 <p class="tier-limit">Limit: this is an early-access subscription, and alerts are rolling out, so alerts are not sending yet. Only public servers that need no sign-in can be watched. A drift alert is not a security audit.</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Cancel anytime.</p>
 <p><a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a><a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></p>
-<p class="fine">Early-access subscription. You are billed $49 a month starting today. Alerts are rolling out. Cancel anytime.</p>
 </article>
 <article class="tier" id="tier-vendor">
 <h2>Vendor / API</h2>

@@ -42,6 +42,9 @@ test("/status/pricing renders the three tiers with prices", { skip }, async () =
   assert.match(team, /\$49\/mo/);
   assert.match(team, /drift alerts/i);
   assert.match(team, /which tool changed and which fields changed/i);
+  assert.match(team, /Planned: email alerts/);
+  assert.match(team, /alerts are not sending yet/i);
+  assert.ok(team.indexOf("Billing starts today") < team.indexOf("drift-buy"), "billing disclosure comes before the checkout button");
   const vendor = tier(html, "tier-vendor");
   assert.match(vendor, /\$399\/mo/);
   assert.match(vendor, /provenance feed/i);
@@ -70,7 +73,7 @@ test("Team tier sells early access through the exact live Stripe link, with the 
   assert.match(team, /early-access subscription/i);
   assert.match(team, /alerts are rolling out/i);
   assert.match(team, /cancel anytime/i);
-  assert.match(team, /billed \$49 a month starting today/i);
+  assert.match(team, /billing starts today at \$49 a month/i);
   assert.doesNotMatch(html, /<form|<input/i);
   // Only the Team tier links to checkout. Free and Vendor / API have no payment link.
   assert.equal(html.split("buy.stripe.com").length - 1, 1, "one Stripe link on the page");
@@ -93,13 +96,13 @@ test("each tier names a limit or downside, and copy avoids hype, urgency and das
   assert.match(main, /npx @nodewright\/mcp-lock init/);
 });
 
-test("/status links to planned pricing from the mcp-lock funnel and the footer", () => {
+test("/status links to pricing from the mcp-lock funnel and the footer", () => {
   const html = renderOverview({ servers: [], nowMs: NOW }).html;
   const start = html.indexOf('<section class="lock"');
   const section = html.slice(start, html.indexOf("</section>", start));
-  assert.match(section, /<a href="\/status\/pricing">Planned pricing<\/a>/);
+  assert.match(section, /<a href="\/status\/pricing">Pricing<\/a>/);
   const footer = html.slice(html.indexOf("<footer>"));
-  assert.match(footer, /<a href="\/status\/pricing">Planned pricing<\/a>/);
+  assert.match(footer, /<a href="\/status\/pricing">Pricing<\/a>/);
   assert.equal(SECURITY_SIGNALS_PUBLIC, false);
 });
 
