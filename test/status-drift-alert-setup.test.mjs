@@ -23,11 +23,11 @@ const skip = sqlite ? false : "node:sqlite is not available in this Node version
 const T0 = Date.parse("2026-12-29T12:00:00Z");
 const DAY = 24 * 60 * 60_000;
 const iso = (ms) => new Date(ms).toISOString();
-const WHSEC = "test-only-webhook-signing-value";
-const APIKEY = "test-only-stripe-read-key";
+const SIGNING = "test-only-webhook-signing-value";
+const READ_VALUE = "test-only-stripe-read-value";
 const SECRET = "test-only-destination-key-not-real";
 const SLACK = "https://hooks.slack.com/services/TEXAMPLE/BEXAMPLE/exampleexampleexample";
-const env = (d, extra = {}) => ({ STATUS_DB: d, STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_ALERTS_API_KEY: APIKEY, ALERTS_SECRET_KEY: SECRET, ...extra });
+const env = (d, extra = {}) => ({ STATUS_DB: d, STRIPE_WEBHOOK_SECRET: SIGNING, STRIPE_ALERTS_API_KEY: READ_VALUE, ALERTS_SECRET_KEY: SECRET, ...extra });
 
 function db() {
   return createFakeD1(sqlite);
@@ -40,14 +40,14 @@ function addServer(d, name, { optedOut = 0 } = {}) {
     .run(name, "https://" + name.split("/")[0] + ".example.com/mcp", name.split("/")[0] + ".example.com", iso(T0));
 }
 
-async function sign(body, t, secret = WHSEC) {
+async function sign(body, t, secret = SIGNING) {
   const key = await webcrypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await webcrypto.subtle.sign("HMAC", key, new TextEncoder().encode(t + "." + body));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 let seq = 0;
-async function postEvent(d, event, { nowMs = T0, secret = WHSEC, t = Math.floor(nowMs / 1000), fetchImpl, extraEnv = {} } = {}) {
+async function postEvent(d, event, { nowMs = T0, secret = SIGNING, t = Math.floor(nowMs / 1000), fetchImpl, extraEnv = {} } = {}) {
   const body = JSON.stringify(event);
   const headers = { "content-type": "application/json" };
   if (secret !== null) headers["stripe-signature"] = "t=" + t + ",v1=" + (await sign(body, t, secret));
@@ -121,11 +121,11 @@ test("signature: valid passes; wrong secret, old timestamp, and changed body fai
   const body = "{\"id\":\"evt_1\"}";
   const t = Math.floor(T0 / 1000);
   const header = "t=" + t + ",v1=" + (await sign(body, t));
-  assert.equal(await verifyStripeSignature(body, header, WHSEC, T0), true);
+  assert.equal(await verifyStripeSignature(body, header, SIGNING, T0), true);
   assert.equal(await verifyStripeSignature(body, header, "other-test-signing-value", T0), false);
-  assert.equal(await verifyStripeSignature(body, header, WHSEC, T0 + 301_000), false);
-  assert.equal(await verifyStripeSignature(body + " ", header, WHSEC, T0), false);
-  assert.equal(await verifyStripeSignature(body, "t=" + t, WHSEC, T0), false);
+  assert.equal(await verifyStripeSignature(body, header, SIGNING, T0 + 301_000), false);
+  assert.equal(await verifyStripeSignature(body + " ", header, SIGNING, T0), false);
+  assert.equal(await verifyStripeSignature(body, "t=" + t, SIGNING, T0), false);
 });
 
 test("subscription status mapping", () => {
