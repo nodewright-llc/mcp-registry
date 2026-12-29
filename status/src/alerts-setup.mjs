@@ -68,7 +68,7 @@ export async function verifyStripeSignature(rawBody, header, secret, nowMs, tole
     else if (k === "v1") v1.push(v);
   }
   if (!t || !/^\d+$/.test(t) || !v1.length) return false;
-  if (Math.abs(nowMs / 1000 - Number(t)) > toleranceS) return false;
+  if (!(Math.abs(nowMs / 1000 - Number(t)) <= toleranceS)) return false;
   const expected = await hmacHex(secret, t + "." + rawBody);
   return v1.some((sig) => timingSafeEqualHex(sig.toLowerCase(), expected));
 }
@@ -85,7 +85,7 @@ export function esc(value) {
 const PRIVATE_HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
-  "referrer-policy": "no-referrer",
+  "referrer-policy": "same-origin",
   "x-robots-tag": "noindex, nofollow",
   "x-content-type-options": "nosniff",
   "content-security-policy":
@@ -97,7 +97,7 @@ function page(title, body, status = 200) {
     "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
     "<meta name=\"robots\" content=\"noindex, nofollow\"><title>" + esc(title) + "</title>" +
     "<style>body{font-family:system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem;line-height:1.5}" +
-    "code{word-break:break-all}label{display:block;margin:.5rem 0}input[type=text],input[type=url]{width:100%;padding:.4rem}" +
+    "code{word-break:break-all}label{display:block;margin:.5rem 0}input[type=text],input[type=password],input[type=url]{width:100%;padding:.4rem}" +
     "button{padding:.4rem .8rem;margin:.3rem 0}.note{color:#444}</style></head><body>" +
     body +
     "<p class=\"note\"><a href=\"/status\">Status</a> · <a href=\"/privacy\">Privacy</a></p></body></html>";
@@ -111,15 +111,23 @@ function text(body, status) {
 async function readBody(request) {
   const len = Number(request.headers.get("content-length") ?? 0);
   if (len > MAX_BODY_BYTES) return null;
-  const body = await request.text();
-  return body.length > MAX_BODY_BYTES ? null : body;
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > MAX_BODY_BYTES) return null;
+  return new TextDecoder().decode(bytes);
 }
 
+// Fails closed: the request must carry Origin equal to this site, or, when
+// Origin is absent, Sec-Fetch-Site: same-origin.
 function sameOrigin(request) {
   const origin = request.headers.get("origin");
-  if (origin) return origin === ORIGIN;
-  const site = request.headers.get("sec-fetch-site");
-  return site === null || site === "same-origin" || site === "none";
+  if (origin !== null) return origin === ORIGIN;
+  return request.headers.get("sec-fetch-site") === "same-origin";
+}
+
+// Live mode only, unless ALERTS_STRIPE_TEST_MODE is exactly "on" (staging).
+function livemodeAllowed(env, livemode) {
+  if (livemode === true) return true;
+  return livemode === false && env?.ALERTS_STRIPE_TEST_MODE === "on";
 }
 
 async function setupReady(db) {
@@ -144,7 +152,7 @@ function subscriptionMatches(sub) {
   if (!Array.isArray(items)) return false;
   return items.some((it) => {
     const price = it?.price;
-    return price?.id === DRIFT_ALERTS_PRICE_ID || idOf(price?.product) === DRIFT_ALERTS_PRODUCT_ID;
+    return price?.id === DRIFT_ALERTS_PRICE_ID;
   });
 }
 
@@ -155,33 +163,37 @@ export function teamStatusFor(subStatus) {
   return "inactive";
 }
 
+// Applies a subscription event with one conditional upsert.
+// - A subscription that no longer has the Drift Alerts price loses access.
+// - An event older than the newest applied event is ignored.
+// - At the same event.created second, a canceled team stays canceled.
+// The WHERE clause on the conflict update makes concurrent deliveries safe.
 async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false } = {}) {
-  const subId = idOf(sub?.id) ?? (typeof sub?.id === "string" ? sub.id : null);
+  const subId = typeof sub?.id === "string" ? sub.id : null;
   if (!subId) return "ignored";
-  const existing = await db.prepare("SELECT id, status, stripe_event_created FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
-  if (!existing && !subscriptionMatches(sub)) return "other_product";
-  if (existing && existing.stripe_event_created !== null && eventCreated < Number(existing.stripe_event_created)) return "stale";
-  const status = deleted ? "canceled" : teamStatusFor(sub.status);
+  const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
+  const matches = subscriptionMatches(sub);
+  if (!existing && !matches) return "other_product";
+  const status = !matches ? "inactive" : deleted ? "canceled" : teamStatusFor(sub.status);
   const nowIso = iso(nowMs);
-  if (!existing) {
-    await db
-      .prepare(
-        "INSERT OR IGNORE INTO alert_teams (stripe_subscription_id, stripe_customer_id, status, created_at, canceled_at, stripe_event_created)" +
-          " VALUES (?, ?, ?, ?, ?, ?)",
-      )
-      .bind(subId, idOf(sub.customer), status, nowIso, status === "canceled" ? nowIso : null, eventCreated)
-      .run();
-    return "created";
-  }
-  // Keep the first cancel time, so later updates do not restart the 30 days.
-  await db
+  const res = await db
     .prepare(
-      "UPDATE alert_teams SET status = ?, stripe_customer_id = COALESCE(?, stripe_customer_id), stripe_event_created = ?," +
-        " canceled_at = CASE WHEN ? = 'canceled' THEN COALESCE(canceled_at, ?) ELSE NULL END WHERE id = ?",
+      "INSERT INTO alert_teams (stripe_subscription_id, stripe_customer_id, status, created_at, canceled_at, stripe_event_created)" +
+        " VALUES (?1, ?2, ?3, ?4, CASE WHEN ?3 = 'canceled' THEN ?4 ELSE NULL END, ?5)" +
+        " ON CONFLICT(stripe_subscription_id) DO UPDATE SET" +
+        " status = excluded.status," +
+        " stripe_customer_id = COALESCE(excluded.stripe_customer_id, alert_teams.stripe_customer_id)," +
+        " stripe_event_created = excluded.stripe_event_created," +
+        " canceled_at = CASE WHEN excluded.status = 'canceled' THEN COALESCE(alert_teams.canceled_at, ?4) ELSE NULL END" +
+        " WHERE (alert_teams.stripe_event_created IS NULL OR alert_teams.stripe_event_created < excluded.stripe_event_created" +
+        " OR (alert_teams.stripe_event_created = excluded.stripe_event_created" +
+        " AND NOT (alert_teams.status = 'canceled' AND excluded.status <> 'canceled')))",
     )
-    .bind(status, idOf(sub.customer), eventCreated, status, nowIso, existing.id)
+    .bind(subId, idOf(sub.customer), status, nowIso, eventCreated)
     .run();
-  return "updated";
+  if (Number(res?.meta?.changes ?? 0) === 0) return "stale";
+  if (!matches) return "product_removed";
+  return existing ? "updated" : "created";
 }
 
 async function linkCheckoutSession(db, session) {
@@ -213,6 +225,10 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
     return text("bad json", 400);
   }
   if (typeof event?.id !== "string" || typeof event?.type !== "string") return text("bad event", 400);
+  if (!livemodeAllowed(env, event.livemode)) {
+    // Test-mode events are acknowledged and ignored in live mode.
+    return text("livemode ignored", 200);
+  }
 
   const seen = await db.prepare("SELECT id FROM alert_stripe_events WHERE id = ?").bind(event.id).first();
   if (seen) return text("duplicate", 200);
@@ -233,26 +249,63 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
         break;
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded":
+        // An async payment can complete later unpaid. Wait until it is paid.
+        if (obj.payment_status !== "paid") {
+          outcome = "unpaid";
+          break;
+        }
         outcome = await linkCheckoutSession(db, obj);
         if (outcome === "no_team") outcome = await linkCheckoutViaApi(db, env, obj, created, nowMs, fetchImpl);
         break;
       default:
         outcome = "ignored";
     }
+    // Record the event only after it was handled, so Stripe retries failures.
+    await db.prepare("INSERT OR IGNORE INTO alert_stripe_events (id, received_at) VALUES (?, ?)").bind(event.id, iso(nowMs)).run();
   } catch (err) {
     console.error("mcp-status: alerts webhook failed:", err instanceof Error ? err.name : "error");
+    if (err?.code === "stripe_unavailable") return text("stripe unavailable", 503);
     return text("error", 500);
   }
-  await db.prepare("INSERT OR IGNORE INTO alert_stripe_events (id, received_at) VALUES (?, ?)").bind(event.id, iso(nowMs)).run();
   return text(outcome, 200);
 }
 
+export const STRIPE_TIMEOUT_MS = 8000;
+
+function stripeError(code) {
+  const err = new Error("stripe " + code);
+  err.code = code;
+  return err;
+}
+
+// Reads from Stripe. Returns null only for 404 (final). Throws
+// stripe_unavailable when the key is missing, and stripe_retry for timeouts,
+// network errors, 429, 5xx, other non-2xx, and malformed or error payloads,
+// so the caller can fail without recording the event.
 async function stripeGet(env, path, fetchImpl) {
   const key = env?.STRIPE_ALERTS_API_KEY;
-  if (typeof key !== "string" || !key) return null;
-  const res = await fetchImpl("https://api.stripe.com/v1/" + path, { headers: { authorization: "Bearer " + key } });
-  if (!res.ok) return null;
-  return res.json();
+  if (typeof key !== "string" || !key) throw stripeError("stripe_unavailable");
+  let res;
+  try {
+    res = await fetchImpl("https://api.stripe.com/v1/" + path, {
+      headers: { authorization: "Bearer " + key },
+      signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+    });
+  } catch {
+    throw stripeError("stripe_retry");
+  }
+  if (res.status === 404) return null;
+  if (!res.ok) throw stripeError("stripe_retry");
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw stripeError("stripe_retry");
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data) || data.error || typeof data.id !== "string") {
+    throw stripeError("stripe_retry");
+  }
+  return data;
 }
 
 // A checkout event can arrive before the subscription event. Read the
@@ -261,7 +314,8 @@ async function linkCheckoutViaApi(db, env, session, created, nowMs, fetchImpl) {
   const subId = idOf(session?.subscription);
   if (!subId || session?.mode !== "subscription") return "no_team";
   const sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(subId), fetchImpl);
-  if (!sub || !subscriptionMatches(sub)) return "other_product";
+  if (!sub) return "not_found";
+  if (!subscriptionMatches(sub)) return "other_product";
   await applySubscription(db, sub, created, nowMs);
   return linkCheckoutSession(db, session);
 }
@@ -271,19 +325,27 @@ async function linkCheckoutViaApi(db, env, session, created, nowMs, fetchImpl) {
 async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   if (!/^cs_[A-Za-z0-9_]{8,200}$/.test(sessionId)) return { error: "This setup link is not valid." };
   if (typeof env?.STRIPE_ALERTS_API_KEY !== "string" || !env.STRIPE_ALERTS_API_KEY) {
-    return { error: "Setup is not available yet. Please try again later." };
+    return { error: "Setup is not available yet. Please try again later.", unavailable: true };
   }
   if (typeof env?.ALERTS_SECRET_KEY !== "string" || env.ALERTS_SECRET_KEY.length < 16) {
-    return { error: "Setup is not available yet. Please try again later." };
+    return { error: "Setup is not available yet. Please try again later.", unavailable: true };
   }
-  const session = await stripeGet(
-    env,
-    "checkout/sessions/" + encodeURIComponent(sessionId) + "?expand[]=line_items&expand[]=subscription",
-    fetchImpl,
-  );
-  if (!session) return { error: "This setup link could not be checked. Please try again later." };
+  let session;
+  try {
+    session = await stripeGet(
+      env,
+      "checkout/sessions/" + encodeURIComponent(sessionId) + "?expand[]=line_items&expand[]=subscription",
+      fetchImpl,
+    );
+  } catch {
+    return { error: "This setup link could not be checked. Please try again later.", unavailable: true };
+  }
+  if (!session) return { error: "This setup link is not valid." };
+  if (!livemodeAllowed(env, session.livemode)) {
+    return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
+  }
   const lines = session?.line_items?.data ?? [];
-  const ours = lines.some((l) => l?.price?.id === DRIFT_ALERTS_PRICE_ID || idOf(l?.price?.product) === DRIFT_ALERTS_PRODUCT_ID);
+  const ours = lines.some((l) => l?.price?.id === DRIFT_ALERTS_PRICE_ID);
   if (!ours || session.mode !== "subscription" || session.status !== "complete" || session.payment_status !== "paid") {
     return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
   }
@@ -397,7 +459,7 @@ async function renderManage(db, team, token, { message = "", unsub = null, statu
     "<label>Slack incoming webhook URL <input type=\"url\" name=\"destination\" placeholder=\"https://hooks.slack.com/services/...\"></label>",
     team.channel ? "Replace destination" : "Save destination",
   );
-  html += "<p class=\"note\">Stopping alerts does not cancel the subscription. Cancel the subscription from your Stripe receipt email.</p>";
+  html += "<p class=\"note\">Stopping alerts does not cancel the subscription. To cancel or ask for a refund, email <a href=\"mailto:support@nodewright.com\">support@nodewright.com</a>. You can also cancel in the <a href=\"https://billing.stripe.com/p/login/7sY8wO59H4DQc5dekxf7i00\">Stripe customer portal</a>. See <a href=\"/terms#paid\">paid plan terms</a>.</p>";
   return page("Team Drift Alerts setup", html, status);
 }
 
@@ -406,7 +468,7 @@ async function handleManage(db, env, form, nowMs) {
   const team = await teamByManageToken(db, token);
   if (!team) return page("Team Drift Alerts", "<h1>Team Drift Alerts</h1><p>That private token is not valid.</p>", 403);
   const action = form.get("action") ?? "";
-  if (team.status === "canceled" && action !== "") {
+  if (team.status === "canceled" && action !== "" && action !== "view") {
     return renderManage(db, team, token, { message: "This subscription is canceled, so settings cannot be changed.", status: 409 });
   }
   if (action === "add") {
@@ -457,15 +519,15 @@ async function teamByUnsubToken(db, token) {
   return db.prepare("SELECT id, unsubscribed_at FROM alert_teams WHERE unsubscribe_token_hash = ?").bind(await sha256Hex(token)).first();
 }
 
-function unsubPage(token, message, withButton) {
+function unsubPage(token, message, withButton, status = 200) {
   let html = "<h1>Stop Team Drift Alerts</h1><p>" + esc(message) + "</p>";
   if (withButton) {
     html +=
       "<form method=\"post\" action=\"/status/alerts/unsubscribe\"><input type=\"hidden\" name=\"token\" value=\"" + esc(token) + "\">" +
       "<button type=\"submit\">Stop alerts</button></form>";
   }
-  html += "<p class=\"note\">Stopping alerts does not cancel the $49 a month subscription.</p>";
-  return page("Stop Team Drift Alerts", html);
+  html += "<p class=\"note\">Stopping alerts does not cancel the subscription. To cancel or ask for a refund, email <a href=\"mailto:support@nodewright.com\">support@nodewright.com</a>. You can also cancel in the <a href=\"https://billing.stripe.com/p/login/7sY8wO59H4DQc5dekxf7i00\">Stripe customer portal</a>. See <a href=\"/terms#paid\">paid plan terms</a>.</p>";
+  return page("Stop Team Drift Alerts", html, status);
 }
 
 // --- deletion ---------------------------------------------------------------
@@ -475,15 +537,18 @@ function unsubPage(token, message, withButton) {
 export async function deleteCanceledAlertTeams(db, nowMs) {
   if (!db || !(await setupReady(db))) return { deleted: 0, skipped: true };
   const cutoff = iso(nowMs - DELETE_AFTER_CANCEL_MS);
-  const ids = (await db.prepare("SELECT id FROM alert_teams WHERE canceled_at IS NOT NULL AND canceled_at < ?").bind(cutoff).all()).results.map((r) => r.id);
+  const eligible = "status = 'canceled' AND canceled_at IS NOT NULL AND canceled_at < ?";
+  const ids = (await db.prepare("SELECT id FROM alert_teams WHERE " + eligible + " LIMIT 100").bind(cutoff).all()).results.map((r) => r.id);
   if (!ids.length) return { deleted: 0 };
   const list = JSON.stringify(ids);
-  await db.batch([
-    db.prepare("DELETE FROM alert_outbox WHERE team_id IN (SELECT value FROM json_each(?))").bind(list),
-    db.prepare("DELETE FROM alert_watches WHERE team_id IN (SELECT value FROM json_each(?))").bind(list),
-    db.prepare("DELETE FROM alert_teams WHERE id IN (SELECT value FROM json_each(?))").bind(list),
+  // Each delete rechecks eligibility, so a team reactivated after the SELECT is kept.
+  const still = "team_id IN (SELECT id FROM alert_teams WHERE id IN (SELECT value FROM json_each(?)) AND " + eligible + ")";
+  const results = await db.batch([
+    db.prepare("DELETE FROM alert_outbox WHERE " + still).bind(list, cutoff),
+    db.prepare("DELETE FROM alert_watches WHERE " + still).bind(list, cutoff),
+    db.prepare("DELETE FROM alert_teams WHERE id IN (SELECT value FROM json_each(?)) AND " + eligible).bind(list, cutoff),
   ]);
-  return { deleted: ids.length };
+  return { deleted: Number(results?.[2]?.meta?.changes ?? 0) };
 }
 
 export async function deleteCanceledAlertTeamsSafely(db, nowMs) {
@@ -508,7 +573,7 @@ function landing(message = "", status = 200) {
     "<h1>Team Drift Alerts</h1>" +
     (message ? "<p><strong>" + esc(message) + "</strong></p>" : "") +
     "<p>Paste your private management token to change watched servers or your Slack destination.</p>" +
-    "<form method=\"post\" action=\"/status/alerts/manage\"><label>Private token <input type=\"text\" name=\"token\" autocomplete=\"off\"></label>" +
+    "<form method=\"post\" action=\"/status/alerts/manage\"><label>Private token <input type=\"password\" name=\"token\" autocomplete=\"off\"></label>" +
     "<input type=\"hidden\" name=\"action\" value=\"view\"><button type=\"submit\">Open setup</button></form>" +
     "<p class=\"note\">Limit: alerts are not sending yet.</p>";
   return page("Team Drift Alerts", html, status);
@@ -545,16 +610,20 @@ export async function handleAlertsRequest(request, env, options = {}) {
   if (path === "/status/alerts/claim") {
     if (method !== "POST") return text("method not allowed", 405);
     if (!sameOrigin(request)) return landing("This request did not come from this site.", 403);
-    const form = new URLSearchParams((await readBody(request)) ?? "");
+    const claimBody = await readBody(request);
+    if (claimBody === null) return landing("This request is too large.", 413);
+    const form = new URLSearchParams(claimBody);
     const result = await claimFromSession(db, env, String(form.get("session_id") ?? ""), nowMs, fetchImpl);
-    if (result.error) return landing(result.error, result.claimed ? 409 : 400);
+    if (result.error) return landing(result.error, result.unavailable ? 503 : result.claimed ? 409 : 400);
     return renderManage(db, result.team, result.manage, { unsub: result.unsub, message: "Setup created." });
   }
 
   if (path === "/status/alerts/manage") {
     if (method !== "POST") return text("method not allowed", 405);
     if (!sameOrigin(request)) return landing("This request did not come from this site.", 403);
-    const form = new URLSearchParams((await readBody(request)) ?? "");
+    const manageBody = await readBody(request);
+    if (manageBody === null) return landing("This request is too large.", 413);
+    const form = new URLSearchParams(manageBody);
     return handleManage(db, env, form, nowMs);
   }
 
@@ -562,15 +631,18 @@ export async function handleAlertsRequest(request, env, options = {}) {
     if (method === "GET" || method === "HEAD") {
       const token = url.searchParams.get("token") ?? "";
       const team = await teamByUnsubToken(db, token);
-      if (!team) return unsubPage("", "This unsubscribe link is not valid.", false);
+      if (!team) return unsubPage("", "This unsubscribe link is not valid.", false, 400);
       if (team.unsubscribed_at) return unsubPage("", "Alerts are already stopped for this team.", false);
       return unsubPage(token, "Press the button to stop alerts for this team.", true);
     }
     if (method !== "POST") return text("method not allowed", 405);
-    const form = new URLSearchParams((await readBody(request)) ?? "");
+    if (!sameOrigin(request)) return unsubPage("", "This request did not come from this site.", false, 403);
+    const unsubBody = await readBody(request);
+    if (unsubBody === null) return unsubPage("", "This request is too large.", false, 413);
+    const form = new URLSearchParams(unsubBody);
     const token = String(form.get("token") ?? "");
     const team = await teamByUnsubToken(db, token);
-    if (!team) return unsubPage("", "This unsubscribe link is not valid.", false);
+    if (!team) return unsubPage("", "This unsubscribe link is not valid.", false, 400);
     await db.prepare("UPDATE alert_teams SET unsubscribed_at = ? WHERE id = ? AND unsubscribed_at IS NULL").bind(iso(nowMs), team.id).run();
     return unsubPage("", "Alerts are stopped for this team.", false);
   }

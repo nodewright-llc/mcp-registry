@@ -89,6 +89,7 @@ function paidSession({ id = "cs_test_12345678", created = Math.floor(T0 / 1000),
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    livemode: true,
     created,
     customer: "cus_1",
     subscription: { id: "sub_1", status: subStatus, customer: "cus_1", items: { data: [{ price: { id: price, product: "prod_x" } }] } },
@@ -193,14 +194,14 @@ test("cancel keeps the first cancel time; reactivation clears it", { skip }, asy
 test("checkout event links the session to its team", { skip }, async () => {
   const d = db();
   await postEvent(d, subEvent("customer.subscription.created"));
-  const ev = { id: "evt_cs", type: "checkout.session.completed", created: Math.floor(T0 / 1000), data: { object: { id: "cs_test_12345678", subscription: "sub_1", mode: "subscription" } } };
+  const ev = { id: "evt_cs", type: "checkout.session.completed", created: Math.floor(T0 / 1000), livemode: true, data: { object: { id: "cs_test_12345678", subscription: "sub_1", mode: "subscription", payment_status: "paid" } } };
   assert.equal(await (await postEvent(d, ev)).text(), "linked");
   assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
 });
 
 test("checkout event before the subscription event reads the subscription from Stripe", { skip }, async () => {
   const d = db();
-  const ev = { id: "evt_cs2", type: "checkout.session.completed", created: Math.floor(T0 / 1000), data: { object: { id: "cs_test_12345678", subscription: "sub_1", mode: "subscription" } } };
+  const ev = { id: "evt_cs2", type: "checkout.session.completed", created: Math.floor(T0 / 1000), livemode: true, data: { object: { id: "cs_test_12345678", subscription: "sub_1", mode: "subscription", payment_status: "paid" } } };
   const calls = [];
   assert.equal(await (await postEvent(d, ev, { fetchImpl: stripeFetch(paidSession(), calls) })).text(), "linked");
   assert.equal(calls.length, 1);
@@ -218,7 +219,7 @@ test("setup page after payment shows the claim button and is not cached", { skip
   const res = await handleStatusRequest(new Request("https://mcp.nodewright.com/status/alerts?session_id=cs_test_12345678"), env(d), {}, { now: () => T0 });
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "no-store");
-  assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(res.headers.get("referrer-policy"), "same-origin");
   const html = await res.text();
   assert.match(html, /action="\/status\/alerts\/claim"/);
   assert.match(html, /value="cs_test_12345678"/);
@@ -249,7 +250,7 @@ test("claim rejects unpaid, other-product, and expired sessions, and cross-site 
   assert.equal(cross.status, 403);
   assert.equal(teams(d).length, 0);
   const noKey = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d, { STRIPE_ALERTS_API_KEY: "" }), {}, { now: () => T0 });
-  assert.equal(noKey.status, 400);
+  assert.equal(noKey.status, 503);
 });
 
 test("manage: add up to 10 servers, reject the 11th, remove, and reject bad tokens", { skip }, async () => {
@@ -328,10 +329,13 @@ test("public pages still reject POST and alerts routes do not leak into the cach
   assert.equal(res.status, 405);
 });
 
-test("privacy page draft describes Drift Alerts data and 30 day deletion", async () => {
+test("privacy page describes Drift Alerts data and 30 day deletion", async () => {
   const { privacyHtml } = await import("../remote/site-pages.mjs");
   const html = privacyHtml();
-  assert.match(html, /Team Drift Alerts \(draft\)/);
+  assert.match(html, /<h2>Team Drift Alerts<\/h2>/);
+  assert.doesNotMatch(html, /draft/i);
+  assert.match(html, /does not store personal data for free use/);
+  assert.doesNotMatch(html, /does not knowingly store personal data/);
   assert.match(html, /deleted 30 days after cancellation/);
   assert.match(html, /stored encrypted/);
 });
