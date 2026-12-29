@@ -1,0 +1,5 @@
+# Allowlist for scripts/check-copy.mjs.
+# One entry per line: <path>: <exact text that may keep its dash>
+# Only for third-party text we show as-is, such as badge alt text we do not own.
+README.md: MCP Registry Search — listed on Serverdex
+remote/landing.mjs: MCP Registry Search — listed on Serverdex
