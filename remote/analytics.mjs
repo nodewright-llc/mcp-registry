@@ -70,7 +70,7 @@ const REASON_CODES = Object.freeze([
   "missing_field", "invalid_type", "invalid_length", "invalid_value",
   "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found",
   "fallback_failed",
-  "registry_http_error", "registry_timeout", "registry_error",
+  "registry_404", "registry_http_error", "registry_timeout", "registry_error",
   "cancelled", "internal_error", "deadline",
 ]);
 const REASON_CODE_SET = new Set(REASON_CODES);
@@ -85,7 +85,7 @@ function reasonCodeOf(status, reasonCode, zeroResult) {
   if (status === "not_found") {
     return ["upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found", "fallback_failed"].includes(reasonCode)
       ? reasonCode
-      : "upstream_404_no_fallback_match";
+      : "registry_404";
   }
   return REASON_CODE_SET.has(status) && ["registry_http_error", "registry_timeout", "registry_error", "cancelled", "internal_error", "deadline"].includes(status)
     ? status

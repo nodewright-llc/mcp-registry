@@ -6,7 +6,7 @@ import { createAnalytics } from "../remote/analytics.mjs";
 const ALLOWED = new Set([
   "ok", "zero_results", "missing_field", "invalid_type", "invalid_length", "invalid_value",
   "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found",
-  "fallback_failed", "registry_http_error", "registry_timeout", "registry_error",
+  "fallback_failed", "registry_404", "registry_http_error", "registry_timeout", "registry_error",
   "cancelled", "internal_error", "deadline",
 ]);
 
@@ -142,4 +142,15 @@ test("analytics payload never contains input strings, and only closed reason cod
     assert.equal(dump.includes(value), false, "analytics contains a made-up input marker");
   }
   for (const point of all) assert.ok(ALLOWED.has(point.blobs[4]), String(point.blobs[4]));
+});
+
+test("a 404 from a search or list endpoint is recorded separately from a name lookup miss", async () => {
+  for (const [tool, args] of [["search_servers", { query: "moonbridge" }], ["list_servers", {}]]) {
+    await run(() => Response.json({ detail: "not found" }, { status: 404 }), async ({ http, points }) => {
+      const result = await http(tool, args);
+      assert.equal(result.isError, true);
+      assert.equal(points[0].blobs[2], "not_found");
+      assert.equal(points[0].blobs[4], "registry_404");
+    });
+  }
 });
