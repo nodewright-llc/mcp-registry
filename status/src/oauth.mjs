@@ -31,7 +31,7 @@ export function httpsEndpoint(value) {
 
 export function resourceMetadataUrl(wwwAuthenticate) {
   const text = String(wwwAuthenticate ?? "");
-  const match = /resource_metadata\s*=\s*"([^"]+)"/i.exec(text) || /resource_metadata\s*=\s*([^\s,]+)/i.exec(text);
+  const match = /resource_metadata\s*=\s*"([^"]+)"/i.exec(text) || /resource_metadata\s*=\s*([^\s,;"]+)/i.exec(text);
   return match ? httpsEndpoint(match[1]) : null;
 }
 
@@ -49,6 +49,20 @@ export function wellKnownUrls(remoteUrl) {
     resourcePath: path ? `${origin}/.well-known/oauth-protected-resource${path}` : null,
     authServer: `${origin}/.well-known/oauth-authorization-server`,
   };
+}
+
+// RFC 8414 §3: when an authorization server issuer has a path component
+// (e.g. https://auth.example.com/login/oauth), insert the well-known suffix
+// between the host and path rather than dropping the path.
+export function authServerMetadataUrl(issuerUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(issuerUrl).trim());
+  } catch {
+    return null;
+  }
+  const path = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : "";
+  return `${parsed.origin}/.well-known/oauth-authorization-server${path}`;
 }
 
 export function validateProtectedResource(body) {
@@ -199,6 +213,7 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
   const resource = await take(resourceUrl);
   let servers = [];
   if (resource.timedOut) return { checked: true, valid: false, broken: false, timedOut: true };
+  if (resource.skipped) return { checked: true, valid: false, broken: false, skipped: true };
   if (resource.fetched && !resource.missing) {
     if (resource.invalid || !resource.json) return { checked: true, valid: false, broken: true };
     const parsed = validateProtectedResource(resource.json);
@@ -206,12 +221,10 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
     servers = parsed.servers;
   }
 
-  const asUrl = servers[0]
-    ? `${new URL(servers[0]).origin}/.well-known/oauth-authorization-server`
-    : known.authServer;
+  const asUrl = servers[0] ? authServerMetadataUrl(servers[0]) : known.authServer;
   const auth = await take(asUrl);
   if (auth.timedOut) return { checked: true, valid: false, broken: false, timedOut: true };
-  if (auth.skipped) return { checked: true, valid: false, broken: false };
+  if (auth.skipped) return { checked: true, valid: false, broken: false, skipped: true };
   if (auth.fetched && !auth.missing) {
     if (auth.invalid || !validateAuthServer(auth.json)) {
       return { checked: true, valid: false, broken: true, authServer: auth.json ?? null };

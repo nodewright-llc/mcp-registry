@@ -101,7 +101,7 @@ export const DISCOVER_BACKFILL_MAX_PAGES = 12;
 export const MAX_TRACKED_REMOTES = 40000;
 export const DISCOVERY_REMOTE_CAP = 40000;
 export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 1000;
-export const DISCOVER_SPREAD_MS = 24 * HOUR;
+export const DISCOVER_SPREAD_MS = 1 * HOUR;
 
 // Keep the newest tool-list snapshots per remote so a flapping list cannot
 // grow D1 without bound. Quiet remotes keep their remaining snapshots.
@@ -118,6 +118,8 @@ export const INDEX_MIN_HISTORY_MS = 24 * HOUR;
 // Shadow mode: write D1 security_events and remotes.security_* only.
 // Public /status HTML, JSON, feeds, badges, and /mcp tools stay unchanged
 // while this is false.
+// Consecutive clean answered probes required before clearing an active trust-signal flag.
+export const TRUST_CLEAR_CONSECUTIVE = 3;
 export const SECURITY_SIGNALS_PUBLIC = false;
 
 export const CACHE_TTL = {
