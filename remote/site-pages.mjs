@@ -84,6 +84,8 @@ export function termsHtml() {
 <p>mcp.nodewright.com focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so this site does not use them. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p>
 <h2>Neutrality</h2>
 <p>No paid placement or paid ranking, ever. Nobody can pay to be listed, ordered, badged, or left out.</p>
+<h2 id="paid">Paid plan</h2>
+<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are not sending yet. You can cancel anytime. To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com</a>.</p>
 <p>Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Corrections: <a href="/status/corrections">correction log</a>.</p>`,
   });
 }

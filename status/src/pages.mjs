@@ -370,6 +370,38 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .lock-links{font-size:13px;white-space:nowrap}
 .lock-links a+a{margin-left:12px}
 .lock-meta{grid-column:1/-1;margin:0;font-size:12px;color:var(--soft)}
+.drift{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);margin:12px 0 0;border:1px solid var(--line);border-left:2px solid var(--mint);background:#0d131d}
+.drift>div{padding:14px 18px}
+.drift-main{border-right:1px solid var(--line)}
+.drift-cta{background:#0a1019}
+.drift .kicker{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mint);font-weight:600}
+.overview .drift h2{font-size:19px;margin:0 0 6px}
+.drift p{margin:0 0 10px;color:var(--soft)}
+.drift-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-block:1px solid var(--line);margin:0 0 10px}
+.drift-counts div{padding:8px 12px;border-right:1px solid var(--line)}
+.drift-counts div:first-child{padding-left:0}
+.drift-counts div:last-child{border-right:0}
+.drift-counts b{display:block;font-size:24px}
+.drift-counts span,.drift .fine{font-size:12px}
+.drift-triggers{margin:0;padding:0;list-style:none;font-size:13px;columns:2;color:#dce6f6}
+.drift .price{font-size:28px;color:#eef3fa}
+.drift-buy,.drift-mail{display:block;text-align:center;border-radius:4px;font:650 14px/1.3 system-ui;padding:9px 14px;text-decoration:none}
+.drift-buy{background:var(--mint);color:#06231d}
+.drift-mail{border:1px solid var(--line);color:#eef3fa;margin-top:8px}
+@media(max-width:720px){
+.drift{grid-template-columns:minmax(0,1fr);padding:10px 14px;gap:8px}
+.drift>div{padding:0;border:0;background:none}
+.drift .kicker,.drift-triggers,.drift .price,.drift-lead{display:none}
+.overview .drift h2{font-size:15px;margin:0}
+.drift-counts{display:block;border:0;margin:4px 0 0}
+.drift-counts div{display:inline-block;padding:0;border:0}
+.drift-counts div+div::before{content:" · "}
+.drift-counts b,.drift-counts span{display:inline;font-size:13px}
+.drift-counts b{color:var(--mint)}
+.drift-cta{display:flex;flex-wrap:wrap;gap:8px}
+.drift-buy,.drift-mail{display:inline-block;margin:0}
+.drift .fine{flex-basis:100%;margin:0;order:-1}
+}
 @media(max-width:760px){
   .lock{grid-template-columns:minmax(0,1fr)}
   .lock-run{justify-content:flex-start}
@@ -392,10 +424,44 @@ function mcpLockFunnel() {
 <div><h2 id="mcp-lock-title">Pin your remote MCP servers in CI</h2>
 <p>mcp-lock writes <code>mcp-lock.json</code> from your MCP config. <code>mcp-lock check</code> fails CI when a remote server quietly changes its tools, auth, or owner. It covers public, no-sign-in remote MCP servers only. Servers that require sign-in can show different tools per login and cannot be diffed from public probes.</p></div>
 <div class="lock-run"><div class="lock-cmd"><code>${esc(MCP_LOCK_COMMAND)}</code><button type="button" data-copy-lock="${attr(MCP_LOCK_COMMAND)}">Copy</button></div>
-<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a><a href="/status/pricing">Planned pricing</a></p></div>
+<p class="lock-links"><a href="https://www.npmjs.com/package/@nodewright/mcp-lock" rel="noopener">npm package</a><a href="https://github.com/nodewright-llc/mcp-registry/tree/main/mcp-lock" rel="noopener">GitHub Action</a><a href="/status/pricing">Pricing</a></p></div>
 <p class="lock-meta">MIT · Zero runtime deps · SLSA v1 provenance</p>
 </section>
 <script src="/status/lock.js"></script>`;
+}
+
+// Team Drift Alerts Phase 0 section on /status, right under the mcp-lock
+// funnel. Desktop is a two-column split (counters, trigger list, CTA column).
+// Under 720px the same markup collapses to a compact strip. Counters come
+// from data the overview already loaded: no new query, no security fields.
+export const DRIFT_ALERTS_STRIPE_URL = "https://buy.stripe.com/3cIfZgby55HU1qz90df7i02";
+export const DRIFT_ALERTS_MAILTO = "mailto:support@nodewright.com?subject=Team%20Drift%20Alerts%20early%20access";
+
+function driftAlertsSection(visible, nowMs, tracked, breakingUnavailable) {
+  const checked = checkCoverage(visible, nowMs).checked;
+  const breaking = visible.filter((s) => s.breakingChange).length;
+  const fmt = (n) => Number(n).toLocaleString("en-US");
+  return `<section class="drift" id="drift-alerts">
+<div class="drift-main"><p class="kicker">Team drift alerts</p>
+<h2>Know when an approved MCP server changes, between CI runs</h2>
+<p class="drift-lead">Team drift alerts will email your team when an approved server changes, between CI runs. Limit: alerts are not sending yet, and only public servers that need no sign-in can be watched.</p>
+<div class="drift-counts">
+<div><b data-count="checked-24h">${fmt(checked)}</b> <span>servers checked in 24 hours</span></div>
+<div><b data-count="tracked">${fmt(tracked)}</b> <span>MCP servers tracked</span></div>
+<div><b data-count="breaking-7d">${breakingUnavailable ? "unavailable" : fmt(breaking)}</b> <span>servers with a breaking tool change in 7 days</span></div>
+</div>
+<p class="drift-lead">Planned alert triggers:</p>
+<ul class="drift-triggers">
+<li>Tool added or removed</li>
+<li>Tool changed</li>
+<li>Auth mode or endpoint change</li>
+<li>Repository or owner change</li>
+</ul></div>
+<div class="drift-cta"><p class="price">$49 / month</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Only public servers with no sign-in can be watched. Cancel anytime. <a href="/terms#paid">Terms</a></p>
+<a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a>
+<a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></div>
+</section>`;
 }
 
 // servers: grouped servers, each with .state, .authHint, .indexable, .lastChange
@@ -423,7 +489,7 @@ export function coverageSentence({ checked, total, windowHours }) {
   return `${checked} of ${total} checked in the last ${windowHours} ${hours}.`;
 }
 
-export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null }) {
+export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = null, total = null, breakingUnavailable = false }) {
   const counts = givenCounts ?? { up: 0, upAuth: 0, degraded: 0, down: 0, unknown: 0 };
   if (!givenCounts) {
     for (const s of servers) {
@@ -477,6 +543,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <li>${stateBadge("unknown", "Unknown")} <b>${counts.unknown}</b></li>
 </ul>
 ${mcpLockFunnel()}
+${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
 ${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
@@ -516,8 +583,9 @@ ${breakingSection(visible)}
 
 // --- Planned pricing ----------------------------------------------------------
 
-// Planned mcp-lock pricing at /status/pricing. Static page, no database read.
-// Paid tiers are planned only: no billing, checkout or Stripe is wired.
+// mcp-lock pricing at /status/pricing. Static page, no database read.
+// Team drift alerts early access is sold through the live Stripe payment link.
+// Vendor / API is still planned: no checkout for it.
 const PRICING_CSS = `${DETAIL_CSS}
 .tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:14px;margin:18px 0}
 .tier{border:1px solid var(--line);border-radius:6px;background:#121a26;padding:16px 18px}
@@ -526,13 +594,20 @@ const PRICING_CSS = `${DETAIL_CSS}
 .tier .planned{display:inline-block;border:1px solid var(--line);padding:2px 8px;font-size:12px;color:var(--soft)}
 .tier ul{padding-left:18px;margin:10px 0}
 .tier .tier-limit{color:var(--soft);border-left:2px solid var(--line);padding-left:10px}
+.tier .early{display:inline-block;border:1px solid var(--mint);padding:2px 8px;font-size:12px;color:var(--mint)}
+.tier .drift-buy,.tier .drift-mail{display:inline-block;border-radius:4px;font:650 14px/1.3 system-ui;padding:9px 14px;text-decoration:none;margin:2px 8px 2px 0}
+.tier .drift-buy{background:var(--mint);color:#06231d;border:1px solid var(--mint)}
+.tier .drift-buy:hover{background:#16342f;color:var(--mint)}
+.tier .drift-mail{border:1px solid var(--line);color:#eef3fa;font-weight:600}
+.tier .drift-mail:hover{border-color:var(--mint);color:var(--mint)}
+.tier .fine{font-size:12px;color:var(--soft);margin:8px 0 0}
 `;
 
 export function renderPricing() {
   const body = `<main>
-<nav class="crumbs"><a href="/status">Status</a> › Planned pricing</nav>
-<h1>Planned mcp-lock pricing</h1>
-<p>These are the planned prices for mcp-lock and the provenance feed. The paid tiers are planned, and billing is not live yet. There is no checkout and no payment on this site. Prices could change before billing opens.</p>
+<nav class="crumbs"><a href="/status">Status</a> › Pricing</nav>
+<h1>mcp-lock pricing</h1>
+<p>mcp-lock and the public status board are free. Team drift alerts early access is $49/month and open now. Vendor / API is still planned, and billing for it is not live yet. Prices for planned tiers could change before they open.</p>
 <div class="tiers">
 <article class="tier" id="tier-free">
 <h2>Free</h2>
@@ -546,15 +621,16 @@ export function renderPricing() {
 <p class="muted"><code>${esc(MCP_LOCK_COMMAND)}</code></p>
 </article>
 <article class="tier" id="tier-team">
-<h2>Team</h2>
+<h2>Team drift alerts</h2>
 <p class="price">$49/mo</p>
-<p class="planned">Planned, billing not live yet</p>
+<p class="early">Early access</p>
 <ul>
-<li>Scheduled drift alerts for your team's lockfiles.</li>
-<li>Private or custom server checks.</li>
+<li>Planned: email alerts when a remote server your team approved changes, between CI runs.</li>
+<li>Planned: each alert will show which tool changed and which fields changed.</li>
 </ul>
-<p class="tier-limit">Limit: not available yet, so you cannot sign up or pay today. It would not replace running the free CLI in CI, and a drift alert is not a security audit.</p>
-<p><a href="mailto:support@nodewright.com?subject=mcp-lock%20Team%20interest">Email us if you want Team when it opens</a></p>
+<p class="tier-limit">Limit: this is an early-access subscription, and alerts are rolling out, so alerts are not sending yet. Only public servers that need no sign-in can be watched. A drift alert is not a security audit.</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Cancel anytime. <a href="/terms#paid">Terms</a></p>
+<p><a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a><a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></p>
 </article>
 <article class="tier" id="tier-vendor">
 <h2>Vendor / API</h2>
@@ -568,15 +644,15 @@ export function renderPricing() {
 <p><a href="mailto:support@nodewright.com?subject=mcp-lock%20Vendor%20API%20interest">Email us if you want Vendor / API when it opens</a></p>
 </article>
 </div>
-<p class="muted">Questions about the planned tiers: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Nothing here charges you, and the free CLI and status board stay free.</p>
+<p class="muted">Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. The free CLI and status board stay free.</p>
 </main>`;
   return layout(
     {
       bodyClass: "detail",
       inlineInstall: true,
       extraCss: PRICING_CSS,
-      title: "Planned mcp-lock pricing | NodeWright",
-      description: "Planned prices for mcp-lock: Free $0, Team $49/mo and Vendor / API $399/mo. Paid tiers are planned and billing is not live yet.",
+      title: "mcp-lock pricing | NodeWright",
+      description: "mcp-lock pricing: Free $0, Team drift alerts early access $49/mo, and Vendor / API $399/mo, which is still planned.",
       canonical: "/status/pricing",
       indexable: true,
     },
