@@ -271,7 +271,7 @@ export function serverState(states) {
 }
 
 export const STATE_LABEL = {
-  up: "Up",
+  up: "Reachable",
   degraded: "Degraded",
   down: "Not reachable",
   unknown: "Unknown",
