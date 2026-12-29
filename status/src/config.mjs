@@ -53,6 +53,10 @@ export const PROBE_MINUTES_PER_HOUR = 55;
 export const HOURLY_PROBE_BUDGET = PROBE_MINUTES_PER_HOUR * MAX_PROBES_PER_RUN;
 export const TIER1_REMOTE_CAP = 150;
 export const TIER2_REMOTE_CAP = 1500;
+/**
+ * Kept pending a decision on whether to enforce or remove it.
+ * @knipignore
+ */
 export const TRACKED_REMOTE_BUDGET = 40000;
 export const JITTER = 0.1; // next_check_at = interval * (1 +/- 10%)
 
