@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+import { appendFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 // LIVE CHECK, NON-BLOCKING. Measures the live /status page size.
 // Sends exactly one GET per run to https://mcp.nodewright.com/status.
 // No query string, so it adds no analytics test traffic beyond one page view.
@@ -15,16 +19,33 @@ export async function measure(fetchImpl = fetch, budget = DEFAULT_LIVE_BUDGET_BY
     method: "GET",
     headers: { "Accept-Encoding": "identity", "User-Agent": "nodewright-ci-live-status-size" },
     redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
   });
   const bytes = (await res.arrayBuffer()).byteLength;
   return { status: res.status, bytes, budget, ok: res.status === 200 && bytes <= budget };
 }
 
-const budget = Number(process.env.STATUS_LIVE_BUDGET_BYTES ?? DEFAULT_LIVE_BUDGET_BYTES);
-const r = await measure(fetch, budget);
-console.log(`Live /status: HTTP ${r.status}, ${r.bytes} bytes, live budget ${r.budget} bytes (fixture budget is 35,500 bytes).`);
-if (!r.ok) {
-  console.error("Live /status size check failed.");
-  process.exit(1);
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const budget = Number(process.env.STATUS_LIVE_BUDGET_BYTES ?? DEFAULT_LIVE_BUDGET_BYTES);
+  let ok = false;
+  let message;
+  try {
+    const r = await measure(fetch, budget);
+    ok = r.ok;
+    message = "Live /status: HTTP " + r.status + ", " + r.bytes + " bytes, live budget " + r.budget + " bytes (fixture budget is 35,500 bytes).";
+  } catch (error) {
+    message = "Live /status: request failed: " + (error instanceof Error ? error.message : String(error));
+  }
+  console.log(message);
+  if (process.env.GITHUB_OUTPUT) writeFileSync(process.env.GITHUB_OUTPUT, "result=" + message.replace(/[\r\n]+/g, " ") + "\n", { flag: "a" });
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, message + "\n");
+  if (!ok) {
+    if (process.env.GITHUB_ACTIONS) console.log("::warning::Live /status size check failed.");
+    console.error("Live /status size check failed.");
+    process.exitCode = 1;
+  } else {
+    console.log("Live /status size check passed.");
+  }
 }
-console.log("Live /status size check passed.");

@@ -48,12 +48,15 @@ export function checkSecrets(root) {
     const buf = readFileSync(file);
     if (buf.includes(0)) continue; // binary
     const lines = buf.toString("utf8").split("\n");
-    lines.forEach((raw, i) => {
-      let line = raw;
-      for (const a of allow) if (a.path === path) line = line.split(a.text).join("");
+    lines.forEach((line, i) => {
       for (const rule of RULES) {
-        rule.re.lastIndex = 0;
-        if (rule.re.test(line)) problems.push(`${path}:${i + 1}: ${rule.name}`);
+        for (const match of line.matchAll(rule.re)) {
+          const allowed = allow.some((a) => a.path === path && a.text === match[0]);
+          if (!allowed) {
+            problems.push(path + ":" + (i + 1) + ": " + rule.name);
+            break;
+          }
+        }
       }
     });
   }

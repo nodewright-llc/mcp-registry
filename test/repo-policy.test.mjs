@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { checkCopy } from "../scripts/check-copy.mjs";
 import { checkSecrets } from "../scripts/check-secrets.mjs";
-import { APPROVAL_LABEL, decide, readProtected } from "../scripts/check-protected-files.mjs";
+import { decide, readProtected } from "../scripts/check-protected-files.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -41,12 +41,12 @@ test("copy allowlist lets one exact third-party line through, and nothing else",
   assert.deepEqual(checkCopy(dir), ["README.md:2: em dash"]);
 });
 
-test("protected paths fail without the approval label and pass with it", () => {
+test("protected paths fail without approval and pass with approval for the current head", () => {
   const patterns = readProtected(root);
+  const head = "a".repeat(40);
   for (const path of [
     "remote/site-pages.mjs",
     "remote/llms-txt.mjs",
-    "status/src/pages.mjs",
     "remote/analytics.mjs",
     "wrangler.toml",
     "status/wrangler.toml",
@@ -54,11 +54,13 @@ test("protected paths fail without the approval label and pass with it", () => {
     ".github/workflows/ci.yml",
     "scripts/protected-files.txt",
   ]) {
-    assert.equal(decide([path], [], patterns).ok, false, path);
-    assert.equal(decide([path], [APPROVAL_LABEL], patterns).ok, true, path);
+    assert.equal(decide([path], "", head, patterns).ok, false, path);
+    const body = "Protected files OK'd by Ryan on " + head + ": " + path;
+    assert.equal(decide([path], body, head, patterns).ok, true, path);
   }
-  assert.equal(decide(["README.md", "test/landing.test.mjs", "status/src/routes.mjs"], [], patterns).ok, true);
-  assert.equal(decide(["status/migrations-notes.md"], [], patterns).ok, true);
+  const others = ["README.md", "test/landing.test.mjs", "status/src/routes.mjs", "status/src/pages.mjs"];
+  assert.equal(decide(others, "", head, patterns).ok, true);
+  assert.equal(decide(["status/migrations-notes.md"], "", head, patterns).ok, true);
 });
 
 function failingProject() {

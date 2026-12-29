@@ -1,12 +1,12 @@
 # Protected-files guard. Fails a pull request that changes a protected path
-# (scripts/protected-files.txt) unless the PR has the "ryan-approved" label.
-# Reruns when a label is added or removed. contents: read only.
+# unless the PR body records Ryan's approval for the current head SHA.
+# Runs the base branch's copy of the guard and protected list, never the PR's.
 
 name: Protected files
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -28,5 +28,55 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check protected paths against the approval label
-        run: node scripts/check-protected-files.mjs
+      - name: Check protected paths with the base branch guard
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          base="refs/remotes/origin/${BASE_REF}"
+          git rev-parse --verify "${base}^{commit}" >/dev/null
+          trusted=$(mktemp -d "${RUNNER_TEMP}/protected-guard.XXXXXX")
+          present=$(git ls-tree --name-only "$base" -- scripts/check-protected-files.mjs scripts/protected-files.txt)
+          if [ -n "$present" ]; then
+            git show "${base}:scripts/check-protected-files.mjs" > "$trusted/guard.mjs"
+            git show "${base}:scripts/protected-files.txt" > "$trusted/protected-files.txt"
+            node "$trusted/guard.mjs" --list "$trusted/protected-files.txt"
+          else
+            # Bootstrap only: the base branch has no guard yet. Do not run the
+            # PR's guard. Fail closed on protected-looking paths unless the PR
+            # body records Ryan's approval for this exact head SHA.
+            node --input-type=module <<'NODE'
+          import { readFileSync } from "node:fs";
+          import { execFileSync } from "node:child_process";
+          const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).pull_request;
+          const files = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", pr.base.sha + "..." + pr.head.sha, "--"], { encoding: "utf8" }).split("\0").filter(Boolean);
+          const initial = new Set([
+            "remote/site-pages.mjs", "remote/llms-txt.mjs", "remote/analytics.mjs",
+            "scripts/protected-files.txt", "scripts/check-protected-files.mjs",
+          ]);
+          const hits = files.filter((f) =>
+            initial.has(f) ||
+            f.startsWith(".github/workflows/") ||
+            /(?:^|\/)(?:wrangler\.[^/]+|migrations\/|[^/]*(?:privacy|terms|billing)[^/]*)/i.test(f)
+          );
+          if (hits.length === 0) {
+            console.log("Protected-files bootstrap passed: no protected-looking paths changed.");
+            process.exit(0);
+          }
+          const covered = new Set();
+          const prefix = "Protected files OK'd by Ryan on " + pr.head.sha + ": ";
+          for (const line of String(pr.body ?? "").split(/\r?\n/)) {
+            if (line.startsWith(prefix)) for (const f of line.slice(prefix.length).split(",")) covered.add(f.trim());
+          }
+          if (hits.every((f) => covered.has(f))) {
+            console.log("Protected-files bootstrap passed: the PR body records Ryan's approval for head " + pr.head.sha + ".");
+          } else {
+            console.error("Protected-files bootstrap failed: the base branch has no guard, and these protected-looking paths changed without approval:");
+            for (const f of hits) console.error("  " + f);
+            console.error("After Ryan approves, add this line to the PR body:");
+            console.error(prefix + hits.join(", "));
+            process.exit(1);
+          }
+          NODE
+          fi

@@ -24,12 +24,14 @@ const root = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const run = spawnSync("npm", ["test"], { // tracelamp:ignore tracelamp/shell-execution reason: fixed command "npm test", no user input
   cwd: root,
   encoding: "utf8",
-  timeout: 300_000,
+  // Shorter than the 300 second hook timeout in .claude/settings.json.
+  timeout: 270_000,
   shell: process.platform === "win32",
 });
 if (run.status === 0) process.exit(0);
-const out = ((run.stdout || "") + (run.stderr || "")).split("\n");
+const problem = run.error ? "Could not finish npm test: " + run.error.message + "\n" : "";
+const out = (problem + (run.stdout || "") + (run.stderr || "")).split("\n");
 const start = out.findIndex((l) => /^✖ failing tests/.test(l));
 const tail = (start >= 0 ? out.slice(start) : out.slice(-40)).slice(0, 40).join("\n");
-process.stderr.write("npm test failed. Fix the failing tests before finishing.\n" + tail + "\n");
+process.stderr.write("npm test failed. Fix the failing tests before finishing.\n" + (start >= 0 ? problem : "") + tail + "\n");
 process.exit(2);

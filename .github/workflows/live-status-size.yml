@@ -14,11 +14,20 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: live-status-size
+  cancel-in-progress: false
+
 jobs:
   live-status-size:
     name: live status size (non-blocking)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      failed: ${{ steps.size.outcome }}
+      result: ${{ steps.size.outputs.result }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,5 +40,26 @@ jobs:
           node-version: "22"
 
       - name: One GET of live /status, compare size with the live budget
+        id: size
         continue-on-error: true
         run: node scripts/check-live-status-size.mjs
+
+  report-failure:
+    name: report live status size failure
+    needs: live-status-size
+    if: ${{ !cancelled() && (needs.live-status-size.result == 'failure' || needs.live-status-size.outputs.failed == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open or update the failure issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LIVE_RESULT: ${{ needs.live-status-size.outputs.result }}
+        run: node scripts/report-live-status-size.mjs
