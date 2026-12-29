@@ -118,7 +118,7 @@ gemini extensions install https://github.com/nodewright-llc/mcp-registry
 
 ### Local fallback (stdio)
 
-Run the same five tools on your own machine over stdio. Nothing is collected in this mode. Node.js 18 or newer. Check with `node -v`.
+Run the same five tools on your own machine over stdio. Nothing is collected in this mode. Node.js 22.13 or newer. Check with `node -v`.
 
 ```bash
 npx -y nodewright-mcp-registry@0.4.0
@@ -239,7 +239,7 @@ The hosted endpoint is live at https://mcp.nodewright.com/mcp, on Cloudflare Wor
 - `status/`: the Live MCP Server Status & Directory, live at https://mcp.nodewright.com/status. It is a separate Cloudflare Worker. Methodology and opt-out: [docs/status.md](docs/status.md); setup: [status/README.md](status/README.md).
 - `remote/node.mjs`: a Node runner for local testing.
 
-Run it locally with Node 18 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry@0.4.0` only runs the stdio server.
+Run it locally with Node.js 22.13 or newer, from a clone of this repo. The `remote/` folder is not in the npm package, so `npx nodewright-mcp-registry@0.4.0` only runs the stdio server.
 
 ```bash
 git clone https://github.com/nodewright-llc/mcp-registry.git

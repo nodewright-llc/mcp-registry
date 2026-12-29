@@ -14,7 +14,7 @@ The status Worker still checks servers if migration 0002 is missing: it skips th
 
 ```
 PR opened
-  -> CI tests (Node 18 / 20 / 24)
+  -> CI tests (Node 22 / 24)
   -> gates at the exact head SHA
   -> merge to main
   -> Deploy Workers workflow
