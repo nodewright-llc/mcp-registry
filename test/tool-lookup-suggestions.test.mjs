@@ -109,7 +109,7 @@ for (const names of [[], null]) {
   test(names ? "no candidates" : "failed search", async (t) => {
     mockWorld(t, names);
     const text = await call("list_server_versions", { name: "absent" }, "not_found");
-    assert.ok(text.endsWith("Server not found: absent."));
+    assert.ok(text.endsWith("Server not found: absent. Use search_servers or list_servers to find the exact server name."));
   });
 }
 
