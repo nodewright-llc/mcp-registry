@@ -5,6 +5,7 @@ import { runDaily, runDiscoverySlice } from "./daily.mjs";
 import { parseCanaries, runProbeCycle } from "./scheduler.mjs";
 import { watchRemotes } from "./tool-watch.mjs";
 import { runAlertsAfterProbe } from "./alerts.mjs";
+import { deleteCanceledAlertTeamsSafely } from "./alerts-setup.mjs";
 
 export const DAILY_CRON = "17 3 * * *";
 export const DISCOVERY_CRON = "7,22,37,52 * * * *";
@@ -37,6 +38,9 @@ export async function scheduled(event, env, options = {}) {
   try {
     if (event?.cron === DAILY_CRON) {
       const summary = await runDaily(db, { ...options, archiveBucket: options.archiveBucket ?? env?.ARCHIVE_BUCKET ?? null });
+      // Team Drift Alerts: delete teams canceled more than 30 days ago.
+      // Independent of ALERTS_SENDING, and never throws.
+      await deleteCanceledAlertTeamsSafely(db, (options.now ?? Date.now)());
       recordRun(env, "daily", null, Date.now() - started);
       console.log("mcp-status: daily", JSON.stringify(summary));
       return summary;
