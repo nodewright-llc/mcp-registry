@@ -41,13 +41,14 @@ test("llms.txt and privacy state the maximum search cache reuse time", async () 
     const expected =
       `Each search cache entry can be reused for up to about ${ENTRY_MINUTES} minutes. ` +
       `Results built from cached registry data can be reused for up to about ${MAX_MINUTES} minutes after that data was fetched. ` +
-      "The cache is kept in memory and in Cloudflare's edge cache.";
+      "The cache is kept in memory and in Cloudflare's edge cache. The cache keys include search query text.";
     assert.ok(body.includes(expected), path);
     assert.doesNotMatch(body, /can be reused from cache for up to about \d+ minutes/);
     assert.doesNotMatch(body, /5-minute search-results cache/);
     assert.doesNotMatch(body, /Search queries and their results are kept in a cache for 5 minutes/);
   }
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  assert.ok(readme.includes("The cache is kept in memory and in Cloudflare's edge cache. The cache keys include search query text."));
   assert.ok(readme.includes(`Each search cache entry can be reused for up to about ${ENTRY_MINUTES} minutes.`));
   assert.ok(
     readme.includes(
