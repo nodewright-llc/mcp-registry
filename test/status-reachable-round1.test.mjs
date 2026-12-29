@@ -166,7 +166,7 @@ test("status, map and About search and sharing descriptions use consistent wordi
   const { request } = fixture();
   const expected = {
     "/status": /Live uptime, latency, and tool-change tracking/,
-    "/status/map": /live reachable, degraded, down and unknown status\./,
+    "/status/map": /live reachable, degraded, not reachable and unknown status\./,
     "/status/about": /what reachable and not reachable mean/,
   };
   for (const [path, pattern] of Object.entries(expected)) {

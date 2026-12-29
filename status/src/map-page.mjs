@@ -117,7 +117,7 @@ function fill(panel, node) {
   panel.querySelector(".group").textContent = data.category;
   const signal = panel.querySelector(".signal");
   signal.dataset.state = data.state;
-  signal.textContent = data.state === "up" ? "Reachable" : data.state[0].toUpperCase() + data.state.slice(1);
+  signal.textContent = data.state === "up" ? "Reachable" : data.state === "down" ? "Not reachable" : data.state[0].toUpperCase() + data.state.slice(1);
 }
 function move(x, y) {
   tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - tip.offsetWidth - 8)) + "px";
@@ -320,7 +320,7 @@ export function mapSeoTitle(total) {
 }
 
 export function mapSeoDescription(total) {
-  return `Interactive honeycomb map of ${total} monitored MCP servers, grouped by ecosystem category with live reachable, degraded, down and unknown status.`;
+  return `Interactive honeycomb map of ${total} monitored MCP servers, grouped by ecosystem category with live reachable, degraded, not reachable and unknown status.`;
 }
 
 export function renderMap({ model, nowMs }) {
@@ -330,7 +330,7 @@ export function renderMap({ model, nowMs }) {
     ["all", "All"],
     ["up", "Reachable"],
     ["degraded", "Degraded"],
-    ["down", "Down"],
+    ["down", "Not reachable"],
     ["unknown", "Unknown"],
   ]
     .map(([id, label], i) => `<button type="button" class="pill" data-state="${id}" aria-pressed="${i === 0 ? "true" : "false"}">${label} <span>${i === 0 ? n : c[id]}</span></button>`)
