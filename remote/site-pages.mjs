@@ -85,7 +85,11 @@ export function termsHtml() {
 <h2>Neutrality</h2>
 <p>No paid placement or paid ranking, ever. Nobody can pay to be listed, ordered, badged, or left out.</p>
 <h2 id="paid">Paid plan</h2>
-<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are not sending yet. You can cancel anytime. To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com</a>.</p>
+<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are not sending yet. This plan is for business use. Buyers must be 18 or older and authorized to buy for their organization.</p>
+<p>The subscription renews monthly until canceled. You can cancel anytime. Canceling stops the next charge. To cancel, email <a href="mailto:support@nodewright.com">support@nodewright.com</a> or use the <a href="https://billing.stripe.com/p/login/7sY8wO59H4DQc5dekxf7i00">Stripe customer portal</a>.</p>
+<p>Payments are non-refundable, except for charges made in error or where the law requires a refund. If you think a charge was made in error, you can send a refund request to <a href="mailto:support@nodewright.com">support@nodewright.com</a> within 7 days of the charge, and we will review it.</p>
+<p>NodeWright LLC's total liability for this paid plan is capped at the fees paid for this plan in the 12 months before the claim. The <a href="https://nodewright.com/terms">NodeWright LLC main terms</a> also apply to this plan. If they differ, this paid plan section controls for this plan.</p>
+<p>This paid plan is governed by the laws of the State of Colorado, where NodeWright LLC is registered, and disputes about it will be heard in the state or federal courts in Colorado.</p>
 <p>Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Corrections: <a href="/status/corrections">correction log</a>.</p>`,
   });
 }
