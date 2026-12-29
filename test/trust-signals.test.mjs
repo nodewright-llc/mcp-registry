@@ -58,7 +58,7 @@ test("every locked rule id has the locked severity", () => {
     cookie_insecure_flags: "medium",
     oauth_metadata_invalid: "medium",
     oauth_pkce_s256_missing: "medium",
-    unauth_destructive_tool: "high",
+    unauth_destructive_tool: "info",
     error_secret_pattern: "high",
     error_stack_trace: "info",
     tool_desc_invisible_unicode: "high",
@@ -173,7 +173,7 @@ test("OAuth broken metadata and missing PKCE S256 are medium; S256 is clean", ()
   assert.equal(ids(ok).includes("oauth_pkce_s256_missing"), false);
 });
 
-test("unauthenticated tools/list with destructiveHint is high", () => {
+test("unauthenticated tools/list with destructiveHint is info (private-only)", () => {
   const flags = scanTrustSignals({
     url: "https://mcp.example.com/mcp",
     httpStatus: 200,
