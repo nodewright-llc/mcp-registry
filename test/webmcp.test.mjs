@@ -21,6 +21,7 @@ async function browser({ legacy = true, modern = false, respond } = {}) {
   const oldTools = new Map();
   const newTools = new Map();
   const calls = [];
+  const encoded = [];
   const document = legacy ? { modelContext: { async registerTool(t) { oldTools.set(t.name, t); } } } : {};
   const window = modern ? { toolManager: { async registerTool(t) { newTools.set(t.name, t); } } } : {};
   const fetch = async (path, init) => {
@@ -29,10 +30,10 @@ async function browser({ legacy = true, modern = false, respond } = {}) {
     if (path === "/mcp") return mcp("registry result");
     return Response.json({ name: "com.example/bluebird", state: "up" });
   };
-  const context = { document, window, fetch, Set, Promise, Error, JSON, Object, Array };
+  const context = { document, window, fetch, encodeURIComponent: (value) => { encoded.push(value); return encodeURIComponent(value); }, Set, Promise, Error, JSON, Object, Array };
   vm.runInNewContext(WEBMCP_JS, context);
   await new Promise((resolve) => setImmediate(resolve));
-  return { oldTools, newTools, calls };
+  return { oldTools, newTools, calls, encoded };
 }
 
 test("home and status serve the WebMCP script; legal pages stay unchanged", async () => {
@@ -192,4 +193,90 @@ test("home and status HTML responses carry the Chrome origin trial token", { ski
     await handleStatusRequest(new Request(ORIGIN + "/status/webmcp.js"), env, undefined, { cache: null }),
   ];
   for (const r of others) assert.equal(r.headers.get("origin-trial"), null);
+});
+
+test("status lookup fetches a long suffixed slug unchanged", async () => {
+  const base = "bluebird-" + "a".repeat(191);
+  const longSlug = base + "-2";
+  assert.equal(base.length, 200);
+  assert.equal(longSlug.length, 202);
+  const b = await browser({
+    respond(path) {
+      if (path === "/status/api/" + base + ".json") return Response.json({ name: "first/owner", slug: base });
+      if (path === "/status/api/" + longSlug + ".json") return Response.json({ name: "second/owner", slug: longSlug });
+      return Response.json({ error: "not_found" }, { status: 404 });
+    },
+  });
+  const result = JSON.parse(await b.oldTools.get("get_server_status").execute({ name: longSlug }));
+  assert.equal(result.name, "second/owner");
+  assert.deepEqual(b.calls.map((c) => c.path), ["/status/api/" + longSlug + ".json"]);
+});
+
+test("status lookup encodes path segments and keeps special characters inside /status/api/", async () => {
+  const inputs = [
+    "../../health",
+    "..",
+    "bluebird/../../terms",
+    "bluebird/other",
+    "bluebird?next=https://example.com",
+    "bluebird#fragment",
+    "bluebird%2f..%2fhealth",
+    "https://example.com/outside",
+    "bluebird\\..\\terms",
+  ];
+  for (const name of inputs) {
+    const b = await browser({
+      respond(path) {
+        if (path.startsWith("/status/api/summary.json")) {
+          return Response.json({ servers: [{ name, slug: "bluebird-2" }], nextPage: null });
+        }
+        return Response.json({ error: "not_found" }, { status: 404 });
+      },
+    });
+    await assert.rejects(b.oldTools.get("get_server_status").execute({ name }), /No public status found/);
+    const detailCalls = b.calls.filter((c) => !c.path.startsWith("/status/api/summary.json"));
+    assert.ok(detailCalls.length >= 1, name);
+    assert.equal(detailCalls[detailCalls.length - 1].path, "/status/api/bluebird-2.json", name);
+    for (const c of b.calls) {
+      assert.equal(c.init.method, "GET");
+      assert.ok(c.path.startsWith("/status/api/"), c.path);
+      const url = new URL(c.path, ORIGIN);
+      assert.equal(url.origin, ORIGIN);
+      assert.ok(url.pathname.startsWith("/status/api/"), c.path);
+      assert.equal(url.hash, "");
+      if (!c.path.startsWith("/status/api/summary.json")) {
+        assert.equal(url.search, "");
+        assert.match(c.path, /^\/status\/api\/[a-z0-9][a-z0-9-]*\.json$/);
+      }
+    }
+    // Both generated and summary-provided slugs must pass through URL encoding.
+    assert.deepEqual(
+      b.encoded.map((value) => "/status/api/" + encodeURIComponent(value) + ".json"),
+      detailCalls.map((c) => c.path),
+      name,
+    );
+  }
+
+  const direct = await browser({ respond: () => Response.json({ name: "com.example/bluebird" }) });
+  await direct.oldTools.get("get_server_status").execute({ name: "com-example--bluebird" });
+  assert.deepEqual(direct.encoded, ["com-example--bluebird"]);
+});
+
+test("status lookup rejects a slugified input that resolves to a different server", async () => {
+  for (const name of ["\u9ce5", "COM.EXAMPLE/other", "Blue Bird"]) {
+    const b = await browser({
+      respond(path) {
+        if (path.startsWith("/status/api/summary.json")) return Response.json({ servers: [], nextPage: null });
+        return Response.json({ name: "com.example/other-server", state: "up" });
+      },
+    });
+    await assert.rejects(
+      b.oldTools.get("get_server_status").execute({ name }),
+      (err) => err.message.startsWith("No public status found for " + name + "."),
+    );
+  }
+
+  const exact = await browser({ respond: () => Response.json({ name: "Blue Bird", state: "up" }) });
+  const result = JSON.parse(await exact.oldTools.get("get_server_status").execute({ name: "Blue Bird" }));
+  assert.equal(result.name, "Blue Bird");
 });

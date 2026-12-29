@@ -64,14 +64,16 @@ const WEBMCP_JS = `(function webmcpClient() {
   }
 
   async function getStatus(name, options) {
-    const slug = slugify(name);
+    // Match status/src/slug.mjs isValidSlug: collision suffixes can make a slug up to 204 characters.
+    const directSlug = name.length <= 204 && /^[a-z0-9][a-z0-9-]*$/.test(name);
+    const slug = directSlug ? name : slugify(name);
     const reserved = new Set(["summary", "map", "provenance"]);
     let data = reserved.has(slug) ? null : await getJson("/status/api/" + encodeURIComponent(slug) + ".json", options);
-    if (data && (data.name === name || !name.includes("/"))) return JSON.stringify(data);
+    if (data && (directSlug || data.name === name)) return JSON.stringify(data);
 
     // Two registry names can produce the same slug; later ones get a suffix.
     // Also look across the public summary when the derived slug does not match.
-    if (name.includes("/")) {
+    if (!directSlug) {
       let page = 1;
       let pages = 0;
       while (page && pages < 10) {
