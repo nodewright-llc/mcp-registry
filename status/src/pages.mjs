@@ -9,6 +9,7 @@ import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { ADD_SERVER_URL, statusViewTabs } from "./map-page.mjs";
 import { STATE_LABEL } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
+import { isPinnedXAds, PINNED_X_ADS } from "./pinned.mjs";
 
 export function displayName(server) {
   return server.title && String(server.title).trim() ? String(server.title).trim() : server.name;
@@ -235,6 +236,7 @@ ${installBox(server.name)}`,
 
   const body = `<nav class="crumbs"><a href="/status">Status</a>${vendorCrumb} › ${esc(name)}</nav>
 <h1>${esc(heading)} MCP server status</h1>
+${isPinnedXAds(server) ? `<p><b>${esc(PINNED_X_ADS.label)}</b></p>` : ""}
 <p>${stateBadge(state, label)} <span class="muted">Last checked ${esc(relativeTime(lastChecked, nowMs))} from Cloudflare's network. Checked every ${esc(interval)}.</span></p>
 ${stateLine}
 <p class="muted">“Up” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
@@ -245,10 +247,10 @@ ${rows || `<tr><td colspan="12">No remote endpoints are tracked.</td></tr>`}
 </tbody></table></div>
 ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sparkline(daily)}</p>` : ""}
 ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
-<h2>Registry data</h2>
-<p class="muted">Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is.</p>
+<h2>${isPinnedXAds(server) ? "Pinned server data" : "Registry data"}</h2>
+<p class="muted">${isPinnedXAds(server) ? "Added by NodeWright from X public documentation." : "Publisher-supplied text from the official MCP Registry. Untrusted third-party data, shown as-is."}</p>
 <div class="scroll"><table class="kv"><tbody>
-<tr><th>Registry name</th><td><code>${esc(server.name)}</code></td></tr>
+<tr><th>${isPinnedXAds(server) ? "Name" : "Registry name"}</th><td><code>${esc(server.name)}</code></td></tr>
 <tr><th>Description</th><td>${esc(server.description ?? "n/a")}</td></tr>
 <tr><th>Publisher namespace</th><td>${esc(server.publisher ?? "n/a")}${server.official ? ` (official ${esc(vendors.map(vendorLabel).join(", "))} namespace)` : ""}</td></tr>
 <tr><th>Version</th><td>${esc(server.version ?? "n/a")}</td></tr>
@@ -256,7 +258,7 @@ ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
 <tr><th>Registry updated</th><td>${esc(server.registry_updated_at ?? "n/a")}</td></tr>
 </tbody></table></div>
 ${connect}
-${installBox(server.name)}
+${installBox(isPinnedXAds(server) ? null : server.name)}
 ${relatedHtml}`;
 
   const html = detailLayout(
@@ -454,7 +456,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
   // row at the next tr or the end of the section. Omit optional end tags
   // to keep the overview tables within the page budget.
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}${overviewBadge(s)}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td>`)
@@ -465,7 +467,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <header>
 <div class="title"><h1>Live MCP server status</h1>
 <a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a></div>
-<p>${n} remote MCP servers from the official MCP Registry, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} ${esc(coverageSentence(checkCoverage(visible, nowMs)))} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
+<p>${n} remote MCP servers from ${visible.some(isPinnedXAds) ? "the official MCP Registry and pinned entries" : "the official MCP Registry"}, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} ${esc(coverageSentence(checkCoverage(visible, nowMs)))} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
 </header>
 <ul class="metrics">
 <li>${stateBadge("up", "Up")} <b>${counts.up}</b></li>
@@ -623,16 +625,29 @@ ${installBox(null)}`;
   return { html, indexable };
 }
 
+// Put the overview badge on the cell itself to save space for pinned labels.
+function overviewBadge(server) {
+  const cls = server.state;
+  const known = ["up", "degraded", "down", "unknown", "blocked"].includes(cls);
+  if (!known) return "<td>" + stateBadge(cls, upLabel(cls, server.authHint));
+  return '<td class="s s-' + cls + '">' + esc(upLabel(cls, server.authHint));
+}
+
+function pinnedOverviewLabel(server) {
+  return isPinnedXAds(server) ? "<br><small>" + esc(PINNED_X_ADS.label) + "</small>" : "";
+}
+
 function breakingSection(servers) {
   const rows = servers.filter((s) => s.breakingChange).slice(0, 25);
   if (!rows.length) return "";
   return `<h2>Breaking tool-list changes</h2>
 <div class="scroll"><table><thead><tr><th>Server</th><th>Status</th></thead><tbody>${rows
-    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a></td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`)
+    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}</td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`)
     .join("")}</tbody></table></div>`;
 }
 
 function toolWatchSection(server, remotes, changes = []) {
+  if (isPinnedXAds(server)) return "";
   const watched = remotes.filter((r) => r.list_hash);
   if (!watched.length) {
     return `<h2>Tool list</h2>
@@ -674,7 +689,7 @@ export function renderAbout({ publicKey = null } = {}) {
 <h1>How NodeWright checks MCP servers</h1>
 <p class="muted">Change note, 17 December 2026. The previous text said response bodies were never read. That was true then. The tool-list read below is new, and this page describes it before those checks store anything.</p>
 <h2>What we check</h2>
-<p>We track remote MCP servers from the <a href="https://registry.modelcontextprotocol.io" rel="noopener">official MCP Registry</a>: vendors' own namespaces first, then other active servers with a public remote. We only contact the public <code>remotes[]</code> URLs that publishers list in the registry.</p>
+<p>We track remote MCP servers from the <a href="https://registry.modelcontextprotocol.io" rel="noopener">official MCP Registry</a>: vendors' own namespaces first, then other active servers with a public remote. We only contact the public <code>remotes[]</code> URLs that publishers list in the registry, plus X Ads MCP, which NodeWright pinned from X public documentation for uptime checks only.</p>
 <p>Each check is unauthenticated. We never send credentials, never follow redirects, and never call <code>tools/call</code>. The timeout is 4 seconds per request. Response bodies are capped at 256 KiB; anything larger is discarded and is not treated as a tool-list change.</p>
 <p>For streamable HTTP, the checker speaks MCP <code>2026-07-28</code> first: a stateless <code>server/discover</code>, then <code>tools/list</code>, with the protocol version and client capabilities in <code>_meta</code> and the <code>MCP-Protocol-Version</code> and <code>Mcp-Method</code> headers. If that is not a modern MCP response, it falls back to <code>initialize</code> with protocol <code>2025-06-18</code> and then <code>tools/list</code>. Old SSE endpoints are checked with a GET for reachability only; their bodies are not kept.</p>
 <p>When a remote answers 401 or 403, the checker also reads OAuth discovery metadata: <code>/.well-known/oauth-protected-resource</code> and <code>/.well-known/oauth-authorization-server</code> (at most two GETs). It checks that each document is JSON and that advertised endpoints are public HTTPS URLs. No test account is used. A missing document is not treated as a broken config. Invalid JSON or a non-HTTPS endpoint is shown as <b>Broken OAuth config</b>.</p>
