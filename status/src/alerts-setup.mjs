@@ -124,12 +124,6 @@ function sameOrigin(request) {
   return request.headers.get("sec-fetch-site") === "same-origin";
 }
 
-// Live mode only, unless ALERTS_STRIPE_TEST_MODE is exactly "on" (staging).
-function livemodeAllowed(env, livemode) {
-  if (livemode === true) return true;
-  return livemode === false && env?.ALERTS_STRIPE_TEST_MODE === "on";
-}
-
 async function setupReady(db) {
   try {
     const row = await db
@@ -166,7 +160,8 @@ export function teamStatusFor(subStatus) {
 // Applies a subscription event with one conditional upsert.
 // - A subscription that no longer has the Drift Alerts price loses access.
 // - An event older than the newest applied event is ignored.
-// - At the same event.created second, a canceled team stays canceled.
+// - At the same event.created second, inactive does not replace active unless the price changed.
+// - A canceled subscription stays canceled.
 // The WHERE clause on the conflict update makes concurrent deliveries safe.
 async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false } = {}) {
   const subId = typeof sub?.id === "string" ? sub.id : null;
@@ -174,7 +169,7 @@ async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false
   const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   const matches = subscriptionMatches(sub);
   if (!existing && !matches) return "other_product";
-  const status = !matches ? "inactive" : deleted ? "canceled" : teamStatusFor(sub.status);
+  const status = deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !matches ? "inactive" : teamStatusFor(sub.status);
   const nowIso = iso(nowMs);
   const res = await db
     .prepare(
@@ -185,11 +180,12 @@ async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false
         " stripe_customer_id = COALESCE(excluded.stripe_customer_id, alert_teams.stripe_customer_id)," +
         " stripe_event_created = excluded.stripe_event_created," +
         " canceled_at = CASE WHEN excluded.status = 'canceled' THEN COALESCE(alert_teams.canceled_at, ?4) ELSE NULL END" +
-        " WHERE (alert_teams.stripe_event_created IS NULL OR alert_teams.stripe_event_created < excluded.stripe_event_created" +
+        " WHERE (alert_teams.status <> 'canceled' OR excluded.status = 'canceled')" +
+        " AND (alert_teams.stripe_event_created IS NULL OR alert_teams.stripe_event_created < excluded.stripe_event_created" +
         " OR (alert_teams.stripe_event_created = excluded.stripe_event_created" +
-        " AND NOT (alert_teams.status = 'canceled' AND excluded.status <> 'canceled')))",
+        " AND NOT (alert_teams.status = 'active' AND excluded.status = 'inactive' AND ?6 = 1)))",
     )
-    .bind(subId, idOf(sub.customer), status, nowIso, eventCreated)
+    .bind(subId, idOf(sub.customer), status, nowIso, eventCreated, matches ? 1 : 0)
     .run();
   if (Number(res?.meta?.changes ?? 0) === 0) return "stale";
   if (!matches) return "product_removed";
@@ -225,8 +221,8 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
     return text("bad json", 400);
   }
   if (typeof event?.id !== "string" || typeof event?.type !== "string") return text("bad event", 400);
-  if (!livemodeAllowed(env, event.livemode)) {
-    // Test-mode events are acknowledged and ignored in live mode.
+  if (event.livemode !== true) {
+    // Only live-mode events are applied.
     return text("livemode ignored", 200);
   }
 
@@ -341,7 +337,7 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
     return { error: "This setup link could not be checked. Please try again later.", unavailable: true };
   }
   if (!session) return { error: "This setup link is not valid." };
-  if (!livemodeAllowed(env, session.livemode)) {
+  if (session.livemode !== true) {
     return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
   }
   const lines = session?.line_items?.data ?? [];
@@ -355,6 +351,7 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   const sub = session.subscription;
   const subId = idOf(sub);
   if (!subId) return { error: "This setup link is not for a subscription." };
+  if (!subscriptionMatches(sub)) return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
 
   let team = await db.prepare("SELECT * FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   if (!team) {
@@ -551,7 +548,30 @@ export async function deleteCanceledAlertTeams(db, nowMs) {
   return { deleted: Number(results?.[2]?.meta?.changes ?? 0) };
 }
 
+// Stripe retries webhooks for up to 3 days. Keep processed event ids for 30 days.
+async function pruneStripeEvents(db, nowMs) {
+  if (!db || !(await setupReady(db))) return 0;
+  const cutoff = iso(nowMs - 30 * 24 * 60 * 60_000);
+  let deleted = 0;
+  for (let i = 0; i < 20; i++) {
+    const res = await db
+      .prepare("DELETE FROM alert_stripe_events WHERE id IN (SELECT id FROM alert_stripe_events WHERE received_at < ? LIMIT 500)")
+      .bind(cutoff)
+      .run();
+    const n = Number(res?.meta?.changes ?? 0);
+    deleted += n;
+    if (n < 500) break;
+  }
+  return deleted;
+}
+
 export async function deleteCanceledAlertTeamsSafely(db, nowMs) {
+  try {
+    await pruneStripeEvents(db, nowMs);
+  } catch (err) {
+    console.error("mcp-status: alerts event pruning failed:", err instanceof Error ? err.name : "error");
+  }
+
   try {
     const result = await deleteCanceledAlertTeams(db, nowMs);
     if (result.deleted) console.log("mcp-status: alerts deleted canceled teams", result.deleted);

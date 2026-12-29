@@ -179,7 +179,7 @@ test("webhook is idempotent and ignores stale events", { skip }, async () => {
   assert.equal(teams(d)[0].canceled_at, canceledAt);
 });
 
-test("cancel keeps the first cancel time; reactivation clears it", { skip }, async () => {
+test("cancel keeps the first cancel time; the canceled subscription stays canceled", { skip }, async () => {
   const d = db();
   await postEvent(d, subEvent("customer.subscription.created"));
   await postEvent(d, subEvent("customer.subscription.deleted", { status: "canceled", created: Math.floor(T0 / 1000) + 10 }), { nowMs: T0 + 20_000 });
@@ -187,8 +187,8 @@ test("cancel keeps the first cancel time; reactivation clears it", { skip }, asy
   await postEvent(d, subEvent("customer.subscription.updated", { status: "canceled", created: Math.floor(T0 / 1000) + 20 }), { nowMs: T0 + 5 * DAY });
   assert.equal(teams(d)[0].canceled_at, first);
   await postEvent(d, subEvent("customer.subscription.updated", { status: "active", created: Math.floor(T0 / 1000) + 30 }), { nowMs: T0 + 6 * DAY });
-  assert.equal(teams(d)[0].status, "active");
-  assert.equal(teams(d)[0].canceled_at, null);
+  assert.equal(teams(d)[0].status, "canceled");
+  assert.equal(teams(d)[0].canceled_at, first);
 });
 
 test("checkout event links the session to its team", { skip }, async () => {

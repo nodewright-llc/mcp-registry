@@ -150,7 +150,7 @@ test("2: Stripe 404 is final and the event is recorded", { skip }, async () => {
   assert.equal(events(d), 1);
 });
 
-test("3: a $0 price on the Drift Alerts product does not create a team, and test mode is ignored unless allowed", { skip }, async () => {
+test("3: a $0 price on the Drift Alerts product does not create a team, and test mode is always ignored", { skip }, async () => {
   const d = db();
   const free = subEvent("customer.subscription.created", { price: "price_free_0", product: DRIFT_ALERTS_PRODUCT_ID });
   assert.equal(await (await postEvent(d, free)).text(), "other_product");
@@ -160,15 +160,15 @@ test("3: a $0 price on the Drift Alerts product does not create a team, and test
   const ev = subEvent("customer.subscription.created", { livemode: false });
   assert.equal(await (await postEvent(testMode, ev)).text(), "livemode ignored");
   assert.equal(teams(testMode).length, 0);
-  assert.equal(await (await postEvent(testMode, ev, { extraEnv: { ALERTS_STRIPE_TEST_MODE: "on" } })).text(), "created");
-  assert.equal(teams(testMode).length, 1);
+  assert.equal(await (await postEvent(testMode, ev, { extraEnv: { ALERTS_STRIPE_TEST_MODE: "on" } })).text(), "livemode ignored");
+  assert.equal(teams(testMode).length, 0);
 
   const claimDb = db();
   const productOnly = paidSession({ line_items: { data: [{ price: { id: "price_free_0", product: DRIFT_ALERTS_PRODUCT_ID } }] } });
   assert.equal((await claim(claimDb, productOnly)).res.status, 400);
   assert.equal((await claim(claimDb, paidSession({ livemode: false }))).res.status, 400);
   assert.equal(teams(claimDb).length, 0);
-  assert.equal((await claim(claimDb, paidSession({ livemode: false }), { ALERTS_STRIPE_TEST_MODE: "on" })).res.status, 200);
+  assert.equal((await claim(claimDb, paidSession({ livemode: false }), { ALERTS_STRIPE_TEST_MODE: "on" })).res.status, 400);
 });
 
 test("4: product switch revokes access, same-second cancel stays canceled, older events do not win", { skip }, async () => {
@@ -298,4 +298,81 @@ test("12: NaN tolerance fails closed, and oversized multibyte form bodies return
   const big = "destination=" + "é".repeat(140 * 1024);
   const res = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/manage", { method: "POST", body: big, headers: { "content-type": "application/x-www-form-urlencoded", origin: ORIGIN } }), env(d), {}, { now: () => T0 });
   assert.equal(res.status, 413);
+});
+
+test("r2 1: a subscription switched to another price and then canceled is deleted after 30 days", { skip }, async () => {
+  for (const type of ["customer.subscription.deleted", "customer.subscription.updated"]) {
+    const d = db();
+    await postEvent(d, subEvent("customer.subscription.created", { created: 1000 }));
+    await postEvent(d, subEvent("customer.subscription.updated", { price: "price_other", created: 1001 }));
+    assert.equal(teams(d)[0].status, "inactive");
+    await postEvent(d, subEvent(type, { status: "canceled", price: "price_other", created: 1002 }));
+    assert.equal(teams(d)[0].status, "canceled");
+    assert.equal(teams(d)[0].canceled_at, iso(T0));
+    assert.equal((await deleteCanceledAlertTeams(d, T0 + 29 * DAY)).deleted, 0);
+    assert.equal((await deleteCanceledAlertTeams(d, T0 + 31 * DAY)).deleted, 1);
+    assert.equal(teams(d).length, 0);
+  }
+});
+
+test("r2 2: claim requires the current subscription to have the Drift Alerts price", { skip }, async () => {
+  const d = db();
+  const session = paidSession();
+  session.subscription.items.data = [{ price: { id: "price_other", product: DRIFT_ALERTS_PRODUCT_ID } }];
+  const res = await claim(d, session);
+  assert.equal(res.res.status, 400);
+  assert.equal(res.manage, undefined);
+  assert.equal(teams(d).length, 0);
+  assert.equal((await claim(d, paidSession({ subscription: "sub_1" }))).res.status, 400);
+  assert.equal((await claim(d, paidSession())).res.status, 200);
+});
+
+test("r2 3: live mode is always required and the removed test-mode flag has no effect", { skip }, async () => {
+  const source = await (await import("node:fs/promises")).readFile(new URL("../status/src/alerts-setup.mjs", import.meta.url), "utf8");
+  assert.equal(source.includes("ALERTS_STRIPE_TEST_MODE"), false);
+  const d = db();
+  for (const livemode of [false, null, undefined]) {
+    const ev = subEvent("customer.subscription.created", { livemode: false });
+    ev.livemode = livemode;
+    assert.equal(await (await postEvent(d, ev, { extraEnv: { ALERTS_STRIPE_TEST_MODE: "on" } })).text(), "livemode ignored");
+    assert.equal((await claim(d, paidSession({ livemode }), { ALERTS_STRIPE_TEST_MODE: "on" })).res.status, 400);
+  }
+  assert.equal(teams(d).length, 0);
+  assert.equal(await (await postEvent(d, subEvent("customer.subscription.created"))).text(), "created");
+});
+
+test("r2 4: same-second inactive does not replace active unless the price changed; canceled is terminal per subscription", { skip }, async () => {
+  const d = db();
+  await postEvent(d, subEvent("customer.subscription.updated", { status: "active", created: 4000 }));
+  await postEvent(d, subEvent("customer.subscription.created", { status: "incomplete", created: 4000 }));
+  assert.equal(teams(d)[0].status, "active");
+
+  await postEvent(d, subEvent("customer.subscription.updated", { status: "past_due", created: 4001 }));
+  assert.equal(teams(d)[0].status, "inactive");
+  await postEvent(d, subEvent("customer.subscription.resumed", { status: "active", created: 4001 }));
+  assert.equal(teams(d)[0].status, "active");
+
+  await postEvent(d, subEvent("customer.subscription.updated", { status: "active", price: "price_other", created: 4001 }));
+  assert.equal(teams(d)[0].status, "inactive");
+
+  await postEvent(d, subEvent("customer.subscription.deleted", { status: "canceled", created: 4002 }));
+  assert.equal(teams(d)[0].status, "canceled");
+  for (const status of ["active", "past_due"]) {
+    await postEvent(d, subEvent("customer.subscription.updated", { status, created: 4003 }), { nowMs: T0 + DAY });
+    assert.equal(teams(d)[0].status, "canceled");
+    assert.equal(teams(d)[0].canceled_at, iso(T0));
+  }
+  await postEvent(d, subEvent("customer.subscription.created", { sub: "sub_2", status: "active", created: 4004 }));
+  assert.deepEqual(teams(d).map((t) => [t.stripe_subscription_id, t.status]), [["sub_1", "canceled"], ["sub_2", "active"]]);
+});
+
+test("r2 5: daily job prunes Stripe events older than 30 days in multiple batches", { skip }, async () => {
+  const { scheduled, DAILY_CRON } = await import("../status/src/cron.mjs");
+  const d = db();
+  const ins = d.raw.prepare("INSERT INTO alert_stripe_events (id, received_at) VALUES (?, ?)");
+  for (let i = 0; i < 1201; i++) ins.run("evt_old_" + i, iso(T0 - 31 * DAY));
+  ins.run("evt_boundary", iso(T0 - 30 * DAY));
+  ins.run("evt_recent", iso(T0 - 29 * DAY));
+  await scheduled({ cron: DAILY_CRON }, env(d), { now: () => T0 });
+  assert.deepEqual(d.raw.prepare("SELECT id FROM alert_stripe_events ORDER BY id").all().map((r) => r.id), ["evt_boundary", "evt_recent"]);
 });
