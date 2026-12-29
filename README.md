@@ -157,7 +157,7 @@ Each tool has a human-readable `title` for client directories. `search_servers` 
 2. `get_server` (Get an MCP server): inspect one exact server name. Version defaults to latest. The result includes the same `health`, `trust`, and `healthSummary` fields.
 3. `list_server_versions` (List MCP server versions): list published versions of one named server. The default is the 20 newest. The maximum is 100.
 4. `list_servers` (Browse MCP servers): browse the latest servers with no search query, in the registry's name order. Every argument is optional. See [Browsing with list_servers](#browsing-with-list_servers).
-5. `check_server_health` (Check MCP server health): live-check the remote endpoints one named server lists in the registry: is it up, how fast, and does it want OAuth. The official registry does not offer this. See [Live health checks](#live-health-checks-with-check_server_health).
+5. `check_server_health` (Check MCP server health): live-check the remote endpoints one named server lists in the registry: is it reachable, how fast, and does it want OAuth. The official registry does not offer this. See [Live health checks](#live-health-checks-with-check_server_health).
 
 ### Live health checks with check_server_health
 

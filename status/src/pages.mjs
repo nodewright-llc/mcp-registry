@@ -809,7 +809,7 @@ ${keyBlock}
 <h2>What the states mean</h2>
 <ul>
 <li><b>Reachable</b>: the endpoint answered, including an authentication challenge (401/403). It does not mean the server's tools work.</li>
-<li><b>Degraded</b>: one or two recent failures, a p50 latency over 3 seconds, or three answers in a row with an unexpected status (for example 404 or 405, or a redirect). An answer like 404 or 405 is never counted as down.</li>
+<li><b>Degraded</b>: one or two recent failures, a p50 latency over 3 seconds, or three answers in a row with an unexpected status (for example 404 or 405, or a redirect). An answer like 404 or 405 is never counted as not reachable.</li>
 <li><b>Not reachable</b>: our checker could not reach it at least 3 times in a row over at least 15 minutes, including a confirmation re-check. The cause may be the network between Cloudflare and the server.</li>
 <li><b>Unknown</b>: not checked yet, or our checker has not run recently.</li>
 </ul>
