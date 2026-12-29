@@ -186,3 +186,28 @@ test("/llms.txt supports HEAD and CORS preflight and rejects writes", async () =
     assert.equal(response.headers.get("allow"), "GET, HEAD, OPTIONS");
   }
 });
+
+test("/llms.txt describes search queries consistently with the privacy page", async () => {
+  const body = await content();
+  assert.doesNotMatch(body, /Search query text is not stored/i);
+  assert.ok(body.includes("New analytics records do not store search query text, but older analytics records may still include a masked search string until they expire. Search queries are sent to the official MCP Registry. Search queries and their results are kept in a cache for 5 minutes."));
+});
+
+test("/llms.txt rate limit matches MCP_RATE_LIMITER in wrangler.toml", async () => {
+  const body = await content();
+  const limiters = read("wrangler.toml").split(/^\s*\[\[ratelimits\]\]\s*$/m).slice(1);
+  const general = limiters
+    .map((block) => block.split(/^\s*\[\[(?!ratelimits)/m)[0])
+    .filter((block) => /^\s*name\s*=\s*"MCP_RATE_LIMITER"\s*$/m.test(block));
+  assert.equal(general.length, 1);
+  const simple = general[0].split(/^\s*\[ratelimits\.simple\]\s*$/m)[1];
+  assert.ok(simple, "MCP_RATE_LIMITER has a simple rate limit");
+  const limit = simple.match(/^\s*limit\s*=\s*(\d+)\s*$/m);
+  const period = simple.match(/^\s*period\s*=\s*(\d+)\s*$/m);
+  assert.ok(limit && period);
+  assert.equal(Number(period[1]), 60);
+
+  const published = body.match(/Rate limit: (\d+) requests per minute per client IP\./);
+  assert.ok(published, "published rate limit");
+  assert.equal(Number(published[1]), Number(limit[1]));
+});

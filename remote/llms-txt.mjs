@@ -11,7 +11,7 @@ Independent project by NodeWright LLC. Not affiliated with the Model Context Pro
 ## MCP endpoint
 
 - [NodeWright Registry](https://mcp.nodewright.com/): Finds MCP servers from the official registry and shows whether they are up.
-- [MCP endpoint](https://mcp.nodewright.com/mcp): Streamable HTTP (streamable-http), read-only. Rate limit: 600 requests per minute per client IP. Anonymous aggregate operational telemetry is recorded. Search query text is not stored.
+- [MCP endpoint](https://mcp.nodewright.com/mcp): Streamable HTTP (streamable-http), read-only. Rate limit: 600 requests per minute per client IP. Anonymous aggregate operational telemetry is recorded. New analytics records do not store search query text, but older analytics records may still include a masked search string until they expire. Search queries are sent to the official MCP Registry. Search queries and their results are kept in a cache for 5 minutes.
 - [Install instructions](https://github.com/nodewright-llc/mcp-registry/blob/main/README.md#install): One-click install of the hosted Streamable HTTP endpoint.
 
 ## Read-only tools
