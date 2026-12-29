@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { after } from "node:test";
 
 import { handleMcpHttp } from "../remote/http.mjs";
@@ -12,9 +13,8 @@ import { executeToolCall } from "../server.mjs";
 
 // Both caches use the same exported TTLs. A finished search result can be
 // built from the registry response cache just before that entry expires.
-const REGISTRY_CACHE_SECONDS = DEFAULT_EDGE_TTL_SECONDS + DEFAULT_MEMORY_TTL_SECONDS;
-const RESULT_CACHE_SECONDS = DEFAULT_EDGE_TTL_SECONDS + DEFAULT_MEMORY_TTL_SECONDS;
-const MAX_MINUTES = Math.ceil((REGISTRY_CACHE_SECONDS + RESULT_CACHE_SECONDS) / 60);
+const ENTRY_MINUTES = Math.ceil((DEFAULT_MEMORY_TTL_SECONDS + DEFAULT_EDGE_TTL_SECONDS) / 60);
+const MAX_MINUTES = Math.ceil(2 * (DEFAULT_MEMORY_TTL_SECONDS + DEFAULT_EDGE_TTL_SECONDS) / 60);
 
 async function page(path) {
   const response = await handleMcpHttp(new Request("https://mcp.nodewright.com" + path));
@@ -23,11 +23,12 @@ async function page(path) {
 }
 
 function publishedMinutes(body, path) {
-  const match = body.match(
-    /Search queries and their results can be reused from cache for up to about (\d+) minutes\./,
+  const entry = body.match(/Each search cache entry can be reused for up to about (\d+) minutes\./);
+  const result = body.match(
+    /Results built from cached registry data can be reused for up to about (\d+) minutes after that data was fetched\./,
   );
-  assert.ok(match, path + " states the maximum search cache reuse time");
-  return Number(match[1]);
+  assert.ok(entry && result, path + " states the single-entry and combined search cache reuse times");
+  return { entry: Number(entry[1]), result: Number(result[1]) };
 }
 
 test("llms.txt and privacy state the maximum search cache reuse time", async () => {
@@ -36,16 +37,29 @@ test("llms.txt and privacy state the maximum search cache reuse time", async () 
   }
   for (const path of ["/llms.txt", "/privacy"]) {
     const body = await page(path);
-    assert.equal(publishedMinutes(body, path), MAX_MINUTES, path);
+    assert.deepEqual(publishedMinutes(body, path), { entry: ENTRY_MINUTES, result: MAX_MINUTES }, path);
+    const expected =
+      `Each search cache entry can be reused for up to about ${ENTRY_MINUTES} minutes. ` +
+      `Results built from cached registry data can be reused for up to about ${MAX_MINUTES} minutes after that data was fetched. ` +
+      "The cache is kept in memory and in Cloudflare's edge cache.";
+    assert.ok(body.includes(expected), path);
+    assert.doesNotMatch(body, /can be reused from cache for up to about \d+ minutes/);
     assert.doesNotMatch(body, /5-minute search-results cache/);
     assert.doesNotMatch(body, /Search queries and their results are kept in a cache for 5 minutes/);
   }
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  assert.ok(readme.includes(`Each search cache entry can be reused for up to about ${ENTRY_MINUTES} minutes.`));
+  assert.ok(
+    readme.includes(
+      `Results built from cached registry data can be reused for up to about ${MAX_MINUTES} minutes after that data was fetched.`,
+    ),
+  );
 });
 
 test("search data is never reused beyond the published cache limit", async () => {
   const limits = [];
   for (const path of ["/llms.txt", "/privacy"]) {
-    limits.push(publishedMinutes(await page(path), path));
+    limits.push(publishedMinutes(await page(path), path).result);
   }
   const publishedBoundMs = Math.min(...limits) * 60 * 1000;
 
@@ -102,6 +116,7 @@ test("search data is never reused beyond the published cache limit", async () =>
     const text = outcome.result.content[0].text;
     const old = text.includes("example-old");
     if (old) {
+      assert.ok(atMs < MAX_MINUTES * 60 * 1000, "cached search data reused beyond the derived limit");
       assert.ok(
         atMs < publishedBoundMs,
         "cached search data reused at " + atMs / 1000 + "s, beyond published limit of " + publishedBoundMs / 1000 + "s",
@@ -136,7 +151,8 @@ test("search data is never reused beyond the published cache limit", async () =>
   const lastReuse = resultCreated + edgeMs + memoryMs - 2;
   assert.equal(await search(third, lastReuse, 12), true);
   assert.equal(upstreamCalls, 1);
-  assert.ok(lastReuse <= MAX_MINUTES * 60 * 1000);
+  // The observed worst case must match the derived bound, rounded up.
+  assert.equal(Math.ceil((lastReuse + 1) / 60000), MAX_MINUTES);
 
   // Once the bound is reached, the next searches must return fresh data.
   assert.equal(await search(third, MAX_MINUTES * 60 * 1000, 12), false);
