@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "server.mjs",
+    "bin/*.mjs",
+    "remote/worker.mjs",
+    "remote/node.mjs",
+    "status/worker.mjs",
+    "mcp-lock/bin/*.mjs",
+    "scripts/*.mjs",
+    "test/*.test.mjs"
+  ],
+  "project": [
+    "**/*.mjs"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "tags": [
+    "-knipignore"
+  ]
+}

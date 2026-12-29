@@ -31,6 +31,7 @@
   },
   "keywords": ["mcp", "model-context-protocol", "mcp-registry", "agent-plugin"],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "knip": "npx --yes knip"
   }
 }

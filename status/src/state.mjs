@@ -31,8 +31,6 @@ import {
   UNEXPECTED_DEGRADED_AFTER,
 } from "./config.mjs";
 
-export const STATES = ["up", "degraded", "down", "unknown", "blocked"];
-
 export function classify(result) {
   const hint = result?.authHint;
   const status = result?.httpStatus;
