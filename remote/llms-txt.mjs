@@ -10,7 +10,7 @@ Independent project by NodeWright LLC. Not affiliated with the Model Context Pro
 
 ## MCP endpoint
 
-- [NodeWright Registry](https://mcp.nodewright.com/): Finds MCP servers from the official registry and shows whether they are up.
+- [NodeWright Registry](https://mcp.nodewright.com/): Finds MCP servers from the official registry and shows whether they are reachable.
 - [MCP endpoint](https://mcp.nodewright.com/mcp): Streamable HTTP (streamable-http), read-only. Rate limit: 600 requests per minute per client IP. Anonymous aggregate operational telemetry is recorded. New analytics records do not store search query text, but older analytics records may still include a masked search string until they expire. Search queries are sent to the official MCP Registry. Each search cache entry can be reused for up to about 10 minutes. Results built from cached registry data can be reused for up to about 20 minutes after that data was fetched. The cache is kept in memory and in Cloudflare's edge cache. The cache keys include search query text.
 - [Install instructions](https://github.com/nodewright-llc/mcp-registry/blob/main/README.md#install): One-click install of the hosted Streamable HTTP endpoint.
 
@@ -26,8 +26,8 @@ Independent project by NodeWright LLC. Not affiliated with the Model Context Pro
 
 - [Live MCP server status](https://mcp.nodewright.com/status): Live uptime, latency, and tool-change tracking for remote MCP servers. Checked from Cloudflare.
 - [Pricing](https://mcp.nodewright.com/status/pricing): Prices for mcp-lock and the provenance feed.
-- [How NodeWright checks MCP servers](https://mcp.nodewright.com/status/about): Methodology for NodeWright's live MCP server status: what we check, what up and down mean, how often, our User-Agent, and how to opt out.
-- [Live MCP Ecosystem Map](https://mcp.nodewright.com/status/map): Interactive honeycomb map of monitored MCP servers, grouped by ecosystem category with live up, degraded, down and unknown status.
+- [How NodeWright checks MCP servers](https://mcp.nodewright.com/status/about): Methodology for NodeWright's live MCP server status: what we check, what reachable and not reachable mean, how often, our User-Agent, and how to opt out. Reachable: Answered a basic request, including sign-in responses. We don't call tools.
+- [Live MCP Ecosystem Map](https://mcp.nodewright.com/status/map): Interactive honeycomb map of monitored MCP servers, grouped by ecosystem category with live reachable, degraded, down and unknown status.
 
 ## Discovery
 
