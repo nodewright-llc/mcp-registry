@@ -5,7 +5,7 @@
 // the canonical URL without the query string, so query strings can't bust it.
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
-import { CACHE_TTL, DAILY_RETENTION_DAYS, MAX_INDEXABLE, ORIGIN, SUMMARY_MAX_PAGE_SIZE, SUMMARY_PAGE_SIZE, TIER_LABEL } from "./config.mjs";
+import { CACHE_TTL, DAILY_RETENTION_DAYS, ORIGIN, SUMMARY_MAX_PAGE_SIZE, SUMMARY_PAGE_SIZE, TIER_LABEL } from "./config.mjs";
 import {
   getDaily,
   getLastRun,
@@ -152,9 +152,10 @@ export function sitemapStatus(servers) {
     { loc: `${ORIGIN}/status/map`, lastmod: null },
     { loc: `${ORIGIN}/status/about`, lastmod: null },
     { loc: `${ORIGIN}/status/corrections`, lastmod: null },
+    { loc: `${ORIGIN}/status/pricing`, lastmod: null },
   ];
   const vendorKeys = new Set();
-  for (const s of servers.filter((x) => x.indexable && !x.opted_out).slice(0, MAX_INDEXABLE)) {
+  for (const s of servers.filter((x) => x.indexable && !x.opted_out)) {
     const lastmod = [s.lastChange, s.meta_updated_at, s.registry_updated_at].filter(Boolean).sort().pop() ?? null;
     urls.push({ loc: `${ORIGIN}/status/${s.slug}`, lastmod });
     for (const k of String(s.vendor_keys || "").split(",").filter(Boolean)) vendorKeys.add(k);
