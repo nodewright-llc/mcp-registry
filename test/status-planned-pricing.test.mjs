@@ -28,7 +28,7 @@ function tier(html, id) {
   return html.slice(start, end);
 }
 
-test("/status/pricing renders the three planned tiers with prices", { skip }, async () => {
+test("/status/pricing renders the three tiers with prices", { skip }, async () => {
   const { res, html } = await getPricing();
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type"), /text\/html/);
@@ -41,23 +41,44 @@ test("/status/pricing renders the three planned tiers with prices", { skip }, as
   const team = tier(html, "tier-team");
   assert.match(team, /\$49\/mo/);
   assert.match(team, /drift alerts/i);
-  assert.match(team, /private or custom server checks/i);
+  assert.match(team, /which tool changed and which fields changed/i);
   const vendor = tier(html, "tier-vendor");
   assert.match(vendor, /\$399\/mo/);
   assert.match(vendor, /provenance feed/i);
   assert.match(vendor, /webhook/i);
 });
 
-test("planned pricing says upfront that paid tiers are planned and billing is not live", { skip }, async () => {
+test("pricing says upfront that Team early access is open and Vendor / API is still planned", { skip }, async () => {
   const { html } = await getPricing();
   const h1 = html.indexOf("<h1");
   const firstTier = html.indexOf('id="tier-free"');
   const intro = html.slice(h1, firstTier);
-  assert.match(intro, /planned/i);
-  assert.match(intro, /billing is not live yet/i);
-  assert.match(tier(html, "tier-team"), /Planned, billing not live yet/);
+  assert.match(intro, /early access/i);
+  assert.match(intro, /Vendor \/ API is still planned/i);
+  assert.doesNotMatch(html, /billing is not live yet\. There is no checkout|no checkout and no payment on this site/i);
+  const team = tier(html, "tier-team");
+  assert.match(team, /Early access/);
+  assert.doesNotMatch(team, /Planned, billing not live yet/);
   assert.match(tier(html, "tier-vendor"), /Planned, billing not live yet/);
-  assert.doesNotMatch(html, /stripe|<form|href="[^"]*(checkout|buy|subscribe)/i);
+});
+
+test("Team tier sells early access through the exact live Stripe link, with the email option and no form", { skip }, async () => {
+  const { html } = await getPricing();
+  const team = tier(html, "tier-team");
+  assert.ok(team.includes('<a class="drift-buy" href="https://buy.stripe.com/3cIfZgby55HU1qz90df7i02">'), "exact Stripe URL");
+  assert.ok(team.includes('href="mailto:support@nodewright.com?subject=Team%20Drift%20Alerts%20early%20access"'), "mailto option");
+  assert.match(team, /early-access subscription/i);
+  assert.match(team, /alerts are rolling out/i);
+  assert.match(team, /cancel anytime/i);
+  assert.match(team, /billed \$49 a month starting today/i);
+  assert.doesNotMatch(html, /<form|<input/i);
+  // Only the Team tier links to checkout. Free and Vendor / API have no payment link.
+  assert.equal(html.split("buy.stripe.com").length - 1, 1, "one Stripe link on the page");
+  for (const id of ["tier-free", "tier-vendor"]) assert.doesNotMatch(tier(html, id), /stripe|checkout|buy\./i, id + " has no checkout");
+  const css = [...html.matchAll(/\.tier \.(?:drift-buy|drift-mail|early)[^{]*\{([^}]*)\}/g)].map((m) => m[1]).join("\n");
+  assert.ok(css.length > 0);
+  for (const m of css.matchAll(/border-radius:\s*([^;}]+)/g)) assert.equal(m[1].trim(), "4px");
+  assert.doesNotMatch(team, /class="[^"]*(pill|badge|chip)/);
 });
 
 test("each tier names a limit or downside, and copy avoids hype, urgency and dashes", { skip }, async () => {

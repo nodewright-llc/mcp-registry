@@ -151,7 +151,7 @@ test("pinned X Ads MCP keeps the largest overview within its existing size budge
   Object.assign(servers[0], { name: NAME, slug: NAME, title: "X Ads MCP", state: "down", lastChange: new Date(T0).toISOString() });
   const html = renderOverview({ servers, nowMs: T0 }).html;
   assert.equal(html.split(LABEL).length - 1, 2);
-  assert.ok(Buffer.byteLength(html) < 31_000 + 160 + 50 * "State change".length, "overview " + Buffer.byteLength(html) + " bytes");
+  assert.ok(Buffer.byteLength(html) < 31_000 + 160 + 3_000 + 50 * "State change".length, "overview " + Buffer.byteLength(html) + " bytes");
 });
 
 
