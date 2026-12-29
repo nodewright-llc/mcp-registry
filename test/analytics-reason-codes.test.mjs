@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { handleMcpHttp } from "../remote/http.mjs";
 import { createAnalytics } from "../remote/analytics.mjs";
 
 const ALLOWED = new Set([
   "ok", "zero_results", "missing_field", "invalid_type", "invalid_length", "invalid_value",
-  "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found",
+  "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "upstream_inconsistent_exact_match", "version_not_found",
   "fallback_failed", "registry_404", "registry_http_error", "registry_timeout", "registry_error",
   "cancelled", "internal_error", "deadline",
 ]);
@@ -151,6 +152,59 @@ test("a 404 from a search or list endpoint is recorded separately from a name lo
       assert.equal(result.isError, true);
       assert.equal(points[0].blobs[2], "not_found");
       assert.equal(points[0].blobs[4], "registry_404");
+    });
+  }
+});
+
+test("a direct 404 is inconsistent upstream data when fallback search returns the exact full name", async () => {
+  const full = "com.example/moonbridge";
+  for (const tool of ["get_server", "list_server_versions", "check_server_health"]) {
+    await run((url) => {
+      if (url.pathname.endsWith("/servers")) return Response.json({ servers: [item(full)], metadata: {} });
+      return Response.json({ detail: "Server not found" }, { status: 404 });
+    }, async ({ http, points }) => {
+      const result = await http(tool, { name: full });
+      assert.equal(result.isError, true);
+      const expected = "Server not found: " + full + (tool === "list_server_versions" ? "" : " (version latest)") +
+        ". Did you mean: " + full + "? Use the full registry name with get_server.";
+      assert.ok(result.content[0].text.endsWith(expected), result.content[0].text);
+      assert.equal(points[0].blobs[2], "not_found");
+      assert.equal(points[0].blobs[4], "upstream_inconsistent_exact_match");
+      assert.equal(JSON.stringify(points).includes("moonbridge"), false);
+    });
+  }
+});
+
+test("every reason-code documentation row is a complete table row", async () => {
+  const { REASON_CODES } = await import("../remote/analytics.mjs");
+  const doc = readFileSync(new URL("../docs/analytics.md", import.meta.url), "utf8");
+  for (const code of REASON_CODES) {
+    const row = doc.split("\n").find((line) => line.startsWith("| ") && line.split("|")[1].includes("`" + code + "`"));
+    assert.ok(row, "missing docs row for " + code);
+    assert.match(row, /^\| .* \| .* \|$/, "malformed docs row for " + code);
+  }
+});
+
+test("encoded names are not inconsistent unless the decoded full name itself returned 404", async () => {
+  const full = "com.example/moonbridge";
+  const encoded = "com.example%2Fmoonbridge";
+  const cases = [
+    { names: [full, "com.example/Moonbridge"], more: false, args: { name: encoded }, reason: "ambiguous_name" },
+    { names: [full], more: true, args: { name: encoded }, reason: "ambiguous_name" },
+    { names: [full], more: true, args: { name: encoded, version: "9" }, reason: "ambiguous_name" },
+    { names: [full], more: false, args: { name: encoded }, reason: "upstream_inconsistent_exact_match" },
+    { names: [full], more: false, args: { name: full, version: "9" }, reason: "version_not_found" },
+  ];
+  for (const c of cases) {
+    await run((url) => {
+      if (url.pathname.endsWith("/servers")) {
+        return Response.json({ servers: c.names.map(item), metadata: c.more ? { nextCursor: "next" } : {} });
+      }
+      return Response.json({ detail: "Server not found" }, { status: 404 });
+    }, async ({ http, points }) => {
+      const result = await http("get_server", c.args);
+      assert.equal(result.isError, true);
+      assert.equal(points[0].blobs[4], c.reason);
     });
   }
 });
