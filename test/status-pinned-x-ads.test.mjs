@@ -162,3 +162,98 @@ test("overview and About page distinguish the pinned server from registry entrie
   assert.match(normal, /from the official MCP Registry, checked/);
   assert.match(renderAbout().html, /plus X Ads MCP, which NodeWright pinned from X public documentation for uptime checks only/);
 });
+
+async function probeMocked(db, respond) {
+  const { watchRemotes } = await import("../status/src/tool-watch.mjs");
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
+    calls.push({
+      url: String(input instanceof Request ? input.url : input),
+      headers,
+      credentials: init.credentials,
+      body: init.body ? JSON.parse(init.body) : null,
+    });
+    return respond(init.body ? JSON.parse(init.body) : null);
+  };
+  try {
+    await runProbeCycle(db, { now: () => T0, canaries: [], probe: watchRemotes });
+  } finally {
+    globalThis.fetch = original;
+  }
+  return calls;
+}
+
+function assertNoCredentialsOrTools(calls) {
+  assert.ok(calls.length > 0);
+  for (const c of calls) {
+    assert.equal(new URL(c.url).hostname, "ads-api.x.com");
+    assert.equal(new URL(c.url).username, "");
+    assert.equal(new URL(c.url).password, "");
+    for (const key of c.headers.keys()) {
+      assert.doesNotMatch(key, /^(authorization|proxy-authorization|cookie|x-api-key|api-key|x-auth-token|x-access-token)$/i);
+    }
+    assert.equal(c.credentials, undefined);
+    assert.notEqual(c.body?.method, "tools/list");
+    assert.notEqual(c.headers.get("mcp-method"), "tools/list");
+  }
+}
+
+function openMcpResponse(body) {
+  const result = body?.method === "tools/list"
+    ? { resultType: "complete", tools: [{ name: "example_tool", inputSchema: { type: "object" } }], ttlMs: 1000, cacheScope: "public" }
+    : { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } };
+  return new Response(JSON.stringify({ jsonrpc: "2.0", id: body?.id, result }), {
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function seedOwner(db, name, url) {
+  const now = new Date(T0).toISOString();
+  db.raw.prepare("INSERT INTO servers (name, slug, tier, added_at) VALUES (?, ?, 3, ?)").run(name, name.replace(/W+/g, "-"), now);
+  db.raw.prepare("INSERT INTO remotes (server_name, url, transport, host, next_check_at) VALUES (?, ?, 'streamable-http', ?, ?)").run(name, url, new URL(url.trim()).hostname, now);
+}
+
+for (const url of [URL_X, URL_X + "/", "HTTPS://ADS-API.X.COM:443/mcp/", "https://ads-api.x.com/mcp#fragment"]) {
+  test("reused owner of pinned X Ads URL is uptime only: " + url, { skip }, async () => {
+    const db = fresh();
+    seedOwner(db, "com.example/existing", url);
+    await run(db);
+    assert.deepEqual(rows(db, "SELECT server_name FROM remotes"), [{ server_name: "com.example/existing" }]);
+    const calls = await probeMocked(db, openMcpResponse);
+    assert.deepEqual(rows(db, "SELECT server_name, list_hash, tools_checked_at FROM remotes"), [
+      { server_name: "com.example/existing", list_hash: null, tools_checked_at: null },
+    ]);
+    assertNoCredentialsOrTools(calls);
+    const checks = rows(db, "SELECT list_hash FROM checks");
+    assert.ok(checks.length > 0);
+    for (const check of checks) assert.equal(check.list_hash, null);
+  });
+}
+
+test("a different endpoint on the same host still tracks tools", { skip }, async () => {
+  const db = fresh();
+  seedOwner(db, "com.example/other", "https://ads-api.x.com/other");
+  const calls = await probeMocked(db, openMcpResponse);
+  assert.ok(calls.some((c) => c.body?.method === "tools/list"));
+  assert.ok(rows(db, "SELECT list_hash FROM remotes")[0].list_hash);
+});
+
+const pinnedOutcomes = [
+  { name: "HTTP 429", expected: "unknown", respond: () => new Response("", { status: 429 }) },
+  { name: "HTTP 502", expected: "degraded", respond: () => new Response("", { status: 502 }) },
+  { name: "timeout", expected: "degraded", respond: () => { throw new DOMException("The operation timed out", "TimeoutError"); } },
+  { name: "HTTP 200 with ok false", expected: "unknown", respond: () => new Response(JSON.stringify({ ok: false }), { status: 200, headers: { "Content-Type": "application/json" } }) },
+  { name: "HTTP 200 with non-JSON", expected: "unknown", respond: () => new Response("not json", { status: 200, headers: { "Content-Type": "text/plain" } }) },
+];
+
+for (const outcome of pinnedOutcomes) {
+  test("pinned X Ads MCP maps " + outcome.name + " to " + outcome.expected + " without credentials or tools/list", { skip }, async () => {
+    const db = fresh();
+    await run(db);
+    const calls = await probeMocked(db, outcome.respond);
+    assertNoCredentialsOrTools(calls);
+    assert.deepEqual(rows(db, "SELECT state, list_hash FROM remotes"), [{ state: outcome.expected, list_hash: null }]);
+  });
+}

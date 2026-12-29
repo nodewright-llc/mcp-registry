@@ -10,3 +10,18 @@ export const PINNED_X_ADS = Object.freeze({
 export function isPinnedXAds(server) {
   return server?.name === PINNED_X_ADS.name;
 }
+
+// Cross-name remote identity: lowercase scheme/host, strip a non-root trailing slash.
+export function remoteDedupKey(url) {
+  try {
+    const parsed = new URL(String(url).trim());
+    const path = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
+    return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`;
+  } catch {
+    return String(url ?? "").trim().toLowerCase();
+  }
+}
+
+export function isUptimeOnlyRemote(remote) {
+  return remote.server_name === PINNED_X_ADS.name || remoteDedupKey(remote.url) === remoteDedupKey(PINNED_X_ADS.url);
+}
