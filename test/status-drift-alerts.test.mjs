@@ -185,8 +185,7 @@ test("terms page describes the paid plan, and both checkout buttons link to that
   assert.match(paid, /starting at checkout/i);
   assert.match(paid, /alerts are not sending yet/i);
   assert.match(paid, /cancel anytime/i);
-  assert.match(paid, /To cancel, email <a href="mailto:support@nodewright.com">support@nodewright.com<\/a>/);
-  assert.match(paid, /you can send a refund request to <a href="mailto:support@nodewright.com">support@nodewright.com<\/a>/);
+  assert.match(paid, /To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com<\/a>/);
   assert.doesNotMatch(paid, /\u2013|\u2014|&ndash;|&mdash;|full refund|guarantee/i);
 
   const pricing = renderPricing();
