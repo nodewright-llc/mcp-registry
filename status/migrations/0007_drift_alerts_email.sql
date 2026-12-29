@@ -14,3 +14,4 @@ ALTER TABLE alert_teams ADD COLUMN email_confirm_expires_at TEXT;
 ALTER TABLE alert_teams ADD COLUMN email_confirm_day TEXT;
 ALTER TABLE alert_teams ADD COLUMN email_confirm_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE alert_outbox ADD COLUMN channel TEXT;
+ALTER TABLE alert_teams ADD COLUMN unsubscribe_token_hash_alt TEXT;

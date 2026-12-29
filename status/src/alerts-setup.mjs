@@ -601,7 +601,10 @@ async function handleManage(db, env, form, nowMs) {
     if (team.channel !== "slack" || !team.destination_enc) {
       return renderManage(db, team, token, { message: "Save a destination first.", status: 400 });
     }
-    await db.prepare("UPDATE alert_teams SET destination_verified_at = ? WHERE id = ? AND destination_verified_at IS NULL").bind(iso(nowMs), team.id).run();
+    await db
+      .prepare("UPDATE alert_teams SET destination_verified_at = ? WHERE id = ? AND destination_verified_at IS NULL AND channel = 'slack' AND destination_enc = ?")
+      .bind(iso(nowMs), team.id, team.destination_enc)
+      .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
     return renderManage(db, fresh, token, { message: "Destination confirmed." });
   }
@@ -627,10 +630,10 @@ async function handleManage(db, env, form, nowMs) {
         "UPDATE alert_teams SET email_confirm_token_hash = ?, email_confirm_expires_at = ?," +
           " email_confirm_count = CASE WHEN email_confirm_day = ? THEN email_confirm_count + 1 ELSE 1 END," +
           " email_confirm_day = ?" +
-          " WHERE id = ? AND channel = 'email' AND destination_verified_at IS NULL" +
+          " WHERE id = ? AND channel = 'email' AND destination_enc = ? AND destination_verified_at IS NULL" +
           " AND (email_confirm_day IS NULL OR email_confirm_day <> ? OR email_confirm_count < ?)",
       )
-      .bind(confirmHash, expiresAt, dayKey, dayKey, team.id, dayKey, MAX_CONFIRM_EMAILS_PER_DAY)
+      .bind(confirmHash, expiresAt, dayKey, dayKey, team.id, team.destination_enc, dayKey, MAX_CONFIRM_EMAILS_PER_DAY)
       .run();
     if (Number(upd?.meta?.changes ?? 0) !== 1) {
       return renderManage(db, team, token, {
@@ -681,7 +684,11 @@ async function handleManage(db, env, form, nowMs) {
 
 async function teamByUnsubToken(db, token) {
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{40,50}$/.test(token)) return null;
-  return db.prepare("SELECT id, unsubscribed_at FROM alert_teams WHERE unsubscribe_token_hash = ?").bind(await sha256Hex(token)).first();
+  const hash = await sha256Hex(token);
+  return db
+    .prepare("SELECT id, unsubscribed_at FROM alert_teams WHERE unsubscribe_token_hash = ? OR unsubscribe_token_hash_alt = ?")
+    .bind(hash, hash)
+    .first();
 }
 
 async function teamByConfirmToken(db, token) {
@@ -964,13 +971,16 @@ export async function handleAlertsRequest(request, env, options = {}) {
       return confirmPage("", "This confirmation link has expired. Send a new confirmation email from your setup page.", false, 400);
     }
     const tokenHash = await sha256Hex(token);
-    await db
+    const done = await db
       .prepare(
         "UPDATE alert_teams SET destination_verified_at = ?, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL" +
           " WHERE id = ? AND email_confirm_token_hash = ? AND channel = 'email' AND destination_verified_at IS NULL",
       )
       .bind(iso(nowMs), team.id, tokenHash)
       .run();
+    if (Number(done?.meta?.changes ?? 0) !== 1) {
+      return confirmPage("", "This confirmation link is not valid.", false, 400);
+    }
     return confirmPage("", "Email destination confirmed.", false);
   }
 

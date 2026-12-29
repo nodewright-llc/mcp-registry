@@ -225,17 +225,38 @@ async function deliverSlack(destination, message, { fetchImpl, unsubscribeUrl })
     if (body.trim() === "ok") return { ok: true };
     return { ok: false, permanent: false, error: "soft_error" };
   }
+  // Slack names the failure in the plain text body. Only a removed, revoked,
+  // disabled or archived webhook pauses the destination. Any other 4xx, such
+  // as invalid_payload, drops this batch without pausing the team.
+  let body = "";
   try {
-    await res.body?.cancel?.();
+    if (typeof res.text === "function") {
+      body = (await res.text()).trim();
+    } else {
+      await res.body?.cancel?.();
+    }
   } catch {
-    // Best effort: frees the connection.
+    body = "";
   }
   const retryable = res.status === 408 || res.status === 429 || res.status >= 500 || (res.status >= 300 && res.status < 400);
   let retryAfterMs = null;
   const ra = Number(res.headers?.get?.("retry-after"));
   if (Number.isFinite(ra) && ra > 0) retryAfterMs = Math.min(ra, 6 * 3600) * 1000;
-  return { ok: false, permanent: !retryable, error: "http_" + res.status, retryAfterMs };
+  const permanent = !retryable;
+  const deadHook = permanent && DEAD_SLACK_HOOK_ERRORS.has(body);
+  return { ok: false, permanent, pause: deadHook, error: "http_" + res.status, retryAfterMs };
 }
+
+const DEAD_SLACK_HOOK_ERRORS = new Set([
+  "no_service",
+  "no_service_id",
+  "no_active_hooks",
+  "invalid_token",
+  "no_team",
+  "team_disabled",
+  "channel_is_archived",
+  "action_prohibited",
+]);
 
 // --- Email (Cloudflare Email Service binding) -------------------------------
 
@@ -777,9 +798,16 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         const freshToken = randomBase64UrlToken();
         const freshHash = await sha256Hex(freshToken);
         const freshEnc = await encryptDestination(env?.ALERTS_SECRET_KEY, team.id + ":unsub", freshToken);
+        // Keep an existing hash valid: the link shown once at claim stays
+        // usable, and the new token's hash goes in unsubscribe_token_hash_alt.
         const up = await db
-          .prepare("UPDATE alert_teams SET unsubscribe_token_hash = ?, unsubscribe_token_enc = ? WHERE id = ? AND unsubscribe_token_enc IS NULL")
-          .bind(freshHash, freshEnc, team.id)
+          .prepare(
+            "UPDATE alert_teams SET unsubscribe_token_enc = ?," +
+              " unsubscribe_token_hash_alt = CASE WHEN unsubscribe_token_hash IS NULL THEN unsubscribe_token_hash_alt ELSE ? END," +
+              " unsubscribe_token_hash = COALESCE(unsubscribe_token_hash, ?)" +
+              " WHERE id = ? AND unsubscribe_token_enc IS NULL",
+          )
+          .bind(freshEnc, freshHash, freshHash, team.id)
           .run();
         if (Number(up?.meta?.changes ?? 0) === 1) {
           unsubEnc = freshEnc;
@@ -864,11 +892,15 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
               " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
           )
           .bind(error, claimId, idList),
-        db
-          .prepare(
-            "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = ? WHERE id = ? AND destination_enc = ?",
-          )
-          .bind(nowIso, error, team.id, team.destination_enc),
+        ...(result?.pause === false
+          ? []
+          : [
+              db
+                .prepare(
+                  "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = ? WHERE id = ? AND destination_enc = ?",
+                )
+                .bind(nowIso, error, team.id, team.destination_enc),
+            ]),
       ]);
     } else {
       const retryAfter = result?.retryAfterMs ?? null;
