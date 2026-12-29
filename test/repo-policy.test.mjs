@@ -53,12 +53,13 @@ test("protected paths fail without approval and pass with approval for the curre
     "status/migrations/0005_new.sql",
     ".github/workflows/ci.yml",
     "scripts/protected-files.txt",
+    "status/src/pages.mjs",
   ]) {
     assert.equal(decide([path], "", head, patterns).ok, false, path);
     const body = "Protected files OK'd by Ryan on " + head + ": " + path;
     assert.equal(decide([path], body, head, patterns).ok, true, path);
   }
-  const others = ["README.md", "test/landing.test.mjs", "status/src/routes.mjs", "status/src/pages.mjs"];
+  const others = ["README.md", "test/landing.test.mjs", "status/src/routes.mjs"];
   assert.equal(decide(others, "", head, patterns).ok, true);
   assert.equal(decide(["status/migrations-notes.md"], "", head, patterns).ok, true);
 });
