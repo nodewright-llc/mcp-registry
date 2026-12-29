@@ -565,6 +565,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
             server_name: OWN_SERVER_NAME, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
           })))));
           ownInserted = 1;
+          remoteTotal += remotes.length;
         }
       }
     } catch {
@@ -576,7 +577,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   let pinnedInserted = 0;
   if (pinXAds && !trackedNames.has(PINNED_X_ADS.name)
       && !trackedUrls.has(remoteDedupKey(PINNED_X_ADS.url))
-      && remoteTotal + ownInserted < MAX_TRACKED_REMOTES) {
+      && remoteTotal < MAX_TRACKED_REMOTES) {
     const slug = assignSlugs([PINNED_X_ADS.name], takenSlugs).get(PINNED_X_ADS.name);
     statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
       name: PINNED_X_ADS.name,

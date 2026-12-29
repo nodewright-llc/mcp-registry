@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { discoverServers } from "../status/src/daily.mjs";
 import { DUE_SQL, runProbeCycle } from "../status/src/scheduler.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
-import { renderOverview } from "../status/src/pages.mjs";
+import { renderAbout, renderOverview } from "../status/src/pages.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 
 const sqlite = await loadSqlite();
@@ -152,4 +152,13 @@ test("pinned X Ads MCP keeps the largest overview within its existing size budge
   const html = renderOverview({ servers, nowMs: T0 }).html;
   assert.equal(html.split(LABEL).length - 1, 2);
   assert.ok(Buffer.byteLength(html) < 31_000 + 160 + 50 * "State change".length, "overview " + Buffer.byteLength(html) + " bytes");
+});
+
+
+test("overview and About page distinguish the pinned server from registry entries", () => {
+  const html = renderOverview({ servers: [{ name: NAME, slug: NAME, title: "X Ads MCP", state: "up" }], nowMs: T0 }).html;
+  assert.match(html, /from the official MCP Registry and pinned entries/);
+  const normal = renderOverview({ servers: [], nowMs: T0 }).html;
+  assert.match(normal, /from the official MCP Registry, checked/);
+  assert.match(renderAbout().html, /plus X Ads MCP, which NodeWright pinned from X public documentation for uptime checks only/);
 });
