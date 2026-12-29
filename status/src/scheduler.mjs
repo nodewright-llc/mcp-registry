@@ -133,24 +133,6 @@ LIMIT ?2`;
 export const TOOL_VALUE_BUDGET = 1_000_000;
 export const TOOL_BATCH_BUDGET = 1_500_000;
 
-const UPDATE_COLUMNS = [
-  "state",
-  "consecutive_failures",
-  "consecutive_successes",
-  "consecutive_unexpected",
-  "first_failure_at",
-  "first_checked_at",
-  "last_checked_at",
-  "last_ok_at",
-  "last_state_change_at",
-  "last_http_status",
-  "last_latency_ms",
-  "last_auth_hint",
-  "recent_latencies",
-  "next_check_at",
-  "backoff_until",
-];
-
 export const LEASE_MS = 5 * 60 * 1000;
 
 export const CLAIM_REMOTE_SQL = `UPDATE remotes SET next_check_at = ?
@@ -190,17 +172,11 @@ export const UPDATE_REMOTES_SQL = `UPDATE remotes SET
   backoff_until = ?
 WHERE ${STALE_GUARD_SQL}`;
 
-// Kept as the status-only update. Tool hash and JSON move in Batch 2.
-export const UPDATE_REMOTES_READ_SQL = UPDATE_REMOTES_SQL;
-
 export const INSERT_CHECK_IF_APPLIED_LEGACY_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok)
 SELECT ?, ?, ?, ?, ?, ? WHERE changes() = 1`;
 
 export const INSERT_CHECK_IF_APPLIED_SQL = `INSERT OR IGNORE INTO checks (remote_id, checked_at, auth_hint, http_status, latency_ms, ok, spec_version, tool_count, list_hash)
 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() = 1`;
-
-export const INSERT_CHECKS_LEGACY_SQL = INSERT_CHECK_IF_APPLIED_LEGACY_SQL;
-export const INSERT_CHECKS_SQL = INSERT_CHECK_IF_APPLIED_SQL;
 
 export const UPDATE_TOOL_STATE_SQL = `UPDATE remotes SET
   spec_version = ?, tool_count = ?, list_hash = ?, tools_json = ?, tools_checked_at = ?

@@ -453,17 +453,6 @@ test("mcp-lock bin, action.yml, and README follow safety and copy rules", () => 
 
 // ---- Round 2 shift-left regressions ----
 
-async function startRawApi(handler) {
-  const seenRequests = [];
-  const server = createServer((req, res) => {
-    seenRequests.push(req.url);
-    handler(req, res);
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const { port } = server.address();
-  return { baseUrl: `http://127.0.0.1:${port}`, seenRequests, close: () => new Promise((r) => server.close(r)) };
-}
-
 function writePinnedLock(dir, name, api, entry) {
   writeFileSync(
     join(dir, name),
