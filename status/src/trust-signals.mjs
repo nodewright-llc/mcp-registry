@@ -35,8 +35,12 @@ export const PRIVATE_ONLY_RULES = Object.freeze(new Set([
   "unauth_destructive_tool",
 ]));
 
+function isKnownRule(ruleId) {
+  return typeof ruleId === "string" && Object.hasOwn(RULES, ruleId);
+}
+
 export function isPublicRule(ruleId) {
-  return Boolean(RULES[ruleId]) && !PRIVATE_ONLY_RULES.has(ruleId);
+  return isKnownRule(ruleId) && !PRIVATE_ONLY_RULES.has(ruleId);
 }
 
 export function publicFlags(flags, allowPublic = SECURITY_SIGNALS_PUBLIC) {
@@ -124,7 +128,7 @@ export function registrableDomain(host) {
 }
 
 function add(flags, ruleId) {
-  if (!RULES[ruleId] || flags.some((row) => row.rule_id === ruleId)) return;
+  if (!isKnownRule(ruleId) || flags.some((row) => row.rule_id === ruleId)) return;
   flags.push({ rule_id: ruleId, severity: RULES[ruleId] });
 }
 
@@ -303,7 +307,7 @@ export function compactFlags(flags) {
   const byId = new Map();
   for (const row of Array.isArray(flags) ? flags : []) {
     const ruleId = row?.rule_id;
-    if (!RULES[ruleId]) continue;
+    if (!isKnownRule(ruleId)) continue;
     byId.set(ruleId, { rule_id: ruleId, severity: RULES[ruleId] });
   }
   return [...byId.values()].sort((a, b) => a.rule_id.localeCompare(b.rule_id));
@@ -321,7 +325,7 @@ export function parseStoredFlags(text) {
     const byId = new Map();
     for (const row of parsed) {
       const ruleId = row?.rule_id;
-      if (!RULES[ruleId]) continue;
+      if (!isKnownRule(ruleId)) continue;
       const misses = Number.isInteger(row?.misses) && row.misses > 0 ? row.misses : 0;
       byId.set(ruleId, misses > 0 ? { rule_id: ruleId, severity: RULES[ruleId], misses } : { rule_id: ruleId, severity: RULES[ruleId] });
     }
@@ -335,7 +339,7 @@ export function storedFlagsJson(flags) {
   const byId = new Map();
   for (const row of Array.isArray(flags) ? flags : []) {
     const ruleId = row?.rule_id;
-    if (!RULES[ruleId]) continue;
+    if (!isKnownRule(ruleId)) continue;
     const misses = Number.isInteger(row?.misses) && row.misses > 0 ? row.misses : 0;
     byId.set(ruleId, misses > 0 ? { rule_id: ruleId, severity: RULES[ruleId], misses } : { rule_id: ruleId, severity: RULES[ruleId] });
   }
@@ -367,7 +371,7 @@ export function reconcileTrustFlags(
   const prevMap = new Map();
   for (const row of Array.isArray(previousFlags) ? previousFlags : []) {
     const ruleId = row?.rule_id;
-    if (!RULES[ruleId]) continue;
+    if (!isKnownRule(ruleId)) continue;
     const misses = Number.isInteger(row?.misses) && row.misses > 0 ? row.misses : 0;
     prevMap.set(ruleId, misses);
   }
