@@ -586,7 +586,7 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   // tokens and setup pages are never cached, and they accept form POSTs.
   if (isAlertsPath(url.pathname)) {
     try {
-      const response = await handleAlertsRequest(request, env, { ...options, now: () => nowMs });
+      const response = await handleAlertsRequest(request, env, { ...options, now: () => nowMs, currentTime: nowFn });
       return method === "HEAD" ? new Response(null, response) : response;
     } catch (err) {
       options.onError?.(err);

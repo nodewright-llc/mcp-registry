@@ -293,22 +293,27 @@ function entitled(sub, subId) {
 
 // Re-reads Stripe for an existing team. A payment or account error throws.
 // A successful recheck cancels the team when it is no longer entitled.
-async function recheckTeam(db, env, team, nowMs, fetchImpl) {
+async function recheckTeam(db, env, team, nowMs, fetchImpl, clock = () => nowMs) {
   let sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(team.stripe_subscription_id), fetchImpl);
   if (sub && (sub.id !== team.stripe_subscription_id || typeof sub.status !== "string" || !Array.isArray(sub.items?.data))) {
     throw stripeError("stripe_retry");
   }
+  team.refetchedAt = clock();
   if (entitled(sub, team.stripe_subscription_id)) return true;
-  await db
-    .prepare("UPDATE alert_teams SET status = 'canceled', canceled_at = COALESCE(canceled_at, ?) WHERE id = ? AND status <> 'canceled'")
-    .bind(iso(nowMs), team.id)
-    .run();
-  return false;
+  if (!sub || sub.deleted === true || sub.status === "canceled" || sub.status === "incomplete_expired") {
+    await db
+      .prepare("UPDATE alert_teams SET status = 'canceled', canceled_at = COALESCE(canceled_at, ?) WHERE id = ? AND status <> 'canceled'")
+      .bind(iso(nowMs), team.id)
+      .run();
+    return false;
+  }
+  await db.prepare("DELETE FROM alert_teams WHERE id = ? AND claimed_at IS NULL").bind(team.id).run();
+  return "retry";
 }
 
 // --- setup claim ------------------------------------------------------------
 
-async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
+async function claimFromSession(db, env, sessionId, nowMs, fetchImpl, clock = () => nowMs) {
   if (!/^cs_[A-Za-z0-9_]{8,200}$/.test(sessionId)) return { error: "This setup link is not valid." };
   if (typeof env?.STRIPE_ALERTS_API_KEY !== "string" || !env.STRIPE_ALERTS_API_KEY) {
     return { error: "Setup is not available yet. Please try again later.", unavailable: true };
@@ -369,7 +374,11 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
 
   // A cancellation may have arrived before the insert, when webhooks had no team to update.
   try {
-    if (!(await recheckTeam(db, env, team, nowMs, fetchImpl))) return refused;
+    const checked = await recheckTeam(db, env, team, nowMs, fetchImpl, clock);
+    if (checked === "retry") {
+      return { error: "Your subscription is not active for Team Drift Alerts right now. Please try again later.", unavailable: true };
+    }
+    if (!checked) return refused;
   } catch {
     if (inserted) {
       await db.prepare("DELETE FROM alert_teams WHERE id = ? AND claimed_at IS NULL").bind(team.id).run();
@@ -380,8 +389,8 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   const manage = randomToken();
   const unsub = randomToken();
   const res = await db
-    .prepare("UPDATE alert_teams SET manage_token_hash = ?, unsubscribe_token_hash = ?, claimed_at = ? WHERE id = ? AND claimed_at IS NULL AND status = 'active'")
-    .bind(await sha256Hex(manage), await sha256Hex(unsub), iso(nowMs), team.id)
+    .prepare("UPDATE alert_teams SET manage_token_hash = ?, unsubscribe_token_hash = ?, claimed_at = ?, stripe_event_created = MAX(COALESCE(stripe_event_created, ?), ?) WHERE id = ? AND claimed_at IS NULL AND status = 'active'")
+    .bind(await sha256Hex(manage), await sha256Hex(unsub), iso(nowMs), Math.floor(team.refetchedAt / 1000), Math.floor(team.refetchedAt / 1000), team.id)
     .run();
   if (Number(res?.meta?.changes ?? 0) !== 1) {
     const current = await db.prepare("SELECT claimed_at FROM alert_teams WHERE id = ?").bind(team.id).first();
@@ -688,7 +697,7 @@ export async function handleAlertsRequest(request, env, options = {}) {
     const claimBody = await readBody(request);
     if (claimBody === null) return landing("This request is too large.", 413);
     const form = new URLSearchParams(claimBody);
-    const result = await claimFromSession(db, env, String(form.get("session_id") ?? ""), nowMs, fetchImpl);
+    const result = await claimFromSession(db, env, String(form.get("session_id") ?? ""), nowMs, fetchImpl, options.currentTime ?? options.now ?? Date.now);
     if (result.error) return landing(result.error, result.unavailable ? 503 : result.claimed ? 409 : 400);
     return renderManage(db, result.team, result.manage, { unsub: result.unsub, message: "Setup created." });
   }

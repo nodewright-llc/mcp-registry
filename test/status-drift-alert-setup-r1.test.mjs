@@ -9,6 +9,7 @@ import {
   DRIFT_ALERTS_PRODUCT_ID,
   deleteCanceledAlertTeams,
   verifyStripeSignature,
+  sha256Hex,
 } from "../status/src/alerts-setup.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
@@ -578,3 +579,119 @@ for (const failure of [429, 503, "network"]) {
     assert.equal((await claim(retryDb)).res.status, 200);
   });
 }
+
+test("r7: a temporarily past_due subscription removes the unclaimed team, and a later active retry succeeds", { skip }, async () => {
+  const d = db();
+  const session = paidSession();
+  let calls = 0;
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+    now: () => T0,
+    fetch: async (url) => {
+      if (String(url).includes("/checkout/sessions/")) return Response.json(session);
+      calls++;
+      return Response.json({ ...session.subscription, status: calls === 1 ? "active" : "past_due" });
+    },
+  });
+  const html = await res.text();
+  assert.equal(res.status, 503);
+  assert.match(html, /Please try again later/);
+  assert.doesNotMatch(html, /<code>[A-Za-z0-9_-]{40,50}<\/code>/);
+  assert.equal(teams(d).length, 0);
+
+  const retry = await claim(d, session);
+  assert.equal(retry.res.status, 200);
+  assert.ok(retry.manage);
+  assert.equal(teams(d).length, 1);
+  assert.equal(teams(d)[0].status, "active");
+  assert.equal(teams(d)[0].canceled_at, null);
+});
+
+test("r7: a cancellation after the recheck and before token issuance prevents issuing tokens", { skip }, async () => {
+  const d = db();
+  const prepare = d.prepare.bind(d);
+  let delivered = false;
+  d.prepare = (sql) => {
+    const stmt = prepare(sql);
+    if (!sql.startsWith("UPDATE alert_teams SET manage_token_hash")) return stmt;
+    return {
+      bind(...args) {
+        const bound = stmt.bind(...args);
+        return {
+          async run() {
+            delivered = true;
+            const cancel = await postEvent(d, subEvent("customer.subscription.deleted", { status: "canceled" }));
+            assert.equal(await cancel.text(), "updated");
+            return bound.run();
+          },
+        };
+      },
+    };
+  };
+  const res = await r5Claim(d, r5Fetch({ sub: paidSession().subscription }));
+  assert.equal(delivered, true);
+  assert.equal(res.status, 400);
+  assert.equal(res.manage, undefined);
+  assert.equal(teams(d)[0].status, "canceled");
+  assert.equal(teams(d)[0].claimed_at, null);
+  assert.equal(teams(d)[0].manage_token_hash, null);
+});
+
+test("r7: rolling back a failed claim keeps a concurrent successful claim", { skip }, async () => {
+  const d = db();
+  const session = paidSession();
+  let calls = 0;
+  let concurrent;
+  const failed = await r5Claim(d, async (url) => {
+    if (String(url).includes("/checkout/sessions/")) return Response.json(session);
+    calls++;
+    if (calls === 1) return Response.json(session.subscription);
+    concurrent = await claim(d, session);
+    return new Response("unavailable", { status: 503 });
+  });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.manage, undefined);
+  assert.ok(concurrent);
+  assert.equal(concurrent.res.status, 200);
+  assert.ok(concurrent.manage);
+  assert.equal(teams(d).length, 1);
+  assert.equal(teams(d)[0].status, "active");
+  assert.equal(teams(d)[0].manage_token_hash, await sha256Hex(concurrent.manage));
+});
+
+for (const [name, status, price, expected] of [
+  ["status change", "past_due", DRIFT_ALERTS_PRICE_ID, "inactive"],
+  ["newer event with the same status", "active", "price_other", "inactive"],
+]) {
+  test("r7: daily reconcile does not overwrite a webhook during its fetch: " + name, { skip }, async () => {
+    const d = db();
+    seed(d, "sub_1", Math.floor(T0 / 1000));
+    if (name === "newer event with the same status") {
+      d.raw.prepare("UPDATE alert_teams SET status = 'inactive'").run();
+    }
+    await r6Reconcile(d, async () => {
+      const ev = subEvent("customer.subscription.updated", { status, price, created: Math.floor(T0 / 1000) + 10 });
+      assert.equal(await (await postEvent(d, ev)).text(), expected === "inactive" && price !== DRIFT_ALERTS_PRICE_ID ? "product_removed" : "updated");
+      return Response.json(paidSession().subscription);
+    });
+    assert.equal(teams(d)[0].status, expected);
+    assert.equal(teams(d)[0].stripe_event_created, Math.floor(T0 / 1000) + 10);
+    assert.equal(teams(d)[0].canceled_at, null);
+  });
+}
+
+test("r7: claimed team stores the time of the re-fetch", { skip }, async () => {
+  const d = db();
+  let clock = T0;
+  let calls = 0;
+  const session = paidSession();
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+    now: () => clock,
+    fetch: r5Fetch({ sub: session.subscription }, async () => {
+      calls++;
+      if (calls === 2) clock = T0 + 3000;
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(teams(d)[0].created_at, iso(T0));
+  assert.equal(teams(d)[0].stripe_event_created, Math.floor(T0 / 1000) + 3);
+});
