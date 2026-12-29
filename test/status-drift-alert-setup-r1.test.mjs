@@ -515,3 +515,66 @@ test("r5: daily reconcile checks at most 100 active teams", { skip }, async () =
   assert.equal(calls, 100);
   assert.equal(teams(d).length, 101);
 });
+
+async function r6Reconcile(d, respond) {
+  const { reconcileAlertTeams } = await import("../status/src/alerts-setup.mjs");
+  return reconcileAlertTeams(env(d), T0 + DAY, async (url) => {
+    const id = decodeURIComponent(String(url).split("/subscriptions/")[1]);
+    return respond(id);
+  });
+}
+
+for (const failure of ["404", "canceled"]) {
+  test("r6: daily reconcile cancels an inactive team when Stripe returns " + failure, { skip }, async () => {
+    const d = db();
+    seed(d, "sub_1");
+    seed(d, "sub_terminal");
+    d.raw.prepare("UPDATE alert_teams SET status = 'inactive' WHERE stripe_subscription_id = 'sub_1'").run();
+    d.raw.prepare("UPDATE alert_teams SET status = 'canceled', canceled_at = ? WHERE stripe_subscription_id = 'sub_terminal'").run(iso(T0));
+    const calls = [];
+    await r6Reconcile(d, (id) => {
+      calls.push(id);
+      if (failure === "404") return new Response("missing", { status: 404 });
+      return Response.json({ ...paidSession().subscription, id, status: "canceled" });
+    });
+    assert.deepEqual(calls, ["sub_1"]);
+    assert.equal(teams(d)[0].status, "canceled");
+    assert.equal(teams(d)[0].canceled_at, iso(T0 + DAY));
+    assert.equal(teams(d)[1].status, "canceled");
+    assert.equal(teams(d)[1].canceled_at, iso(T0));
+  });
+}
+
+test("r6: daily reconcile makes past_due inactive without starting deletion, and restores recovered teams", { skip }, async () => {
+  const d = db();
+  seed(d);
+  await r6Reconcile(d, () => Response.json({ ...paidSession().subscription, status: "past_due" }));
+  assert.equal(teams(d)[0].status, "inactive");
+  assert.equal(teams(d)[0].canceled_at, null);
+  assert.equal((await deleteCanceledAlertTeams(d, T0 + 60 * DAY)).deleted, 0);
+
+  await r6Reconcile(d, () => Response.json(paidSession().subscription));
+  assert.equal(teams(d)[0].status, "active");
+  assert.equal(teams(d)[0].canceled_at, null);
+});
+
+for (const failure of [429, 503, "network"]) {
+  test("r6: transient claim recheck error " + failure + " deletes the new team and issues no tokens", { skip }, async () => {
+    const d = db();
+    let calls = 0;
+    const retryDb = db();
+    const session = paidSession();
+    const failed = await r5Claim(retryDb, async (url) => {
+      if (String(url).includes("/checkout/sessions/")) return Response.json(session);
+      calls++;
+      if (calls === 1) return Response.json(session.subscription);
+      assert.equal(teams(retryDb).length, 1);
+      if (failure === "network") throw new TypeError("network");
+      return new Response("error", { status: failure });
+    });
+    assert.equal(failed.status, 503);
+    assert.equal(failed.manage, undefined);
+    assert.equal(teams(retryDb).length, 0);
+    assert.equal((await claim(retryDb)).res.status, 200);
+  });
+}

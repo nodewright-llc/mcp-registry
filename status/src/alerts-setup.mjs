@@ -349,14 +349,16 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   if (!entitled(sub, subId)) return refused;
 
   let team = await db.prepare("SELECT * FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
+  let inserted = false;
   if (!team) {
-    await db
+    const insertedResult = await db
       .prepare(
         "INSERT OR IGNORE INTO alert_teams (stripe_subscription_id, stripe_customer_id, stripe_checkout_session_id, status, created_at, canceled_at, stripe_event_created)" +
           " VALUES (?, ?, ?, 'active', ?, NULL, ?)",
       )
       .bind(subId, idOf(sub.customer) ?? idOf(session.customer), sessionId, iso(nowMs), Math.floor(nowMs / 1000))
       .run();
+    inserted = Number(insertedResult?.meta?.changes ?? 0) === 1;
     team = await db.prepare("SELECT * FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   }
   if (!team) return { error: "Setup failed. Please try again later." };
@@ -369,6 +371,9 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   try {
     if (!(await recheckTeam(db, env, team, nowMs, fetchImpl))) return refused;
   } catch {
+    if (inserted) {
+      await db.prepare("DELETE FROM alert_teams WHERE id = ? AND claimed_at IS NULL").bind(team.id).run();
+    }
     return { error: "This setup link could not be checked. Please try again later.", unavailable: true };
   }
 
@@ -530,18 +535,44 @@ function unsubPage(token, message, withButton, status = 200) {
 // --- reconciliation ---------------------------------------------------------
 
 // Daily backstop for missed webhooks. Reads Stripe and never deletes a team.
-// Random selection keeps every active team eligible when there are more than 100.
+// Random selection keeps every active and inactive team eligible when there are more than 100.
+async function reconcileTeam(db, env, team, nowMs, fetchImpl) {
+  const sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(team.stripe_subscription_id), fetchImpl);
+  if (sub && (sub.id !== team.stripe_subscription_id || typeof sub.status !== "string" || !Array.isArray(sub.items?.data))) {
+    throw stripeError("stripe_retry");
+  }
+  let status;
+  if (!sub || sub.deleted === true || sub.status === "canceled" || sub.status === "incomplete_expired") {
+    status = "canceled";
+  } else if (entitled(sub, team.stripe_subscription_id)) {
+    status = "active";
+  } else if (["active", "trialing", "past_due", "unpaid", "paused", "incomplete"].includes(sub.status)) {
+    status = "inactive";
+  } else {
+    throw stripeError("stripe_retry");
+  }
+  await db
+    .prepare(
+      "UPDATE alert_teams SET status = ?, canceled_at = CASE WHEN ? = 'canceled' THEN COALESCE(canceled_at, ?) ELSE NULL END" +
+        " WHERE id = ? AND status IN ('active', 'inactive')" +
+        " AND status = ? AND stripe_event_created IS ?",
+    )
+    .bind(status, status, iso(nowMs), team.id, team.status, team.stripe_event_created)
+    .run();
+  return status;
+}
+
 export async function reconcileAlertTeams(env, nowMs, fetchImpl = (...args) => fetch(...args)) {
   const db = env?.STATUS_DB;
   if (!db || !(await setupReady(db))) return { checked: 0, canceled: 0, skipped: 0 };
   if (typeof env.STRIPE_ALERTS_API_KEY !== "string" || !env.STRIPE_ALERTS_API_KEY) return { checked: 0, canceled: 0, skipped: 0 };
-  const rows = (await db.prepare("SELECT id, stripe_subscription_id FROM alert_teams WHERE status = 'active' AND stripe_subscription_id IS NOT NULL ORDER BY RANDOM() LIMIT 100").all()).results;
+  const rows = (await db.prepare("SELECT id, stripe_subscription_id, status, stripe_event_created FROM alert_teams WHERE status IN ('active', 'inactive') AND stripe_subscription_id IS NOT NULL ORDER BY RANDOM() LIMIT 100").all()).results;
   let canceled = 0;
   let skipped = 0;
   for (let i = 0; i < rows.length; i += 10) {
     await Promise.all(rows.slice(i, i + 10).map(async (team) => {
       try {
-        if (!(await recheckTeam(db, env, team, nowMs, fetchImpl))) canceled++;
+        if ((await reconcileTeam(db, env, team, nowMs, fetchImpl)) === "canceled") canceled++;
       } catch {
         skipped++;
       }
