@@ -2,6 +2,7 @@
 // and deletion. Stripe is a mocked fetch; no test reaches the network.
 // Secrets and destinations here are made-up example values.
 
+import { webcrypto } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -23,7 +24,7 @@ const T0 = Date.parse("2026-12-29T12:00:00Z");
 const DAY = 24 * 60 * 60_000;
 const iso = (ms) => new Date(ms).toISOString();
 const WHSEC = "whsec_test_only_not_real";
-const APIKEY = "rk_test_only_not_real";
+const APIKEY = "test-only-stripe-read-key";
 const SECRET = "test-only-destination-key-not-real";
 const SLACK = "https://hooks.slack.com/services/TEXAMPLE/BEXAMPLE/exampleexampleexample";
 const env = (d, extra = {}) => ({ STATUS_DB: d, STRIPE_WEBHOOK_SECRET: WHSEC, STRIPE_ALERTS_API_KEY: APIKEY, ALERTS_SECRET_KEY: SECRET, ...extra });
@@ -40,8 +41,8 @@ function addServer(d, name, { optedOut = 0 } = {}) {
 }
 
 async function sign(body, t, secret = WHSEC) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(t + "." + body));
+  const key = await webcrypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await webcrypto.subtle.sign("HMAC", key, new TextEncoder().encode(t + "." + body));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 

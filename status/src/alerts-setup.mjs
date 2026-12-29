@@ -1,4 +1,5 @@
 // Team Drift Alerts setup: Stripe webhook, setup page after payment,
+import { webcrypto } from "node:crypto";
 // management page, unsubscribe, and deletion 30 days after cancel.
 //
 // These routes are private. They run before the public cache, are never
@@ -31,11 +32,11 @@ function hex(buf) {
 }
 
 export async function sha256Hex(text) {
-  return hex(await crypto.subtle.digest("SHA-256", te.encode(text)));
+  return hex(await webcrypto.subtle.digest("SHA-256", te.encode(text)));
 }
 
 function randomToken() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const bytes = webcrypto.getRandomValues(new Uint8Array(32));
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -49,8 +50,8 @@ function timingSafeEqualHex(a, b) {
 }
 
 async function hmacHex(secret, text) {
-  const key = await crypto.subtle.importKey("raw", te.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return hex(await crypto.subtle.sign("HMAC", key, te.encode(text)));
+  const key = await webcrypto.subtle.importKey("raw", te.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hex(await webcrypto.subtle.sign("HMAC", key, te.encode(text)));
 }
 
 // Verifies a Stripe-Signature header against the raw body.
