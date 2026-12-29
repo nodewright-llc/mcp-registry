@@ -22,6 +22,7 @@ import {
 import { SERVER_NAME, installLinks, landingHtml } from "./landing.mjs";
 import { SITE_SECURITY_HEADERS, sitePage } from "./site-pages.mjs";
 import { AI_CATALOG_PATH, aiCatalogResponse } from "./ai-catalog.mjs";
+import { LLMS_TXT_PATH, llmsTxtResponse } from "./llms-txt.mjs";
 
 const MCP_PATH = "/mcp";
 const HEALTH_PATH = "/health";
@@ -451,6 +452,10 @@ async function handleMcpHttp(request, options = {}) {
     }
     if (path === AI_CATALOG_PATH) {
       if (method === "GET" || method === "HEAD") return aiCatalogResponse(method);
+      return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });
+    }
+    if (path === LLMS_TXT_PATH) {
+      if (method === "GET" || method === "HEAD") return llmsTxtResponse(method);
       return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });
     }
     if (path === HEALTH_PATH) {
