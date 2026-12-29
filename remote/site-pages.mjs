@@ -85,7 +85,10 @@ export function termsHtml() {
 <h2>Neutrality</h2>
 <p>No paid placement or paid ranking, ever. Nobody can pay to be listed, ordered, badged, or left out.</p>
 <h2 id="paid">Paid plan</h2>
-<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are not sending yet. You can cancel anytime. To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com</a>.</p>
+<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are not sending yet. This plan is for business use. Buyers must be 18 or older and authorized to buy for their organization.</p>
+<p>The subscription renews monthly until canceled. You can cancel anytime. Canceling stops the next charge. To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com</a>. You can also cancel in the <a href="https://billing.stripe.com/p/login/7sY8wO59H4DQc5dekxf7i00">Stripe customer portal</a>.</p>
+<p>For paid plans, NodeWright LLC's total liability is limited to the fees you paid in the 12 months before the claim.</p>
+<p>This paid plan is governed by the laws of the State of Colorado, where NodeWright LLC is registered.</p>
 <p>Questions: <a href="mailto:support@nodewright.com">support@nodewright.com</a>. Corrections: <a href="/status/corrections">correction log</a>.</p>`,
   });
 }
