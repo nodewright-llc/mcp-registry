@@ -131,7 +131,14 @@ test("2: stripeGet aborts a hung Stripe request", { skip }, async () => {
     });
   };
   const started = Date.now();
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
+  // AbortSignal.timeout() does not keep Node alive. A real fetch does; this mock fetch does not.
+  const keepAlive = setInterval(() => {}, 1000);
+  let res;
+  try {
+    res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
+  } finally {
+    clearInterval(keepAlive);
+  }
   assert.equal(sawSignal, true);
   assert.equal(res.status, 503);
   assert.equal(teams(d).length, 0);
