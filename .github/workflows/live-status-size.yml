@@ -1,0 +1,35 @@
+# LIVE CHECK, NON-BLOCKING. Not a required check.
+# Sends exactly one GET per run to https://mcp.nodewright.com/status and
+# compares the byte size with the live budget (45,000 bytes by default).
+# The fixture budget in npm test is 35,500 bytes and does not bound the live page.
+# Scheduled daily and manual only, so pull requests never trigger it.
+
+name: Live status size
+
+on:
+  schedule:
+    - cron: "17 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-status-size:
+    name: live status size (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: One GET of live /status, compare size with the live budget
+        continue-on-error: true
+        run: node scripts/check-live-status-size.mjs
