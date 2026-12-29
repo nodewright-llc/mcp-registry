@@ -29,6 +29,7 @@ import { failureReason, uptimePercent } from "./failure.mjs";
 import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-sign.mjs";
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
+import { webmcpResponse } from "../../remote/webmcp.mjs";
 import { buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
 import { MAP_JS, renderMap } from "./map-page.mjs";
@@ -318,6 +319,7 @@ export async function route(request, env, { now = () => Date.now(), registryLook
   if (canonical !== path) return redirect(canonical || "/status");
 
   if (path === "/robots.txt") return respond(robotsTxt(), { type: "text/plain; charset=utf-8", maxAge: CACHE_TTL.robots });
+  if (path === "/status/webmcp.js") return webmcpResponse(method);
   if (path === "/status/lock.js") {
     return respond(LOCK_COPY_JS, { type: "text/javascript; charset=utf-8", maxAge: CACHE_TTL.page });
   }
@@ -409,7 +411,7 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       server.uptime7d = extra?.uptime_7d ?? null;
       server.uptime30d = extra?.uptime_30d ?? null;
     }
-    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total, breakingUnavailable: breaking.unavailable === true }).html, CACHE_TTL.page, {
+    return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total, breakingUnavailable: breaking.unavailable === true }).html.replace("</body>", '<script src="/status/webmcp.js" defer></script>\n</body>'), CACHE_TTL.page, {
       "content-security-policy": OVERVIEW_CSP,
     });
   }

@@ -69,7 +69,9 @@ test("the landing page keeps the install strip, disclaimer, and Glama link", asy
   assert.ok(footer, "page has a footer");
   const glamaAnchors = footer[1].match(/<a\b[^>]*glama\.ai[^>]*>/g) ?? [];
   assert.deepEqual(glamaAnchors, [`<a href="${GLAMA_LISTING_URL}">`]);
-  assert.doesNotMatch(html, /<script/i);
+  const webmcpScript = '<script src="/webmcp.js" defer></script>';
+  assert.equal(html.split(webmcpScript).length - 1, 1, "one deferred same-origin WebMCP script");
+  assert.doesNotMatch(html.replace(webmcpScript, ""), /<script/i);
 
   const res = await handleMcpHttp(new Request("https://mcp.nodewright.com/", { headers: { accept: BROWSER_ACCEPT } }));
   const served = await res.text();
