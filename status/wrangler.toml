@@ -71,3 +71,8 @@ dataset = "mcp_status_runs"
 # These are the live canaries. Keep them in this file so a deploy does not
 # clear the Worker vars.
 STATUS_CANARY_URLS = "https://mcp.nodewright.com/mcp,https://mcp.notion.com/mcp,https://mcp.stripe.com"
+
+# Transactional email delivery for Team Drift Alerts (Cloudflare Email Service).
+# Hard-gated behind the ALERTS_SENDING Worker secret; sends nothing while unset.
+[[send_email]]
+name = "ALERTS_EMAIL"

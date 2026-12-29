@@ -110,11 +110,16 @@ function form(path, fields, headers = {}) {
 }
 
 async function claim(d, session = paidSession(), nowMs = T0) {
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, { now: () => nowMs, fetch: stripeFetch(session) });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, { now: () => nowMs, fetch: stripeFetch(session) });
+  let res = post;
+  if (post.status === 303 && post.headers.get("location")) {
+    const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
+    res = await handleStatusRequest(new Request("https://mcp.nodewright.com" + post.headers.get("location"), { headers: cookie ? { cookie } : {} }), env(d), {}, { now: () => nowMs });
+  }
   const html = await res.text();
   const manage = html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1];
   const unsub = html.match(/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1];
-  return { res, html, manage, unsub };
+  return { res, post, html, manage, unsub };
 }
 
 async function manage(d, token, fields, nowMs = T0) {

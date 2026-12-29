@@ -41,6 +41,11 @@ export const LAST_BATCH_KEY = "alerts_last_batch_at";
 // Replaced with the team's real unsubscribe link when the unsubscribe route
 // exists. Until then the message tells the team where to ask.
 export const UNSUBSCRIBE_PLACEHOLDER = "{unsubscribe_link}";
+export const ALERTS_FROM_EMAIL = "alerts@nodewright.com";
+export const ALERTS_FROM_NAME = "NodeWright MCP Status";
+export const ALERTS_REPLY_TO = "support@nodewright.com";
+export const MAX_EMAILS_PER_DAY = 80;
+const PORTAL_URL = "https://billing.stripe.com/p/login/7sY8wO59H4DQc5dekxf7i00";
 
 export function alertsSendingEnabled(env) {
   return env?.ALERTS_SENDING === ALERTS_SENDING_ON;
@@ -55,7 +60,9 @@ export async function alertsReady(db) {
     const row = await db
       .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('alert_teams', 'alert_watches', 'alert_outbox')")
       .first();
-    return Number(row?.n) === 3;
+    if (Number(row?.n) !== 3) return false;
+    await db.prepare("SELECT paused_at, unsubscribe_token_enc FROM alert_teams LIMIT 1").first();
+    return true;
   } catch {
     return false;
   }
@@ -175,10 +182,10 @@ export function slackSections(message) {
   return sections.map((sec) => sec.join("\n") || "No changes.");
 }
 
-export function slackPayload(message) {
+export function slackPayload(message, unsubscribeUrl = UNSUBSCRIBE_PLACEHOLDER) {
   const sectionTexts = slackSections(message);
   const body = sectionTexts.join("\n");
-  const stop = "Stop these alerts: " + UNSUBSCRIBE_PLACEHOLDER + ". Stopping alerts does not cancel the subscription.";
+  const stop = "Stop these alerts: " + (unsubscribeUrl || UNSUBSCRIBE_PLACEHOLDER) + ". Stopping alerts does not cancel the subscription.";
   return {
     text: escapeSlack(message.title) + "\n" + body,
     blocks: [
@@ -191,14 +198,14 @@ export function slackPayload(message) {
   };
 }
 
-async function deliverSlack(destination, message, { fetchImpl }) {
+async function deliverSlack(destination, message, { fetchImpl, unsubscribeUrl }) {
   if (!isSlackWebhookUrl(destination)) return { ok: false, permanent: true, error: "bad_destination" };
   let res;
   try {
     res = await fetchImpl(destination, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(slackPayload(message)),
+      body: JSON.stringify(slackPayload(message, unsubscribeUrl)),
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
@@ -227,6 +234,148 @@ async function deliverSlack(destination, message, { fetchImpl }) {
   const ra = Number(res.headers?.get?.("retry-after"));
   if (Number.isFinite(ra) && ra > 0) retryAfterMs = Math.min(ra, 6 * 3600) * 1000;
   return { ok: false, permanent: !retryable, error: "http_" + res.status, retryAfterMs };
+}
+
+// --- Email (Cloudflare Email Service binding) -------------------------------
+
+const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+export function isEmailAddress(value) {
+  if (typeof value !== "string") return false;
+  if (value.length < 3 || value.length > 254) return false;
+  if (/[\r\n\s<>,;:"()\[\]\\]/.test(value)) return false;
+  return EMAIL_RE.test(value);
+}
+
+function escHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function emailPayload(message, unsubscribeUrl, batchId) {
+  const total = message.lines.length + message.more;
+  const subject =
+    total === 1
+      ? "NodeWright MCP drift alert: 1 change"
+      : "NodeWright MCP drift alerts: " + total + " changes";
+  const stopUrl = unsubscribeUrl || ORIGIN + "/status/alerts/unsubscribe";
+  const clipped = message.lines.map((l) => clip(l, MAX_LINE_CHARS));
+  const textLines = [
+    subject,
+    "",
+    "Limit: at most 1 message per 15 minutes and 20 messages per day. Only public servers with no sign in are watched.",
+    "",
+    ...clipped.map((l) => "* " + l),
+  ];
+  if (message.more > 0) textLines.push("* and " + message.more + " more on " + ORIGIN + "/status");
+  textLines.push(
+    "",
+    "View live status: " + ORIGIN + "/status",
+    "Stop these alerts: " + stopUrl,
+    "Stopping alerts does not cancel your subscription. Manage billing at " + PORTAL_URL + " or email " + ALERTS_REPLY_TO + ".",
+  );
+  const htmlItems = clipped.map((l) => "<li>" + escHtml(l) + "</li>");
+  if (message.more > 0) {
+    htmlItems.push("<li>and " + message.more + " more on <a href=\"" + ORIGIN + "/status\">" + ORIGIN + "/status</a></li>");
+  }
+  const html =
+    "<!doctype html><html lang=\"en\"><body style=\"font-family:system-ui,sans-serif;line-height:1.5;color:#111;max-width:40rem\">" +
+    "<h1 style=\"font-size:1.2rem\">" + escHtml(subject) + "</h1>" +
+    "<p style=\"color:#444;font-size:.9rem\">Limit: at most 1 message per 15 minutes and 20 messages per day. Only public servers with no sign in are watched.</p>" +
+    "<ul>" + htmlItems.join("") + "</ul>" +
+    "<p><a href=\"" + ORIGIN + "/status\">View live status</a></p>" +
+    "<p style=\"color:#444;font-size:.9rem\"><a href=\"" + escHtml(stopUrl) + "\">Stop these alerts</a>. Stopping alerts does not cancel your subscription. Manage billing in the <a href=\"" + PORTAL_URL + "\">Stripe customer portal</a> or email <a href=\"mailto:" + ALERTS_REPLY_TO + "\">" + ALERTS_REPLY_TO + "</a>.</p>" +
+    "</body></html>";
+
+  const headers = {
+    "List-Unsubscribe": "<" + stopUrl + ">",
+    "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+  };
+  if (batchId) headers["X-NodeWright-Delivery-Id"] = String(batchId);
+
+  return {
+    from: { email: ALERTS_FROM_EMAIL, name: ALERTS_FROM_NAME },
+    replyTo: ALERTS_REPLY_TO,
+    subject,
+    text: textLines.join("\n"),
+    html,
+    headers,
+  };
+}
+
+const RETRYABLE_EMAIL_CODES = new Set([
+  "E_RATE_LIMIT_EXCEEDED",
+  "E_DAILY_LIMIT_EXCEEDED",
+  "E_INTERNAL_SERVER_ERROR",
+  "E_SERVICE_UNAVAILABLE",
+  "E_TIMEOUT",
+]);
+
+function classifyEmailError(err) {
+  const rawCode = String(err?.code ?? err?.name ?? "email_error").slice(0, 40);
+  const status = Number(err?.status ?? err?.statusCode ?? 0);
+  const msg = String(err?.message ?? "");
+  let retryAfterMs = null;
+  const raSec = Number(err?.retryAfter ?? err?.retry_after ?? NaN);
+  const raMs = Number(err?.retryAfterMs ?? NaN);
+  if (Number.isFinite(raMs) && raMs > 0) retryAfterMs = Math.min(raMs, 6 * 3600_000);
+  else if (Number.isFinite(raSec) && raSec > 0) retryAfterMs = Math.min(raSec, 6 * 3600) * 1000;
+
+  if (
+    RETRYABLE_EMAIL_CODES.has(rawCode) ||
+    /E_RATE_LIMIT_EXCEEDED|E_DAILY_LIMIT_EXCEEDED|E_INTERNAL_SERVER_ERROR/i.test(msg) ||
+    status === 408 ||
+    status === 429 ||
+    status >= 500
+  ) {
+    return { ok: false, permanent: false, error: rawCode, retryAfterMs };
+  }
+  if (
+    /^E_(RECIPIENT_SUPPRESSED|INVALID_|VALIDATION_|HEADER_|SENDER_|DOMAIN_)/.test(rawCode) ||
+    /E_RECIPIENT_SUPPRESSED|permanent_bounce/i.test(msg) ||
+    (status >= 400 && status < 500)
+  ) {
+    return { ok: false, permanent: true, error: rawCode, retryAfterMs: null };
+  }
+  return { ok: false, permanent: false, error: rawCode, retryAfterMs };
+}
+
+async function deliverEmail(destination, message, { env, batchId, unsubscribeUrl }) {
+  if (!isEmailAddress(destination)) return { ok: false, permanent: true, error: "bad_destination" };
+  const binding = env?.ALERTS_EMAIL;
+  if (!binding || typeof binding.send !== "function") {
+    return { ok: false, permanent: false, error: "email_binding_missing" };
+  }
+  const payload = { to: destination, ...emailPayload(message, unsubscribeUrl, batchId) };
+  let timer;
+  try {
+    const res = await Promise.race([
+      binding.send(payload),
+      new Promise((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error("email timeout");
+          err.code = "E_TIMEOUT";
+          reject(err);
+        }, SEND_TIMEOUT_MS);
+      }),
+    ]);
+    if (Array.isArray(res?.permanent_bounces) && res.permanent_bounces.length > 0) {
+      return { ok: false, permanent: true, error: "permanent_bounce" };
+    }
+    if (res && typeof res === "object" && Array.isArray(res.delivered) && Array.isArray(res.queued)) {
+      if (res.delivered.length > 0 || res.queued.length > 0) return { ok: true };
+      return { ok: false, permanent: false, error: "not_accepted" };
+    }
+    return { ok: true };
+  } catch (err) {
+    return classifyEmailError(err);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // --- events -----------------------------------------------------------------
@@ -445,6 +594,19 @@ async function sentToday(db, teamId, nowMs) {
   return Number(row?.n ?? 0);
 }
 
+async function emailsSentToday(db, nowMs) {
+  const dayStart = iso(Math.floor(nowMs / DAY_MS) * DAY_MS);
+  const row = await db
+    .prepare(
+      "SELECT COUNT(DISTINCT COALESCE(o.batch_id, 'claim:' || o.claim_id)) AS n" +
+        " FROM alert_outbox o JOIN alert_teams t ON t.id = o.team_id" +
+        " WHERE t.channel = 'email' AND ((o.status = 'sent' AND o.sent_at >= ?) OR o.status = 'sending')",
+    )
+    .bind(dayStart)
+    .first();
+  return Number(row?.n ?? 0);
+}
+
 const idsJson = (rows) => JSON.stringify(rows.map((r) => r.id));
 
 // A pending "Back up" row is dropped when the down alert it answers was
@@ -499,10 +661,10 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
   const teams = (
     await db
       .prepare(
-        "SELECT DISTINCT t.id, t.channel, t.destination_enc, t.destination_verified_at" +
+        "SELECT DISTINCT t.id, t.channel, t.destination_enc, t.destination_verified_at, t.unsubscribe_token_enc" +
           " FROM alert_teams t JOIN alert_outbox o ON o.team_id = t.id" +
           " WHERE o.status = 'pending' AND t.status = 'active' AND t.unsubscribed_at IS NULL" +
-          " AND t.destination_verified_at IS NOT NULL" +
+          " AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL" +
           " AND NOT EXISTS (SELECT 1 FROM alert_outbox b WHERE b.team_id = t.id AND b.status = 'pending' AND b.next_attempt_at > ?)" +
           " ORDER BY t.id",
       )
@@ -517,14 +679,25 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
       stats.capped++;
       continue;
     }
-    const deliver = team.channel === "slack" ? deliverSlack : deliverers?.[team.channel];
+    if (team.channel === "email" && (await emailsSentToday(db, nowMs)) >= MAX_EMAILS_PER_DAY) {
+      stats.capped++;
+      continue;
+    }
+    const deliver =
+      deliverers?.[team.channel] ??
+      (team.channel === "slack" ? deliverSlack : team.channel === "email" ? deliverEmail : null);
     if (typeof deliver !== "function") {
       stats.skipped++;
       continue;
     }
     let destination;
+    let unsubscribeUrl = null;
     try {
       destination = await decryptDestination(env?.ALERTS_SECRET_KEY, team.id, team.destination_enc);
+      if (team.unsubscribe_token_enc) {
+        const unsubToken = await decryptDestination(env?.ALERTS_SECRET_KEY, team.id + ":unsub", team.unsubscribe_token_enc);
+        if (unsubToken) unsubscribeUrl = ORIGIN + "/status/alerts/unsubscribe?token=" + unsubToken;
+      }
     } catch {
       stats.decrypt_errors++;
       continue;
@@ -538,7 +711,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         "UPDATE alert_outbox SET status = 'sending', claim_id = ?, claimed_at = ?" +
           " WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)" +
           " AND EXISTS (SELECT 1 FROM alert_teams t WHERE t.id = alert_outbox.team_id AND t.status = 'active'" +
-          " AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL)" +
+          " AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL)" +
           " AND server_name NOT IN (SELECT name FROM servers WHERE opted_out = 1)" +
           " AND (remote_id IS NULL OR remote_id NOT IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + "))",
       )
@@ -556,13 +729,15 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     stats.sends++;
     let result;
     try {
-      result = await deliver(destination, buildMessage(rows), { fetchImpl, batchId });
+      result = await deliver(destination, buildMessage(rows), { fetchImpl, env, batchId, unsubscribeUrl });
     } catch {
       result = { ok: false, permanent: false, error: "deliver_threw" };
     }
     destination = null;
+    unsubscribeUrl = null;
     const idList = idsJson(rows);
     if (result?.ok) {
+      console.log("mcp-status: alert_delivery", JSON.stringify({ delivery_id: batchId, status: "sent", code: 200 }));
       await db
         .prepare(
           "UPDATE alert_outbox SET status = 'sent', sent_at = ?, batch_id = ?, attempts = attempts + 1, last_error = NULL, claim_id = NULL, claimed_at = NULL" +
@@ -575,16 +750,26 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     }
     stats.failed++;
     const error = String(result?.error ?? "unknown").slice(0, 40);
+    console.log(
+      "mcp-status: alert_delivery",
+      JSON.stringify({ delivery_id: batchId, status: result?.permanent ? "permanent_error" : "retry_error", code: error }),
+    );
     // Count the attempt per row, so a new row batched with an older one keeps
     // its own count. Backoff applies to every row in the team's message.
     if (result?.permanent) {
-      await db
-        .prepare(
-          "UPDATE alert_outbox SET status = 'dropped', attempts = attempts + 1, last_error = ?, claim_id = NULL, claimed_at = NULL" +
-            " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
-        )
-        .bind(error, claimId, idList)
-        .run();
+      await db.batch([
+        db
+          .prepare(
+            "UPDATE alert_outbox SET status = 'dropped', attempts = attempts + 1, last_error = ?, claim_id = NULL, claimed_at = NULL" +
+              " WHERE claim_id = ? AND id IN (SELECT value FROM json_each(?))",
+          )
+          .bind(error, claimId, idList),
+        db
+          .prepare(
+            "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = ? WHERE id = ?",
+          )
+          .bind(nowIso, error, team.id),
+      ]);
     } else {
       const retryAfter = result?.retryAfterMs ?? null;
       // One statement: count this row's own attempt, drop it at MAX_ATTEMPTS,
@@ -656,7 +841,23 @@ export async function runAlertsAfterProbe(db, env, options = {}) {
   if (!alertsSendingEnabled(env)) return null;
   try {
     const summary = await runAlertBatch(db, env, options);
-    if (summary && !summary.skipped) console.log("mcp-status: alerts", JSON.stringify(summary));
+    if (summary && !summary.skipped) {
+      console.log("mcp-status: alerts", JSON.stringify(summary));
+      try {
+        env?.STATUS_METRICS?.writeDataPoint({
+          blobs: ["alerts", "ok"],
+          doubles: [
+            Number(summary.queued ?? 0),
+            Number(summary.sent ?? 0),
+            Number(summary.failed ?? 0),
+            Number((summary.capped ?? 0) + (summary.skipped ?? 0)),
+          ],
+          indexes: ["alerts"],
+        });
+      } catch {
+        // Metrics are best effort.
+      }
+    }
     return summary;
   } catch (err) {
     console.error("mcp-status: alerts failed:", err instanceof Error ? err.name : "error");

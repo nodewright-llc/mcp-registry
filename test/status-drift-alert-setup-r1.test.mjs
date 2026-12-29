@@ -85,9 +85,14 @@ function form(path, fields, headers = { origin: ORIGIN }) {
 }
 
 async function claim(d, session = paidSession(), extraEnv = {}) {
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
+  let res = post;
+  if (post.status === 303 && post.headers.get("location")) {
+    const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
+    res = await handleStatusRequest(new Request(ORIGIN + post.headers.get("location"), { headers: cookie ? { cookie } : {} }), env(d, extraEnv), {}, { now: () => T0 });
+  }
   const html = await res.text();
-  return { res, html, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1], unsub: html.match(/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1] };
+  return { res, post, html, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1], unsub: html.match(/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1] };
 }
 
 test("1: private pages send Referrer-Policy same-origin, and Origin null is rejected", { skip }, async () => {
@@ -449,7 +454,7 @@ test("r5: claim records the fetched state at the current time", { skip }, async 
   const d = db();
   const state = { sub: { ...paidSession().subscription, status: "trialing", customer: "cus_current" } };
   const res = await r5Claim(d, r5Fetch(state));
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 303);
   assert.equal(teams(d)[0].status, "active");
   assert.equal(teams(d)[0].stripe_customer_id, "cus_current");
   assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
@@ -698,7 +703,7 @@ test("r7: claimed team stores the time of the re-fetch", { skip }, async () => {
       if (calls === 2) clock = T0 + 3000;
     }),
   });
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 303);
   assert.equal(teams(d)[0].created_at, iso(T0));
   assert.equal(teams(d)[0].stripe_event_created, Math.floor(T0 / 1000) + 3);
 });
