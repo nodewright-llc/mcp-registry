@@ -4,6 +4,7 @@
 # - privacy, terms and support pages, and the llms.txt privacy disclosure
 remote/site-pages.mjs
 remote/llms-txt.mjs
+status/src/pages.mjs
 # - analytics writer (what is recorded about searches)
 remote/analytics.mjs
 # - Worker config: bindings, routes, logs and privacy flags
