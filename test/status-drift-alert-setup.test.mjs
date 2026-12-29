@@ -23,7 +23,7 @@ const skip = sqlite ? false : "node:sqlite is not available in this Node version
 const T0 = Date.parse("2026-12-29T12:00:00Z");
 const DAY = 24 * 60 * 60_000;
 const iso = (ms) => new Date(ms).toISOString();
-const WHSEC = "whsec_test_only_not_real";
+const WHSEC = "test-only-webhook-signing-value";
 const APIKEY = "test-only-stripe-read-key";
 const SECRET = "test-only-destination-key-not-real";
 const SLACK = "https://hooks.slack.com/services/TEXAMPLE/BEXAMPLE/exampleexampleexample";
@@ -122,7 +122,7 @@ test("signature: valid passes; wrong secret, old timestamp, and changed body fai
   const t = Math.floor(T0 / 1000);
   const header = "t=" + t + ",v1=" + (await sign(body, t));
   assert.equal(await verifyStripeSignature(body, header, WHSEC, T0), true);
-  assert.equal(await verifyStripeSignature(body, header, "whsec_other_secret", T0), false);
+  assert.equal(await verifyStripeSignature(body, header, "other-test-signing-value", T0), false);
   assert.equal(await verifyStripeSignature(body, header, WHSEC, T0 + 301_000), false);
   assert.equal(await verifyStripeSignature(body + " ", header, WHSEC, T0), false);
   assert.equal(await verifyStripeSignature(body, "t=" + t, WHSEC, T0), false);
@@ -139,7 +139,7 @@ test("webhook rejects missing or bad signatures and writes nothing", { skip }, a
   const d = db();
   const ev = subEvent("customer.subscription.created");
   assert.equal((await postEvent(d, ev, { secret: null })).status, 400);
-  assert.equal((await postEvent(d, ev, { secret: "whsec_wrong_secret" })).status, 400);
+  assert.equal((await postEvent(d, ev, { secret: "wrong-test-signing-value" })).status, 400);
   assert.equal((await postEvent(d, ev, { t: Math.floor(T0 / 1000) - 600 })).status, 400);
   assert.equal((await postEvent(d, ev, { extraEnv: { STRIPE_WEBHOOK_SECRET: "" } })).status, 503);
   assert.equal(teams(d).length, 0);
