@@ -320,6 +320,6 @@ test("privacy page describes Drift Alerts data and 30 day deletion", async () =>
   assert.doesNotMatch(html, /draft/i);
   assert.match(html, /does not store personal data for free use/);
   assert.doesNotMatch(html, /does not knowingly store personal data/);
-  assert.match(html, /deleted 30 days after cancellation/);
+  assert.match(html, /deleted within 31 days after cancellation/);
   assert.match(html, /stored encrypted/);
 });
