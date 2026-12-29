@@ -84,14 +84,19 @@ function upLabel(state, authHint) {
 // last_checked_at when the latest check read one. Never means a tool was run.
 export function toolListFlag(server) {
   const remotes = server?.remotes ?? [];
-  const readOnLastCheck = remotes.some(
-    (r) => r.tools_checked_at && r.last_checked_at && r.tools_checked_at >= r.last_checked_at,
-  );
+  const checked = remotes.filter((r) => r.last_checked_at);
+  if (checked.length === 0) return null;
+  const readOnLastCheck = checked.some((r) => r.tools_checked_at && r.tools_checked_at >= r.last_checked_at);
   if (readOnLastCheck) return "Tool list read";
   if (remotes.some((r) => r.tools_checked_at)) return "Tool list not read on last check";
-  const signIn = remotes.some((r) => r.last_auth_hint === "oauth" || r.last_auth_hint === "auth_required");
+  const signIn = checked.every((r) => r.last_auth_hint === "oauth" || r.last_auth_hint === "auth_required");
   if (signIn) return "Sign-in required, tools not read";
-  return "Tool list not read";
+  return "Tool list not read on last check";
+}
+
+function toolFlagHtml(server) {
+  const flag = toolListFlag(server);
+  return flag ? '<p class="muted tool-flag">' + esc(flag) + '</p>' : "";
 }
 
 function authText(hint) {
@@ -254,7 +259,7 @@ ${installBox(server.name)}`,
 ${isPinnedXAds(server) ? `<p><b>${esc(PINNED_X_ADS.label)}</b></p>` : ""}
 <p>${stateBadge(state, label)} <span class="muted">Last checked ${esc(relativeTime(lastChecked, nowMs))} from Cloudflare's network. Checked every ${esc(interval)}.</span></p>
 ${stateLine}
-<p class="muted tool-flag">${esc(toolListFlag({ remotes }))}</p>
+${toolFlagHtml({ remotes })}
 <p class="muted">“Reachable” means the endpoint answered (an authentication challenge counts). It does not mean its tools work. <a href="/status/about">How we check</a> · ${reportLink(server.name)}</p>
 <h2>Remote endpoints</h2>
 <div class="scroll"><table><thead><tr><th>URL</th><th>Transport</th><th>Status</th><th>Auth</th><th>Failure reason</th><th>HTTP</th><th>Latency</th><th>p50 (24 h)</th><th>Uptime 24 h</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Checked</th></tr></thead>
