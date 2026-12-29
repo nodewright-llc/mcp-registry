@@ -258,7 +258,7 @@ ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
 <tr><th>Registry updated</th><td>${esc(server.registry_updated_at ?? "n/a")}</td></tr>
 </tbody></table></div>
 ${connect}
-${installBox(server.name)}
+${installBox(isPinnedXAds(server) ? null : server.name)}
 ${relatedHtml}`;
 
   const html = detailLayout(

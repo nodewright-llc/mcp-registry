@@ -93,7 +93,7 @@ test("pinned X Ads MCP shows its uptime-only label on detail and overview rows",
   assert.ok(detail.includes(LABEL));
   assert.doesNotMatch(detail, /Publisher-supplied text from the official MCP Registry/);
   assert.ok(detail.includes("Added by NodeWright from X public documentation."));
-  assert.ok(!detail.includes("REGISTRYDESC"));
+  assert.ok(!detail.includes("check_server_health " + NAME));
 
   const pinned = { name: NAME, slug: NAME, title: "X Ads MCP", state: "down", lastChange: new Date(T0).toISOString(), breakingChange: true };
   const normal = { name: "com.example/mcp", slug: "com-example--mcp", title: "Example", state: "down", lastChange: new Date(T0).toISOString() };

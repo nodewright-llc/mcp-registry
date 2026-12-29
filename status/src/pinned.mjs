@@ -10,13 +10,3 @@ export const PINNED_X_ADS = Object.freeze({
 export function isPinnedXAds(server) {
   return server?.name === PINNED_X_ADS.name;
 }
-
-export function isXAdsUptimeUrl(value) {
-  try {
-    const url = new URL(value);
-    const host = url.hostname.toLowerCase().replace(/\.$/, "");
-    return host === "ads-api.x.com" && url.pathname.replace(/\/+$/, "") === "/mcp";
-  } catch {
-    return false;
-  }
-}
