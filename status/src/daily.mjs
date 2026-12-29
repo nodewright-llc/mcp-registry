@@ -30,7 +30,8 @@ import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
-import { PINNED_X_ADS } from "./pinned.mjs";
+import { PINNED_X_ADS, remoteDedupKey } from "./pinned.mjs";
+export { remoteDedupKey };
 
 const DAY_MS = 24 * 3600_000;
 
@@ -380,17 +381,6 @@ const DISCOVER_META_KEYS = [
 function nextCursorOf(body) {
   const next = body?.metadata?.nextCursor;
   return typeof next === "string" && next ? next : undefined;
-}
-
-// Cross-name remote identity: lowercase scheme/host, strip a non-root trailing slash.
-export function remoteDedupKey(url) {
-  try {
-    const parsed = new URL(String(url).trim());
-    const path = parsed.pathname.length > 1 ? parsed.pathname.replace(/\/+$/, "") : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host}${path}${parsed.search}`;
-  } catch {
-    return String(url ?? "").trim().toLowerCase();
-  }
 }
 
 async function walkRegistryPages(fetcher, query, maxPages, startCursor) {
