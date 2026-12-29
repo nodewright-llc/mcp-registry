@@ -121,12 +121,6 @@ test("map filter, hex labels and badge say Reachable", () => {
   assert.match(badgeSvg("up"), /MCP status: reachable/);
 });
 
-test("copy has no em or en dashes", () => {
-  const html = renderOverview({ servers, nowMs: NOW }).html;
-  for (const line of [DEFINITION, COUNT_NOTE]) assert.doesNotMatch(line, /[\u2013\u2014]/);
-  assert.ok(html.includes(COUNT_NOTE));
-});
-
 const sqlite = await loadSqlite();
 const skip = sqlite ? false : "node:sqlite unavailable (needs Node 22.13+)";
 

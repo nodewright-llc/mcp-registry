@@ -320,7 +320,7 @@ export function mapSeoTitle(total) {
 }
 
 export function mapSeoDescription(total) {
-  return `Interactive honeycomb map of ${total} monitored MCP servers, grouped by ecosystem category with live up, degraded, down and unknown status.`;
+  return `Interactive honeycomb map of ${total} monitored MCP servers, grouped by ecosystem category with live reachable, degraded, down and unknown status.`;
 }
 
 export function renderMap({ model, nowMs }) {

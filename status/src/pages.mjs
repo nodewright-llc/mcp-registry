@@ -808,7 +808,7 @@ ${installBox(null)}`;
   const html = detailLayout(
     {
       title: "How NodeWright checks MCP server status | NodeWright",
-      description: "Methodology for NodeWright's live MCP server status: what we check, what up and down mean, how often, our User-Agent, and how to opt out.",
+      description: "Methodology for NodeWright's live MCP server status: what we check, what reachable and not reachable mean, how often, our User-Agent, and how to opt out.",
       canonical: "/status/about",
       indexable: true,
       jsonLd: [breadcrumbLd([{ name: "Status", path: "/status" }, { name: "About", path: "/status/about" }])],
