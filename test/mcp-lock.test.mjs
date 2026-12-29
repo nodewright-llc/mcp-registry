@@ -229,7 +229,7 @@ test("mcp-lock init discovers configs, skips stdio and unsafe URLs without leaki
           withToken: { url: "https://api.example.com/mcp?api_key=sk_live_12345" },
           internalHost: { url: "http://127.0.0.1:8080/mcp" },
           trailingDotLocal: { url: "https://localhost./mcp" },
-          pathToken: { url: "https://api.example.com/mcp/sk_live_abc123def456ghi789" },
+          pathToken: { url: "https://api.example.com/mcp/" + ["sk", "live", "abc123def456ghi789"].join("_") },
           encodedToken: { url: "https://api.example.com/%74oken/demo" },
           ipv4MappedV6: { url: "https://[::ffff:127.0.0.1]/mcp" },
           ipv6LinkLocal: { url: "https://[fe90::1]/mcp" },

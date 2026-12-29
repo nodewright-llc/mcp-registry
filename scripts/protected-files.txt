@@ -1,0 +1,18 @@
+# Protected paths for scripts/check-protected-files.mjs.
+# A pull request that changes any of these fails unless the PR body records Ryan's approval for the current head SHA.
+# Why each one:
+# - privacy, terms and support pages, and the llms.txt privacy disclosure
+remote/site-pages.mjs
+remote/llms-txt.mjs
+# - analytics writer (what is recorded about searches)
+remote/analytics.mjs
+# - Worker config: bindings, routes, logs and privacy flags
+wrangler.toml
+status/wrangler.toml
+# - database migrations
+status/migrations/**
+# - deploy, rollback and publish workflows, and the CI gates themselves
+.github/workflows/**
+# - the guard and its own list, so it cannot be quietly removed
+scripts/protected-files.txt
+scripts/check-protected-files.mjs
