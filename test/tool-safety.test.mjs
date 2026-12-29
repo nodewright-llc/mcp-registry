@@ -436,7 +436,7 @@ test("publish workflow is OIDC only and actions are pinned", () => {
   assert.match(yml, /npm publish --provenance --access public/);
   assert.doesNotMatch(yml, /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
   assert.match(yml, /node-version:\s*"22"/);
-  assert.match(ci, /node:\s*\["18", "20", "24"\]/);
+  assert.match(ci, /node:\s*\["18", "20", "22", "24"\]/);
   assert.match(ci, /node-version:\s*\$\{\{\s*matrix\.node\s*\}\}/);
   assert.match(ci, /timeout-minutes:\s*10/);
   assert.match(ci, /concurrency:/);
