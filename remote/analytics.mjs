@@ -13,6 +13,7 @@
 //   blob3   status class: ok, input_error, not_found, registry_http_error,
 //           registry_timeout, registry_error, cancelled, internal_error, deadline
 //   blob4   server package version
+//   blob5   fixed reason code from REASON_CODES (appended; earlier slots unchanged)
 //   double1 result count
 //   double2 latency in milliseconds
 //   double3 1 when the call returned zero results, else 0
@@ -38,6 +39,7 @@ const ANALYTICS_SCHEMA = Object.freeze({
   blob2: "unused",
   blob3: "status",
   blob4: "server_version",
+  blob5: "reason_code",
   double1: "result_count",
   double2: "latency_ms",
   double3: "zero_result",
@@ -62,6 +64,34 @@ function resultCountOf(tool, payload) {
   return 0;
 }
 
+// Closed set: never write a value that is not listed here.
+const REASON_CODES = Object.freeze([
+  "ok", "zero_results",
+  "missing_field", "invalid_type", "invalid_length", "invalid_value",
+  "upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found",
+  "fallback_failed",
+  "registry_http_error", "registry_timeout", "registry_error",
+  "cancelled", "internal_error", "deadline",
+]);
+const REASON_CODE_SET = new Set(REASON_CODES);
+
+function reasonCodeOf(status, reasonCode, zeroResult) {
+  if (status === "ok") return zeroResult ? "zero_results" : "ok";
+  if (status === "input_error") {
+    return ["missing_field", "invalid_type", "invalid_length", "invalid_value"].includes(reasonCode)
+      ? reasonCode
+      : "invalid_value";
+  }
+  if (status === "not_found") {
+    return ["upstream_404_no_fallback_match", "ambiguous_name", "no_exact_match", "version_not_found", "fallback_failed"].includes(reasonCode)
+      ? reasonCode
+      : "upstream_404_no_fallback_match";
+  }
+  return REASON_CODE_SET.has(status) && ["registry_http_error", "registry_timeout", "registry_error", "cancelled", "internal_error", "deadline"].includes(status)
+    ? status
+    : "internal_error";
+}
+
 // Best match among the top 3 search results, from the names and official flags
 // the tool already returned. Uses the same name tiers as the search order
 // (lib/core.mjs matchTier); no extra registry call.
@@ -81,7 +111,7 @@ function matchTierOf(tool, payload, ok) {
 }
 
 // The event recorded for one tool call. Only these keys ever reach the binding.
-function toolEvent({ tool, payload, status, latencyMs }) {
+function toolEvent({ tool, payload, status, latencyMs, reasonCode }) {
   const ok = status === "ok";
   const count = ok ? resultCountOf(tool, payload) : 0;
   return {
@@ -94,13 +124,17 @@ function toolEvent({ tool, payload, status, latencyMs }) {
     isError: !ok,
     latencyMs: Number.isFinite(latencyMs) ? Math.max(0, Math.round(latencyMs)) : 0,
     matchTier: matchTierOf(tool, payload, ok),
+    reasonCode: reasonCodeOf(status, reasonCode, ok && count === 0),
   };
 }
 
 function toDataPoint(event, version) {
   return {
     indexes: [event.tool],
-    blobs: [event.tool, event.query, event.status, String(version ?? "").slice(0, 32)],
+    blobs: [
+      event.tool, event.query, event.status, String(version ?? "").slice(0, 32),
+      REASON_CODE_SET.has(event.reasonCode) ? event.reasonCode : reasonCodeOf(event.status, undefined, event.zeroResult),
+    ],
     doubles: [event.resultCount, event.latencyMs, event.zeroResult ? 1 : 0, event.isError ? 1 : 0, event.matchTier],
   };
 }
@@ -138,6 +172,7 @@ function createAnalytics(dataset, { waitUntil, version, onError } = {}) {
 
 export {
   ANALYTICS_SCHEMA,
+  REASON_CODES,
   MATCH_EXACT,
   MATCH_NO_RESULTS,
   MATCH_NONE_RECORDED,

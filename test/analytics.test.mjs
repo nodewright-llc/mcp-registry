@@ -114,7 +114,7 @@ test("a tools/call records tool, normalized query, result count, zero flag, late
   const [point] = dataset.points;
   assert.deepEqual(Object.keys(point).sort(), ["blobs", "doubles", "indexes"]);
   assert.deepEqual(point.indexes, ["search_servers"]);
-  assert.deepEqual(point.blobs, ["search_servers", "", "ok", pkg.version]);
+  assert.deepEqual(point.blobs, ["search_servers", "", "ok", pkg.version, "ok"]);
   assert.equal(JSON.stringify(point).toLowerCase().includes("new relic"), false);
   assert.equal(point.doubles.length, 5);
   assert.equal(point.doubles[0], 2, "result count");
@@ -123,7 +123,7 @@ test("a tools/call records tool, normalized query, result count, zero flag, late
   assert.equal(point.doubles[3], 0, "is_error");
   assert.equal(point.doubles[4], MATCH_EXACT, "match_tier: the official New Relic server is in the top 3");
   assert.deepEqual(Object.keys(ANALYTICS_SCHEMA), [
-    "index1", "blob1", "blob2", "blob3", "blob4", "double1", "double2", "double3", "double4", "double5",
+    "index1", "blob1", "blob2", "blob3", "blob4", "blob5", "double1", "double2", "double3", "double4", "double5",
   ]);
 });
 
@@ -159,7 +159,7 @@ test("recorded data never contains the IP, headers, user agent, auth token, cook
     assert.equal(dump.includes(secret.toLowerCase()), false, `leaked ${secret}`);
   }
   for (const point of dataset.points) {
-    assert.equal(point.blobs.length, 4);
+    assert.equal(point.blobs.length, 5);
     assert.equal(point.blobs[1], "", "query text is not stored");
     assert.equal(point.doubles.length, 5);
   }
@@ -303,6 +303,7 @@ test("tool events keep counts and match tier and store no query text", () => {
     isError: false,
     latencyMs: 13,
     matchTier: MATCH_NONE_RECORDED,
+    reasonCode: "ok",
   });
   assert.equal(JSON.stringify(listEvent).toLowerCase().includes("stripe"), false);
   const weird = toolEvent({ tool: "Weird Tool <script>", args: { query: "secret-word" }, status: "deadline" });

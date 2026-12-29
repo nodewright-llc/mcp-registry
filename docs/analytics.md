@@ -15,11 +15,33 @@ One data point per tool call, and nothing else:
 | `blob2` | unused | Always an empty string. Search query text, server names, and filter strings are not stored. The column remains so older rows, and `blob3` / `blob4`, keep their positions. |
 | `blob3` | status | `ok`, `input_error`, `not_found`, `registry_http_error`, `registry_timeout`, `registry_error`, `cancelled`, `internal_error`, or `deadline` |
 | `blob4` | server_version | Package version of the Worker, such as `0.4.0` |
+| `blob5` | reason_code | Fixed reason code, listed below. Older rows have an empty value. |
 | `double1` | result_count | Servers returned (`get_server`: 1; `check_server_health`: remotes checked) |
 | `double2` | latency_ms | Time the tool took, in milliseconds |
 | `double3` | zero_result | `1` when a successful call returned nothing, else `0` |
 | `double4` | is_error | `1` when the call failed, else `0` |
 | `double5` | match_tier | `search_servers` only: how well the best of the top 3 results matches the query. `1` official or exact name, `2` whole words in the name, `3` substring only, `4` no results. `0` for other tools, failed calls, and rows written before this column existed. Worked out from the result names the tool already returned. |
+
+### Reason codes
+
+`blob5` only ever contains one of these fixed values:
+
+| Reason code | Meaning |
+| --- | --- |
+| `ok` | Successful call with results. |
+| `zero_results` | Successful call that returned zero results. For `check_server_health`, the server lists no remote endpoints. |
+| `missing_field` | A required field was missing or blank. |
+| `invalid_type` | An argument had the wrong type. |
+| `invalid_length` | An argument was too short, too long, or a blank version. |
+| `invalid_value` | An argument had another invalid value, such as a bad limit or cursor. |
+| `upstream_404_no_fallback_match` | The registry returned 404 and the fallback search found no candidates, or the name was too short to search. |
+| `ambiguous_name` | Close candidates were found, but none could be chosen as the only safe match. Includes names that differ only in separators. |
+| `no_exact_match` | The fallback search returned candidates, but none resolved to the requested name. |
+| `version_not_found` | The server exists, but the requested version was not found. |
+| `fallback_failed` | The fallback search after an initial 404 failed. The caller still sees the same "Server not found" response, and `blob3` remains `not_found`. |
+| `registry_http_error`, `registry_timeout`, `registry_error`, `cancelled`, `internal_error`, `deadline` | Other failures, matching the status in `blob3`. |
+
+The reason code never stores an argument or anything derived from one.
 
 ## What is never recorded
 
@@ -110,6 +132,17 @@ aesql "SELECT blob1 AS tool, blob3 AS status, SUM(_sample_interval) AS calls
 FROM mcp_registry_tool_calls
 WHERE double4 = 1 AND timestamp > NOW() - INTERVAL '7' DAY
 GROUP BY tool, status
+ORDER BY calls DESC
+FORMAT JSON"
+```
+
+Errors by reason code, last day:
+
+```bash
+aesql "SELECT blob1 AS tool, blob5 AS reason_code, SUM(_sample_interval) AS calls
+FROM mcp_registry_tool_calls
+WHERE double4 = 1 AND timestamp > NOW() - INTERVAL '1' DAY
+GROUP BY tool, reason_code
 ORDER BY calls DESC
 FORMAT JSON"
 ```
