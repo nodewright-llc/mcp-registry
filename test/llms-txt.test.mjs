@@ -190,7 +190,7 @@ test("/llms.txt supports HEAD and CORS preflight and rejects writes", async () =
 test("/llms.txt describes search queries consistently with the privacy page", async () => {
   const body = await content();
   assert.doesNotMatch(body, /Search query text is not stored/i);
-  assert.ok(body.includes("New analytics records do not store search query text, but older analytics records may still include a masked search string until they expire. Search queries are sent to the official MCP Registry. Search queries and their results are kept in a cache for 5 minutes."));
+  assert.ok(body.includes("New analytics records do not store search query text, but older analytics records may still include a masked search string until they expire. Search queries are sent to the official MCP Registry. Search queries and their results can be reused from cache for up to about 10 minutes."));
 });
 
 test("/llms.txt rate limit matches MCP_RATE_LIMITER in wrangler.toml", async () => {

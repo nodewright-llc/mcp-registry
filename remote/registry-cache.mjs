@@ -22,7 +22,9 @@
 // results (lib/core.mjs searchServers, options.resultCache), so a repeat search
 // in any isolate of a location also skips parsing the registry pages.
 
-const DEFAULT_TTL_SECONDS = 300;
+const DEFAULT_MEMORY_TTL_SECONDS = 300;
+const DEFAULT_EDGE_TTL_SECONDS = 300;
+const DEFAULT_TTL_SECONDS = DEFAULT_MEMORY_TTL_SECONDS;
 const DEFAULT_MAX_ENTRIES = 64;
 // Total characters of cached JSON text held in memory (about 8 MB as ASCII).
 // Each body is already capped at 1 MB by registryFetch.
@@ -51,12 +53,13 @@ function defaultEdgeCache() {
 // stored under in caches.default, and edgeTag the value of EDGE_KEY_HEADER that
 // marks this kind of entry, so one kind is never read as another.
 function createTieredCache(options, { edgeKeyFor, edgeTag, defaultMaxEntries, defaultMaxMemoryChars }) {
-  const ttlMs = (Number.isFinite(options.ttlSeconds) ? options.ttlSeconds : DEFAULT_TTL_SECONDS) * 1000;
+  const ttlMs = (Number.isFinite(options.ttlSeconds) ? options.ttlSeconds : DEFAULT_MEMORY_TTL_SECONDS) * 1000;
   const maxEntries = Number.isFinite(options.maxEntries) ? options.maxEntries : defaultMaxEntries;
   const maxMemoryChars = Number.isFinite(options.maxMemoryChars) ? options.maxMemoryChars : defaultMaxMemoryChars;
   const now = typeof options.now === "function" ? options.now : () => Date.now();
   const edge = options.edgeCache === undefined ? defaultEdgeCache() : options.edgeCache;
-  const ttlSeconds = Math.max(1, Math.round(ttlMs / 1000));
+  const edgeTtlMs = (Number.isFinite(options.ttlSeconds) ? options.ttlSeconds : DEFAULT_EDGE_TTL_SECONDS) * 1000;
+  const ttlSeconds = Math.max(1, Math.round(edgeTtlMs / 1000));
 
   // key -> { body, chars, expires }. Map order is least recently used first.
   const memory = new Map();
@@ -209,7 +212,9 @@ function createSearchResultCache(options = {}) {
 }
 
 export {
+  DEFAULT_EDGE_TTL_SECONDS,
   DEFAULT_MAX_RESULT_ENTRIES,
+  DEFAULT_MEMORY_TTL_SECONDS,
   DEFAULT_TTL_SECONDS,
   EDGE_KEY_HEADER,
   EDGE_KEY_VERSION,

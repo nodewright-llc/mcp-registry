@@ -193,7 +193,7 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
         /For <code>check_server_health<\/code>, the Worker also makes an unauthenticated request to the https remote URL listed in that registry entry/,
       );
       assert.match(html, /NodeWright does not knowingly store personal data in its database/);
-      assert.match(html, /5-minute search-results cache is kept briefly in memory and in Cloudflare's edge cache/);
+      assert.match(html, /Search queries and their results can be reused from cache for up to about 10 minutes\./);
       assert.match(html, /Transient request metadata is kept in memory for short-window rate limiting/);
       assert.match(html, /Per-request Cloudflare Workers invocation logs are disabled/);
       assert.match(html, /invocation_logs = false/);
