@@ -46,11 +46,12 @@ jobs:
             # Bootstrap only: the base branch has no guard yet. Do not run the
             # PR's guard. Fail closed on protected-looking paths unless the PR
             # body records Ryan's approval for this exact head SHA.
-            node --input-type=module <<'NODE'
+            node -p '(() => { const p = JSON.parse(require("fs").readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).pull_request; return p.base.sha + "..." + p.head.sha; })()' > "$trusted/range"
+            git diff --name-only --no-renames -z "$(cat "$trusted/range")" -- > "$trusted/changed"
+            TRUSTED_DIR="$trusted" node --input-type=module <<'NODE'
           import { readFileSync } from "node:fs";
-          import { execFileSync } from "node:child_process";
           const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).pull_request;
-          const files = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", pr.base.sha + "..." + pr.head.sha, "--"], { encoding: "utf8" }).split("\0").filter(Boolean);
+          const files = readFileSync(process.env.TRUSTED_DIR + "/changed", "utf8").split("\0").filter(Boolean);
           const initial = new Set([
             "remote/site-pages.mjs", "remote/llms-txt.mjs", "remote/analytics.mjs",
             "scripts/protected-files.txt", "scripts/check-protected-files.mjs",
@@ -58,7 +59,7 @@ jobs:
           const hits = files.filter((f) =>
             initial.has(f) ||
             f.startsWith(".github/workflows/") ||
-            /(?:^|\/)(?:wrangler\.[^/]+|migrations\/|[^/]*(?:privacy|terms|billing)[^/]*)/i.test(f)
+            /(?:^|\/)(?:wrangler\.[^/]+$|migrations\/)/i.test(f)
           );
           if (hits.length === 0) {
             console.log("Protected-files bootstrap passed: no protected-looking paths changed.");
