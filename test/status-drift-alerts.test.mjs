@@ -86,11 +86,52 @@ test("no pill boxes or pill badges in the section or its CSS", () => {
   assert.doesNotMatch(sec, /class="[^"]*(pill|badge|chip)/);
   const css = [...html.matchAll(/\.drift[^{]*\{([^}]*)\}/g)].map((m) => m[1]).join("\n");
   assert.ok(css.length > 0, "drift CSS present");
-  assert.match(html, /\.drift-counts b\{[^}]*overflow-wrap:anywhere/, "unavailable counter wraps inside its column");
   for (const m of css.matchAll(/border-radius:\s*([^;}]+)/g)) {
     assert.ok(["0", "4px"].includes(m[1].trim()), `radius ${m[1]} is square or 4px`);
   }
   assert.match(html, /\.drift\{[^}]*border-left:2px solid var\(--mint\)/, "2px mint left accent");
+});
+
+test("drift counter text keeps wrapping and no other CSS rule turns it off", () => {
+  const html = renderOverview({ servers: [srv(1)], nowMs: NOW, breakingUnavailable: true }).html;
+  const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+  let wraps = false;
+  for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selectors = rule[1].split(/,(?![^()]*\))/).map((s) => s.trim());
+    for (const declaration of rule[2].split(";")) {
+      const colon = declaration.indexOf(":");
+      if (colon < 0) continue;
+      const property = declaration.slice(0, colon).trim().toLowerCase();
+      const value = declaration.slice(colon + 1).replace(/!\s*important/i, "").trim().toLowerCase();
+      const disablesWrapping =
+        ((property === "overflow-wrap" || property === "word-wrap") && !["anywhere", "break-word"].includes(value)) ||
+        (property === "white-space" && ["nowrap", "pre"].includes(value)) ||
+        ((property === "text-wrap" || property === "text-wrap-mode") && value === "nowrap") ||
+        property === "all";
+      for (const selector of selectors) {
+        if (selector === ".drift-counts b" && property === "overflow-wrap" && value === "anywhere") wraps = true;
+        if (!disablesWrapping) continue;
+        const parts = selector.split(/\s*[>+~]\s*|\s+/);
+        const last = parts.filter(Boolean).pop() || "";
+        const element = last.match(/^[a-z][a-z0-9]*/i);
+        // Only the counter itself or an ancestor can inherit or set its wrapping.
+        const relevantElements = ["html", "body", "main", "section", "div", "b", "strong"];
+        if (element && !relevantElements.includes(element[0].toLowerCase())) continue;
+        const classes = [...last.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
+        const ids = [...last.matchAll(/#([\w-]+)/g)].map((m) => m[1]);
+        const counterContext = ["overview", "drift", "drift-main", "drift-counts"];
+        if (classes.some((c) => !counterContext.includes(c))) continue;
+        if (ids.some((id) => id !== "drift-alerts")) continue;
+        if (last.includes("::") || /:(before|after|hover|focus)/.test(last)) continue;
+        if (parts.some((part) => /^(td|th|tr|table|tbody|thead)$|^\.detail$/.test(part))) continue;
+        assert.fail("CSS turns off Drift counter wrapping: " + selector + " { " + property + ": " + value + " }");
+      }
+    }
+  }
+  assert.ok(wraps, "unavailable counter wraps inside its column");
+  for (const tag of section(html).matchAll(/<(?:div|section|b|p)\b[^>]*\bstyle\s*=\s*"[^"]*"[^>]*>/gi)) {
+    assert.doesNotMatch(tag[0], /overflow-wrap|word-wrap|white-space|text-wrap|all\s*:/i);
+  }
 });
 
 test("no security-signal fields or audit-preview counts appear in the section", () => {
