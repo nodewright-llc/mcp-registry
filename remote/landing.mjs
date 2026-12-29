@@ -85,17 +85,17 @@ function landingHtml({ endpoint, version }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NodeWright Registry</title>
-<meta name="description" content="Finds MCP servers from the official registry and shows whether they are up. Look at live status without installing.">
+<meta name="description" content="Finds MCP servers from the official registry and shows whether they are reachable. Look at live status without installing.">
 <link rel="canonical" href="https://mcp.nodewright.com/">
 <meta property="og:title" content="NodeWright Registry">
-<meta property="og:description" content="Finds MCP servers from the official registry and shows whether they are up. Look at live status without installing.">
+<meta property="og:description" content="Finds MCP servers from the official registry and shows whether they are reachable. Look at live status without installing.">
 <meta property="og:url" content="https://mcp.nodewright.com/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="NodeWright">
 <meta property="og:image" content="https://nodewright.com/og/nodewright-og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="NodeWright Registry">
-<meta name="twitter:description" content="Finds MCP servers from the official registry and shows whether they are up. Look at live status without installing.">
+<meta name="twitter:description" content="Finds MCP servers from the official registry and shows whether they are reachable. Look at live status without installing.">
 <meta name="twitter:image" content="https://nodewright.com/og/nodewright-og.png">
 <style>
 :root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
@@ -115,7 +115,7 @@ pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
 </head>
 <body>
 <h1>NodeWright Registry</h1>
-<p class="lede">Finds MCP servers from the official registry and shows whether they are up.</p>
+<p class="lede">Finds MCP servers from the official registry and shows whether they are reachable.</p>
 <p class="try"><a class="primary" href="https://mcp.nodewright.com/status">Live MCP server status</a></p>
 <p>You can look at the live status page without installing anything. Install options are below if you want to search from an editor.</p>
 ${communityStrip()}

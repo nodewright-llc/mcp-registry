@@ -84,7 +84,11 @@ function statusUp(text) {
   return [...words.matchAll(/(?<![\p{L}\p{N}_/.-])up(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_/-])/giu)].map((m) => words.slice(Math.max(0, m.index - 80), m.index + 80).replace(/\s+/g, " "));
 }
 
-test("rendered public status pages, metadata and llms.txt never use up as a status word and have no dashes", { skip }, async () => {
+function statusDown(text) {
+  return [...text.matchAll(/(?<![\p{L}\p{N}_/.-])down(?![\p{L}\p{N}_/-]|\.[\p{L}\p{N}_/-])/giu)].map((m) => text.slice(Math.max(0, m.index - 80), m.index + 80).replace(/\s+/g, " "));
+}
+
+test("rendered public status pages, homepage, metadata and llms.txt avoid old status words and have no dashes", { skip }, async () => {
   const { request } = fixture();
   const paths = [
     "/status", "/status/map", "/status/about", "/status/pricing", "/status/corrections",
@@ -103,7 +107,24 @@ test("rendered public status pages, metadata and llms.txt never use up as a stat
   assert.equal(llms.status, 200, "/llms.txt");
   const llmsText = await llms.text();
   assert.match(llmsText, /^# NodeWright Registry/);
-  for (const hit of statusUp(llmsText)) failures.push("/llms.txt: " + hit);
+  for (const hit of [...statusUp(llmsText), ...statusDown(llmsText)]) failures.push("/llms.txt: " + hit);
+  const homepage = await handleMcpHttp(new Request("https://mcp.nodewright.com/", {
+    headers: { accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" },
+  }));
+  assert.equal(homepage.status, 200, "/");
+  assert.match(homepage.headers.get("content-type") || "", /text\/html/);
+  const homeHtml = await homepage.text();
+  for (const hit of statusUp(publicText(homeHtml))) failures.push("/: " + hit);
+  const phrase = "Finds MCP servers from the official registry and shows whether they are reachable.";
+  for (const pattern of [
+    /<meta name="description" content="([^"]*)"/,
+    /<meta property="og:description" content="([^"]*)"/,
+    /<meta name="twitter:description" content="([^"]*)"/,
+    /<p class="lede">([^<]*)<\/p>/,
+  ]) {
+    const value = decode(pattern.exec(homeHtml)?.[1] || "");
+    if (!value.includes(phrase)) failures.push("/: unexpected homepage wording: " + value);
+  }
   assert.deepEqual(failures, []);
 });
 
@@ -111,6 +132,10 @@ test("leftover status check finds up at the end of a sentence and ignores intern
   for (const text of ["Server is up.", "Server is Up.", "Server is up. Next check soon.", 'He said "Server is up."', "(Server is up.)", "Server is up"]) {
     assert.equal(statusUp(text).length, 1, text);
   }
+  for (const text of ["Server is down.", "Down", "live reachable, degraded, down and unknown status"]) {
+    assert.equal(statusDown(text).length, 1, text);
+  }
+  assert.deepEqual(statusDown("download down.json /down down_count Not reachable"), []);
   for (const text of ["up.json", "state.up", "up-time", "up_count", "/up", "updates", "uptime", "backup.", "Good to sign up.", "Cached for up to 10 minutes.", "Cached for up to about 10 minutes.", "Server is Reachable."]) {
     assert.deepEqual(statusUp(text), [], text);
   }
@@ -123,7 +148,7 @@ test("llms.txt uses Reachable and includes the approved definition", async () =>
   const expected = [
     ["https://mcp.nodewright.com/", "Finds MCP servers from the official registry and shows whether they are reachable."],
     ["https://mcp.nodewright.com/status/about", "what reachable and not reachable mean"],
-    ["https://mcp.nodewright.com/status/map", "live reachable, degraded, down and unknown status."],
+    ["https://mcp.nodewright.com/status/map", "live reachable, degraded, not reachable and unknown status."],
   ];
   for (const [url, wording] of expected) {
     const line = lines.find((l) => l.includes("](" + url + ")"));
@@ -132,6 +157,7 @@ test("llms.txt uses Reachable and includes the approved definition", async () =>
     assert.doesNotMatch(line, /[\u2013\u2014]/);
   }
   assert.deepEqual(statusUp(lines.join("\n")), [], "/llms.txt");
+  assert.deepEqual(statusDown(lines.join("\n")), [], "/llms.txt");
   const about = lines.find((l) => l.includes("](https://mcp.nodewright.com/status/about)"));
   assert.ok(about.includes("Reachable: Answered a basic request, including sign-in responses. We don't call tools."), about);
 });

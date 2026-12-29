@@ -99,7 +99,7 @@ test("GET / for a browser returns the HTML landing page with install buttons", a
     assert.ok(html.includes("Add custom connector"));
     assert.ok(html.includes(links.claudeCode));
     assert.match(html, /<h1>NodeWright Registry<\/h1>/);
-    assert.match(html, /Finds MCP servers from the official registry and shows whether they are up\./);
+    assert.match(html, /Finds MCP servers from the official registry and shows whether they are reachable\./);
     assert.match(html, /href="https:\/\/mcp\.nodewright\.com\/status">Live MCP server status<\/a>/);
     assert.match(html, /<link rel="canonical" href="https:\/\/mcp\.nodewright\.com\/"/);
     assert.match(html, /You can look at the live status page without installing anything/);

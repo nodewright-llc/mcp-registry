@@ -27,7 +27,7 @@ Independent project by NodeWright LLC. Not affiliated with the Model Context Pro
 - [Live MCP server status](https://mcp.nodewright.com/status): Live uptime, latency, and tool-change tracking for remote MCP servers. Checked from Cloudflare.
 - [Pricing](https://mcp.nodewright.com/status/pricing): Prices for mcp-lock and the provenance feed.
 - [How NodeWright checks MCP servers](https://mcp.nodewright.com/status/about): Methodology for NodeWright's live MCP server status: what we check, what reachable and not reachable mean, how often, our User-Agent, and how to opt out. Reachable: Answered a basic request, including sign-in responses. We don't call tools.
-- [Live MCP Ecosystem Map](https://mcp.nodewright.com/status/map): Interactive honeycomb map of monitored MCP servers, grouped by ecosystem category with live reachable, degraded, down and unknown status.
+- [Live MCP Ecosystem Map](https://mcp.nodewright.com/status/map): Interactive honeycomb map of monitored MCP servers, grouped by ecosystem category with live reachable, degraded, not reachable and unknown status.
 
 ## Discovery
 
