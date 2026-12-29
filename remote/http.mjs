@@ -113,14 +113,14 @@ function responseFormat(request) {
 function checkProtocolHeader(request) {
   const version = request.headers.get("mcp-protocol-version");
   if (version !== null && !SUPPORTED_PROTOCOLS.has(version.trim())) {
-    throw new HttpError(400, -32600, `Unsupported MCP-Protocol-Version: ${version.slice(0, MAX_ECHOED_HEADER_CHARS)}`);
+    throw new HttpError(400, -32600, `Unsupported MCP-Protocol-Version: ${version.slice(0, MAX_ECHOED_HEADER_CHARS)}. Supported versions: ${[...SUPPORTED_PROTOCOLS].join(", ")}.`);
   }
 }
 
 async function readBody(request) {
   const declared = request.headers.get("content-length");
   if (declared !== null && Number(declared) > MAX_REQUEST_BODY_BYTES) {
-    throw new HttpError(413, -32600, `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes.`);
+    throw new HttpError(413, -32600, `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes. Send a smaller request.`);
   }
   if (!request.body) return "";
   const reader = request.body.getReader();
@@ -132,7 +132,7 @@ async function readBody(request) {
       if (done) break;
       size += value.byteLength;
       if (size > MAX_REQUEST_BODY_BYTES) {
-        throw new HttpError(413, -32600, `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes.`);
+        throw new HttpError(413, -32600, `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes. Send a smaller request.`);
       }
       chunks.push(value);
     }
@@ -252,7 +252,7 @@ async function handlePost(request, deadlineMs, options) {
   try {
     msg = JSON.parse(text);
   } catch {
-    throw new HttpError(400, -32700, "Parse error");
+    throw new HttpError(400, -32700, "Parse error. Send one JSON-RPC 2.0 message encoded as valid JSON.");
   }
   if (Array.isArray(msg)) {
     throw new HttpError(400, -32600, "Batch requests are not supported. Send one JSON-RPC message per POST.");
@@ -260,7 +260,7 @@ async function handlePost(request, deadlineMs, options) {
   if (isNotificationOrResponse(msg)) return emptyResponse(202);
   if (!isRequestMessage(msg)) {
     const id = msg && typeof msg === "object" && validId(msg.id) ? msg.id : null;
-    return jsonResponse(400, rpcError(id, -32600, "Invalid Request"));
+    return jsonResponse(400, rpcError(id, -32600, "Invalid Request. Send one JSON-RPC 2.0 object with a method and an id."));
   }
   if (!validId(msg.id)) {
     return jsonResponse(400, rpcError(null, -32600, "Invalid Request: id must be a string or number."));
@@ -304,7 +304,7 @@ async function handlePost(request, deadlineMs, options) {
       latencyMs: Date.now() - started,
     });
     // Only a timeout gets here: every request with an id gets an answer from the core.
-    return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms.`));
+    return jsonResponse(504, rpcError(msg.id, -32603, `Timed out after ${deadlineMs}ms. Retry later, or use a smaller limit or a narrower query.`));
   }
 
   const headers = {};

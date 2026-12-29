@@ -89,7 +89,7 @@ test("a failed fallback search is recorded separately without changing the respo
   for (const tool of ["get_server", "list_server_versions", "check_server_health"]) {
     await run(registry([], { fallbackStatus: 400 }), async ({ http, points }) => {
       const result = await http(tool, { name: "com.example/moonbridge" });
-      const expected = "Server not found: com.example/moonbridge" + (tool === "list_server_versions" ? "" : " (version latest)") + ".";
+      const expected = "Server not found: com.example/moonbridge" + (tool === "list_server_versions" ? "" : " (version latest)") + ". Use search_servers or list_servers to find the exact server name.";
       assert.equal(result.isError, true);
       assert.ok(result.content[0].text.endsWith(expected), result.content[0].text);
       assert.equal(points[0].blobs[2], "not_found");
