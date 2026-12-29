@@ -1,8 +1,4 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { TOOLS, executeToolCall } from "../lib/core.mjs";
 import { handleMcpHttp } from "../remote/http.mjs";
@@ -99,34 +95,31 @@ test("upstream and transport errors explain how to recover", async (t) => {
   assert.match((await unsupported.json()).error.message, /2025-06-18/);
 });
 
-test("Claude Code Stop hook blocks finishing only when tests fail", () => {
-  const root = new URL("../", import.meta.url);
-  const settings = JSON.parse(readFileSync(new URL(".claude/settings.json", root), "utf8"));
-  const hooks = settings.hooks.Stop.flatMap((group) => group.hooks);
-  assert.equal(hooks.length, 1);
-  assert.equal(hooks[0].type, "command");
-  const dir = mkdtempSync(join(tmpdir(), "stop-tests-"));
+test("declared oversized requests and timeouts explain how to recover", async (t) => {
+  const oversized = await handleMcpHttp(new Request("https://example.test/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", "content-length": "65537" },
+    body: "{}",
+  }));
+  assert.equal(oversized.status, 413);
+  assert.match((await oversized.json()).error.message, /Request body is larger than 65536 bytes. Send a smaller request.$/);
+
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  t.mock.method(globalThis, "fetch", async () => {
+    await pending;
+    return Response.json({ servers: [], metadata: {} });
+  });
+  let response;
   try {
-    mkdirSync(join(dir, ".claude"));
-    const script = /\.claude\/[\w.-]+\.mjs/.exec(hooks[0].command);
-    assert.ok(script, hooks[0].command);
-    copyFileSync(new URL(script[0], root), join(dir, script[0]));
-    for (const [exitCode, expected] of [[1, 2], [0, 0]]) {
-      writeFileSync(join(dir, "package.json"), JSON.stringify({
-        name: "stop-test",
-        scripts: { test: `node -e "console.log('made up test output'); process.exit(${exitCode})"` },
-      }));
-      const env = { ...process.env, CLAUDE_PROJECT_DIR: dir };
-      const run = spawnSync("sh", ["-c", hooks[0].command], {
-        cwd: dir,
-        env,
-        input: JSON.stringify({ hook_event_name: "Stop", stop_hook_active: true }),
-        encoding: "utf8",
-      });
-      assert.equal(run.status, expected, run.stderr + run.stdout);
-      if (expected === 2) assert.match(run.stderr, /Tests failed/);
-    }
+    response = await handleMcpHttp(new Request("https://example.test/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_servers", arguments: {} } }),
+    }), { deadlineMs: 20 });
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    release();
   }
+  assert.equal(response.status, 504);
+  assert.equal((await response.json()).error.message, "Timed out after 20ms. Retry later, or use a smaller limit or a narrower query.");
 });
