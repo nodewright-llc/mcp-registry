@@ -26,6 +26,10 @@ const ORIGIN = "https://mcp.nodewright.com";
 
 const env = (d, extra = {}) => ({ STATUS_DB: d, STRIPE_WEBHOOK_SECRET: SIGNING, STRIPE_ALERTS_API_KEY: READ_VALUE, ALERTS_SECRET_KEY: SECRET, ...extra });
 const db = () => createFakeD1(sqlite);
+function seed(d, sub = "sub_1", created = null) {
+  d.raw.prepare("INSERT INTO alert_teams (stripe_subscription_id, stripe_customer_id, status, created_at, stripe_event_created) VALUES (?, 'cus_1', 'active', ?, ?)").run(sub, iso(T0), created);
+}
+
 const teams = (d) => d.raw.prepare("SELECT * FROM alert_teams ORDER BY id").all().map((r) => ({ ...r }));
 const events = (d) => d.raw.prepare("SELECT COUNT(*) AS n FROM alert_stripe_events").get().n;
 
@@ -43,10 +47,7 @@ async function postEvent(d, event, { nowMs = T0, fetchImpl, extraEnv = {} } = {}
     new Request(ORIGIN + "/status/alerts/stripe", { method: "POST", body, headers: { "content-type": "application/json", "stripe-signature": "t=" + t + ",v1=" + (await sign(body, t)) } }),
     env(d, extraEnv),
     {},
-    { now: () => nowMs, fetch: fetchImpl ?? (async (url) => {
-      if (String(event.type).startsWith("customer.subscription.") && String(url).includes("/subscriptions/")) return Response.json(event.data.object);
-      throw new Error("no network");
-    }) },
+    { now: () => nowMs, fetch: fetchImpl ?? (async () => { throw new Error("no network"); }) },
   );
 }
 
@@ -68,14 +69,10 @@ function paidSession(extra = {}) {
     livemode: true,
     created: Math.floor(T0 / 1000),
     customer: "cus_1",
-    subscription: { id: "sub_1", status: "active", customer: "cus_1", items: { data: [{ price: { id: DRIFT_ALERTS_PRICE_ID, product: DRIFT_ALERTS_PRODUCT_ID } }] } },
+    subscription: { id: "sub_1", status: "active", livemode: true, customer: "cus_1", items: { data: [{ price: { id: DRIFT_ALERTS_PRICE_ID, product: DRIFT_ALERTS_PRODUCT_ID } }] } },
     line_items: { data: [{ price: { id: DRIFT_ALERTS_PRICE_ID, product: DRIFT_ALERTS_PRODUCT_ID } }] },
     ...extra,
   };
-}
-
-function stripeFetch(handler) {
-  return async (url, init) => handler(String(url), init);
 }
 
 function form(path, fields, headers = { origin: ORIGIN }) {
@@ -87,7 +84,7 @@ function form(path, fields, headers = { origin: ORIGIN }) {
 }
 
 async function claim(d, session = paidSession(), extraEnv = {}) {
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async () => Response.json(session) });
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
   const html = await res.text();
   return { res, html, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1], unsub: html.match(/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1] };
 }
@@ -102,7 +99,7 @@ test("1: private pages send Referrer-Policy same-origin, and Origin null is reje
   assert.equal(ok.res.status, 200);
 });
 
-test("2: Stripe 429, 502, network errors, soft errors, and timeouts return 500 and do not record the event", { skip }, async () => {
+test("2: Stripe errors and malformed responses during claim return 503 and create nothing", { skip }, async () => {
   const cases = [
     async () => new Response("slow", { status: 429 }),
     async () => new Response("bad", { status: 502 }),
@@ -112,20 +109,15 @@ test("2: Stripe 429, 502, network errors, soft errors, and timeouts return 500 a
   ];
   for (const handler of cases) {
     const d = db();
-    const ev = checkoutEvent("checkout.session.completed");
-    const res = await postEvent(d, ev, { fetchImpl: stripeFetch(handler) });
-    assert.equal(res.status, 500);
-    assert.equal(events(d), 0);
+    const session = paidSession();
+    const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+      now: () => T0,
+      fetch: async (url, init) => String(url).includes("/subscriptions/") ? handler(url, init) : Response.json(session),
+    });
+    assert.equal(res.status, 503);
     assert.equal(teams(d).length, 0);
-    const retry = await postEvent(d, ev, { fetchImpl: async (url) => Response.json(String(url).includes("/subscriptions/") ? paidSession().subscription : paidSession()) });
-    assert.equal(await retry.text(), "linked");
-    assert.equal(events(d), 1);
-    assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
+    assert.equal((await claim(d, session)).res.status, 200);
   }
-  const missing = db();
-  const res = await postEvent(missing, checkoutEvent("checkout.session.completed"), { extraEnv: { STRIPE_ALERTS_API_KEY: "" } });
-  assert.equal(res.status, 503);
-  assert.equal(events(missing), 0);
 });
 
 test("2: stripeGet aborts a hung Stripe request", { skip }, async () => {
@@ -138,26 +130,30 @@ test("2: stripeGet aborts a hung Stripe request", { skip }, async () => {
     });
   };
   const started = Date.now();
-  const res = await postEvent(d, checkoutEvent("checkout.session.completed"), { fetchImpl });
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
   assert.equal(sawSignal, true);
-  assert.equal(res.status, 500);
-  assert.equal(events(d), 0);
+  assert.equal(res.status, 503);
+  assert.equal(teams(d).length, 0);
   assert.ok(Date.now() - started < 15000);
 });
 
-test("2: Stripe 404 is final and the event is recorded", { skip }, async () => {
+test("2: Stripe 404 during claim refuses the claim", { skip }, async () => {
   const d = db();
-  const res = await postEvent(d, checkoutEvent("checkout.session.completed"), { fetchImpl: async () => new Response("missing", { status: 404 }) });
-  assert.equal(res.status, 200);
-  assert.equal(await res.text(), "not_found");
-  assert.equal(events(d), 1);
+  const session = paidSession();
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+    now: () => T0,
+    fetch: async (url) => String(url).includes("/subscriptions/") ? new Response("missing", { status: 404 }) : Response.json(session),
+  });
+  assert.equal(res.status, 400);
+  assert.equal(teams(d).length, 0);
 });
 
 test("3: a $0 price on the Drift Alerts product does not create a team, and test mode is always ignored", { skip }, async () => {
   const d = db();
-  const free = subEvent("customer.subscription.created", { price: "price_free_0", product: DRIFT_ALERTS_PRODUCT_ID });
-  assert.equal(await (await postEvent(d, free)).text(), "other_product");
-  assert.equal(teams(d).length, 0);
+  seed(d);
+  const free = subEvent("customer.subscription.updated", { price: "price_free_0", product: DRIFT_ALERTS_PRODUCT_ID });
+  assert.equal(await (await postEvent(d, free)).text(), "product_removed");
+  assert.equal(teams(d)[0].status, "inactive");
 
   const testMode = db();
   const ev = subEvent("customer.subscription.created", { livemode: false });
@@ -176,33 +172,24 @@ test("3: a $0 price on the Drift Alerts product does not create a team, and test
 
 test("4: product switch revokes access, same-second cancel stays canceled, older events do not win", { skip }, async () => {
   const d = db();
-  await postEvent(d, subEvent("customer.subscription.created", { created: 1000 }));
+  seed(d, "sub_1", 1000);
   assert.equal(teams(d)[0].status, "active");
   await postEvent(d, subEvent("customer.subscription.updated", { price: "price_other", created: 1001 }));
   assert.equal(teams(d)[0].status, "inactive");
 
   const same = db();
-  await postEvent(same, subEvent("customer.subscription.created", { created: 2000 }));
+  seed(same, "sub_1", 2000);
   await postEvent(same, subEvent("customer.subscription.deleted", { status: "canceled", created: 2005 }));
   await postEvent(same, subEvent("customer.subscription.updated", { status: "active", created: 2005 }));
   assert.equal(teams(same)[0].status, "canceled");
   assert.ok(teams(same)[0].canceled_at);
 
   const order = db();
-  await postEvent(order, subEvent("customer.subscription.created", { created: 3000 }));
+  seed(order, "sub_1", 3000);
   await postEvent(order, subEvent("customer.subscription.updated", { status: "past_due", created: 3010 }));
   assert.equal(teams(order)[0].status, "inactive");
   await postEvent(order, subEvent("customer.subscription.updated", { status: "active", created: 3005 }));
   assert.equal(teams(order)[0].status, "inactive");
-});
-
-test("5: unpaid checkout.session.completed does not link; async_payment_succeeded does once paid", { skip }, async () => {
-  const d = db();
-  await postEvent(d, subEvent("customer.subscription.created"));
-  assert.equal(await (await postEvent(d, checkoutEvent("checkout.session.completed", { payment_status: "unpaid" }))).text(), "unpaid");
-  assert.equal(teams(d)[0].stripe_checkout_session_id, null);
-  assert.equal(await (await postEvent(d, checkoutEvent("checkout.session.async_payment_succeeded", { payment_status: "paid" }))).text(), "linked");
-  assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
 });
 
 test("6: deletion keeps active and reactivated teams, and deletes at most 100", { skip }, async () => {
@@ -306,7 +293,7 @@ test("12: NaN tolerance fails closed, and oversized multibyte form bodies return
 test("r2 1: a subscription switched to another price and then canceled is deleted after 30 days", { skip }, async () => {
   for (const type of ["customer.subscription.deleted", "customer.subscription.updated"]) {
     const d = db();
-    await postEvent(d, subEvent("customer.subscription.created", { created: 1000 }));
+    seed(d, "sub_1", 1000);
     await postEvent(d, subEvent("customer.subscription.updated", { price: "price_other", created: 1001 }));
     assert.equal(teams(d)[0].status, "inactive");
     await postEvent(d, subEvent(type, { status: "canceled", price: "price_other", created: 1002 }));
@@ -326,7 +313,11 @@ test("r2 2: claim requires the current subscription to have the Drift Alerts pri
   assert.equal(res.res.status, 400);
   assert.equal(res.manage, undefined);
   assert.equal(teams(d).length, 0);
-  assert.equal((await claim(d, paidSession({ subscription: "sub_1" }))).res.status, 400);
+  const missing = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, {
+    now: () => T0,
+    fetch: async (url) => String(url).includes("/subscriptions/") ? new Response("missing", { status: 404 }) : Response.json(paidSession({ subscription: "sub_1" })),
+  });
+  assert.equal(missing.status, 400);
   assert.equal((await claim(d, paidSession())).res.status, 200);
 });
 
@@ -341,11 +332,13 @@ test("r2 3: live mode is always required and the removed test-mode flag has no e
     assert.equal((await claim(d, paidSession({ livemode }), { ALERTS_STRIPE_TEST_MODE: "on" })).res.status, 400);
   }
   assert.equal(teams(d).length, 0);
-  assert.equal(await (await postEvent(d, subEvent("customer.subscription.created"))).text(), "created");
+  seed(d);
+  assert.equal(await (await postEvent(d, subEvent("customer.subscription.created"))).text(), "updated");
 });
 
 test("r2 4: same-second inactive does not replace active unless the price changed; canceled is terminal per subscription", { skip }, async () => {
   const d = db();
+  seed(d);
   await postEvent(d, subEvent("customer.subscription.updated", { status: "active", created: 4000 }));
   await postEvent(d, subEvent("customer.subscription.created", { status: "incomplete", created: 4000 }));
   assert.equal(teams(d)[0].status, "active");
@@ -365,6 +358,7 @@ test("r2 4: same-second inactive does not replace active unless the price change
     assert.equal(teams(d)[0].status, "canceled");
     assert.equal(teams(d)[0].canceled_at, iso(T0));
   }
+  seed(d, "sub_2");
   await postEvent(d, subEvent("customer.subscription.created", { sub: "sub_2", status: "active", created: 4004 }));
   assert.deepEqual(teams(d).map((t) => [t.stripe_subscription_id, t.status]), [["sub_1", "canceled"], ["sub_2", "active"]]);
 });
@@ -380,48 +374,144 @@ test("r2 5: daily job prunes Stripe events older than 30 days in multiple batche
   assert.deepEqual(d.raw.prepare("SELECT id FROM alert_stripe_events ORDER BY id").all().map((r) => r.id), ["evt_boundary", "evt_recent"]);
 });
 
-for (const [name, type, status, currentStatus] of [
-  ["price-removal update first", "customer.subscription.updated", "active", "active"],
-  ["deleted event with another price first", "customer.subscription.deleted", "canceled", "deleted"],
-  ["updated(canceled) event with another price first", "customer.subscription.updated", "canceled", "canceled"],
-]) {
-  test("r3: " + name + " followed by an older created event creates no team", { skip }, async () => {
-    const d = db();
-    const t = Math.floor(T0 / 1000);
-    const calls = [];
-    const fetchImpl = async (url, init) => {
-      calls.push({ url: String(url), signal: init?.signal });
-      if (currentStatus === "deleted") return new Response("missing", { status: 404 });
-      const current = paidSession().subscription;
-      current.status = currentStatus;
-      current.items.data = [{ price: { id: "price_other", product: DRIFT_ALERTS_PRODUCT_ID } }];
-      return Response.json(current);
-    };
-    const first = await postEvent(d, subEvent(type, { status, price: "price_other", created: t + 10 }), { fetchImpl });
-    assert.equal(first.status, 200);
-    assert.equal(teams(d).length, 0);
 
-    const older = await postEvent(d, subEvent("customer.subscription.created", { status: "active", created: t }), { fetchImpl });
-    assert.equal(older.status, 200);
+function r5Fetch(state, hook = async () => {}) {
+  return async (url) => {
+    if (String(url).includes("/checkout/sessions/")) return Response.json(paidSession({ subscription: "sub_1" }));
+    if (String(url).includes("/subscriptions/")) {
+      const snapshot = structuredClone(state.sub);
+      await hook();
+      if (state.status) return new Response("error", { status: state.status });
+      return Response.json(snapshot);
+    }
+    throw new Error("unexpected URL");
+  };
+}
+
+async function r5Claim(d, fetchImpl) {
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
+  const html = await res.text();
+  return { status: res.status, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1] };
+}
+
+test("r5: every webhook event type for an unknown subscription records only the event id", { skip }, async () => {
+  const types = [
+    "customer.subscription.created",
+    "customer.subscription.updated",
+    "customer.subscription.paused",
+    "customer.subscription.resumed",
+    "customer.subscription.deleted",
+    "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
+    "invoice.paid",
+  ];
+  for (const type of types) {
+    const d = db();
+    let calls = 0;
+    const ev = type.startsWith("checkout.") ? checkoutEvent(type) : type.startsWith("customer.subscription.") ? subEvent(type) : { id: "evt_invoice", type, created: Math.floor(T0 / 1000), livemode: true, data: { object: {} } };
+    const res = await postEvent(d, ev, { fetchImpl: async (url) => {
+      calls++;
+      return Response.json(String(url).includes("/subscriptions/") ? paidSession().subscription : paidSession());
+    } });
+    assert.equal(res.status, 200, type);
+    assert.equal(teams(d).length, 0, type);
+    assert.equal(events(d), 1, type);
+    assert.equal(calls, 0, type);
+  }
+});
+
+for (const [name, change] of [
+  ["canceled", (sub) => { sub.status = "canceled"; }],
+  ["wrong-id", (sub) => { sub.id = "sub_other"; }],
+  ["wrong-price", (sub) => { sub.items.data = [{ price: { id: "price_other" } }]; }],
+  ["test-mode", (sub) => { sub.livemode = false; }],
+]) {
+  test("r5: claim refuses a fetched " + name + " subscription", { skip }, async () => {
+    const d = db();
+    const state = { sub: paidSession().subscription };
+    change(state.sub);
+    const res = await r5Claim(d, r5Fetch(state));
+    assert.equal(res.status, 400);
+    assert.equal(res.manage, undefined);
     assert.equal(teams(d).length, 0);
-    assert.equal(events(d), 2);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "https://api.stripe.com/v1/subscriptions/sub_1");
-    assert.ok(calls[0].signal);
   });
 }
 
-test("r3: Stripe 5xx before creating a new team returns 500 and does not record the event", { skip }, async () => {
+test("r5: claim records the fetched state at the current time", { skip }, async () => {
   const d = db();
-  const ev = subEvent("customer.subscription.created");
-  const failed = await postEvent(d, ev, { fetchImpl: async () => new Response("unavailable", { status: 503 }) });
-  assert.equal(failed.status, 500);
-  assert.equal(events(d), 0);
-  assert.equal(teams(d).length, 0);
-
-  const retry = await postEvent(d, ev, { fetchImpl: async () => Response.json(paidSession().subscription) });
-  assert.equal(retry.status, 200);
-  assert.equal(await retry.text(), "created");
-  assert.equal(events(d), 1);
+  const state = { sub: { ...paidSession().subscription, status: "trialing", customer: "cus_current" } };
+  const res = await r5Claim(d, r5Fetch(state));
+  assert.equal(res.status, 200);
   assert.equal(teams(d)[0].status, "active");
+  assert.equal(teams(d)[0].stripe_customer_id, "cus_current");
+  assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
+  assert.equal(teams(d)[0].stripe_event_created, Math.floor(T0 / 1000));
+});
+
+test("r5: cancellation while the claim fetches Stripe ends with a canceled team", { skip }, async () => {
+  const d = db();
+  const state = { sub: { ...paidSession().subscription } };
+  let calls = 0;
+  let reached;
+  let release;
+  const paused = new Promise((resolve) => { reached = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  const pending = r5Claim(d, r5Fetch(state, async () => {
+    calls++;
+    if (calls === 1) {
+      reached();
+      await gate;
+    }
+  }));
+  await Promise.race([paused, pending]);
+  state.sub.status = "canceled";
+  const canceled = await postEvent(d, subEvent("customer.subscription.deleted", { status: "canceled" }));
+  release();
+  const res = await pending;
+  assert.equal(canceled.status, 200);
+  assert.equal(res.status, 400);
+  assert.equal(res.manage, undefined);
+  assert.equal(teams(d).length, 1);
+  assert.equal(teams(d)[0].status, "canceled");
+  assert.equal(teams(d)[0].canceled_at, iso(T0));
+  assert.equal(teams(d)[0].manage_token_hash, null);
+});
+
+test("r5: daily reconcile cancels a non-entitled team and skips teams on a Stripe 5xx", { skip }, async () => {
+  const { scheduled, DAILY_CRON } = await import("../status/src/cron.mjs");
+  const d = db();
+  seed(d, "sub_canceled");
+  seed(d, "sub_error");
+  seed(d, "sub_active");
+  const before = teams(d);
+  const res = await scheduled({ cron: DAILY_CRON }, env(d), {
+    now: () => T0 + DAY,
+    fetch: async (url, init) => {
+      assert.equal(init?.method ?? "GET", "GET");
+      const id = decodeURIComponent(String(url).split("/subscriptions/")[1] ?? "");
+      if (id === "sub_error") return new Response("error", { status: 503 });
+      return Response.json({ ...paidSession().subscription, id, status: id === "sub_canceled" ? "canceled" : "active" });
+    },
+  });
+  assert.ok(res);
+  const after = teams(d);
+  assert.equal(after.length, 3);
+  assert.equal(after[0].status, "canceled");
+  assert.equal(after[0].canceled_at, iso(T0 + DAY));
+  assert.deepEqual(after[1], before[1]);
+  assert.deepEqual(after[2], before[2]);
+});
+
+test("r5: daily reconcile checks at most 100 active teams", { skip }, async () => {
+  const { reconcileAlertTeams } = await import("../status/src/alerts-setup.mjs");
+  const d = db();
+  for (let i = 0; i < 101; i++) seed(d, "sub_many_" + i);
+  let calls = 0;
+  await reconcileAlertTeams(env(d), T0, async (url) => {
+    calls++;
+    const id = decodeURIComponent(String(url).split("/subscriptions/")[1]);
+    return Response.json({ ...paidSession().subscription, id });
+  });
+  assert.equal(calls, 100);
+  assert.equal(teams(d).length, 101);
 });

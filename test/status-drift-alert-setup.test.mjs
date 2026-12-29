@@ -55,10 +55,7 @@ async function postEvent(d, event, { nowMs = T0, secret = SIGNING, t = Math.floo
     new Request("https://mcp.nodewright.com/status/alerts/stripe", { method: "POST", body, headers }),
     env(d, extraEnv),
     {},
-    { now: () => nowMs, fetch: fetchImpl ?? (async (url) => {
-      if (String(event.type).startsWith("customer.subscription.") && String(url).includes("/subscriptions/")) return Response.json(event.data.object);
-      throw new Error("no network");
-    }) },
+    { now: () => nowMs, fetch: fetchImpl ?? (async () => { throw new Error("no network"); }) },
   );
 }
 
@@ -70,6 +67,10 @@ function subEvent(type, { id = "evt_" + ++seq, sub = "sub_1", status = "active",
     livemode: true,
     data: { object: { id: sub, object: "subscription", status, customer: "cus_1", items: { data: [{ price: { id: price, product: "prod_other" } }] } } },
   };
+}
+
+function seed(d, sub = "sub_1", created = null) {
+  d.raw.prepare("INSERT INTO alert_teams (stripe_subscription_id, stripe_customer_id, status, created_at, stripe_event_created) VALUES (?, 'cus_1', 'active', ?, ?)").run(sub, iso(T0), created);
 }
 
 function teams(d) {
@@ -95,7 +96,7 @@ function paidSession({ id = "cs_test_12345678", created = Math.floor(T0 / 1000),
     livemode: true,
     created,
     customer: "cus_1",
-    subscription: { id: "sub_1", status: subStatus, customer: "cus_1", items: { data: [{ price: { id: price, product: "prod_x" } }] } },
+    subscription: { id: "sub_1", status: subStatus, livemode: true, customer: "cus_1", items: { data: [{ price: { id: price, product: "prod_x" } }] } },
     line_items: { data: [{ price: { id: price, product: "prod_x" } }] },
   };
 }
@@ -150,14 +151,15 @@ test("webhook rejects missing or bad signatures and writes nothing", { skip }, a
   assert.equal(d.raw.prepare("SELECT COUNT(*) AS n FROM alert_stripe_events").get().n, 0);
 });
 
-test("webhook creates a team for the Drift Alerts price and ignores other products", { skip }, async () => {
+test("webhook updates an existing team for the Drift Alerts price and ignores unknown subscriptions", { skip }, async () => {
   const d = db();
   const other = await postEvent(d, subEvent("customer.subscription.created", { sub: "sub_other", price: "price_other" }));
   assert.equal(other.status, 200);
-  assert.equal(await other.text(), "other_product");
+  assert.equal(await other.text(), "ignored");
   assert.equal(teams(d).length, 0);
+  seed(d);
   const ours = await postEvent(d, subEvent("customer.subscription.created"));
-  assert.equal(await ours.text(), "created");
+  assert.equal(await ours.text(), "updated");
   assert.equal(teams(d).length, 1);
   assert.equal(teams(d)[0].status, "active");
   assert.equal(teams(d)[0].stripe_subscription_id, "sub_1");
@@ -165,6 +167,7 @@ test("webhook creates a team for the Drift Alerts price and ignores other produc
 
 test("webhook is idempotent and ignores stale events", { skip }, async () => {
   const d = db();
+  seed(d);
   const created = subEvent("customer.subscription.created", { id: "evt_same" });
   await postEvent(d, created);
   const dup = await postEvent(d, created);
@@ -184,6 +187,7 @@ test("webhook is idempotent and ignores stale events", { skip }, async () => {
 
 test("cancel keeps the first cancel time; the canceled subscription stays canceled", { skip }, async () => {
   const d = db();
+  seed(d);
   await postEvent(d, subEvent("customer.subscription.created"));
   await postEvent(d, subEvent("customer.subscription.deleted", { status: "canceled", created: Math.floor(T0 / 1000) + 10 }), { nowMs: T0 + 20_000 });
   const first = teams(d)[0].canceled_at;
@@ -192,29 +196,6 @@ test("cancel keeps the first cancel time; the canceled subscription stays cancel
   await postEvent(d, subEvent("customer.subscription.updated", { status: "active", created: Math.floor(T0 / 1000) + 30 }), { nowMs: T0 + 6 * DAY });
   assert.equal(teams(d)[0].status, "canceled");
   assert.equal(teams(d)[0].canceled_at, first);
-});
-
-test("checkout event links the session to its team", { skip }, async () => {
-  const d = db();
-  await postEvent(d, subEvent("customer.subscription.created"));
-  const ev = { id: "evt_cs", type: "checkout.session.completed", created: Math.floor(T0 / 1000), livemode: true, data: { object: { id: "cs_test_12345678", subscription: "sub_1", mode: "subscription", payment_status: "paid" } } };
-  assert.equal(await (await postEvent(d, ev)).text(), "linked");
-  assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
-});
-
-test("checkout event before the subscription event reads the subscription from Stripe", { skip }, async () => {
-  const d = db();
-  const ev = { id: "evt_cs2", type: "checkout.session.completed", created: Math.floor(T0 / 1000), livemode: true, data: { object: { id: "cs_test_12345678", subscription: "sub_1", mode: "subscription", payment_status: "paid" } } };
-  const calls = [];
-  assert.equal(await (await postEvent(d, ev, { fetchImpl: stripeFetch(paidSession(), calls) })).text(), "linked");
-  assert.equal(calls.length, 1);
-  assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
-
-  const d2 = db();
-  const other = paidSession({ price: "price_other" });
-  const ev2 = { ...ev, id: "evt_cs3" };
-  assert.equal(await (await postEvent(d2, ev2, { fetchImpl: stripeFetch(other) })).text(), "other_product");
-  assert.equal(teams(d2).length, 0);
 });
 
 test("setup page after payment shows the claim button and is not cached", { skip }, async () => {

@@ -157,65 +157,40 @@ export function teamStatusFor(subStatus) {
   return "inactive";
 }
 
-// Applies a subscription event with one conditional upsert.
+// Updates an existing team only. Webhooks never create teams.
 // - A subscription that no longer has the Drift Alerts price loses access.
 // - An event older than the newest applied event is ignored.
 // - At the same event.created second, inactive does not replace active unless the price changed.
 // - A canceled subscription stays canceled.
-// The WHERE clause on the conflict update makes concurrent deliveries safe.
-async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false, env, fetchImpl, fetched = false } = {}) {
+async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false } = {}) {
   const subId = typeof sub?.id === "string" ? sub.id : null;
   if (!subId) return "ignored";
-  const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   const matches = subscriptionMatches(sub);
-  if (!existing && !matches) return "other_product";
-  if (!existing) {
-    // Events can arrive out of order. Use Stripe's current state before creating a team.
-    if (deleted || teamStatusFor(sub.status) === "canceled") return "ignored";
-    const current = fetched ? sub : await stripeGet(env, "subscriptions/" + encodeURIComponent(subId), fetchImpl);
-    if (!current) return "not_found";
-    if (current.id !== subId) throw stripeError("stripe_retry");
-    if (!subscriptionMatches(current)) return "other_product";
-    if (current.deleted === true || teamStatusFor(current.status) === "canceled") return "ignored";
-    sub = current;
-  }
   const status = deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !matches ? "inactive" : teamStatusFor(sub.status);
-  const nowIso = iso(nowMs);
   const res = await db
     .prepare(
-      "INSERT INTO alert_teams (stripe_subscription_id, stripe_customer_id, status, created_at, canceled_at, stripe_event_created)" +
-        " VALUES (?1, ?2, ?3, ?4, CASE WHEN ?3 = 'canceled' THEN ?4 ELSE NULL END, ?5)" +
-        " ON CONFLICT(stripe_subscription_id) DO UPDATE SET" +
-        " status = excluded.status," +
-        " stripe_customer_id = COALESCE(excluded.stripe_customer_id, alert_teams.stripe_customer_id)," +
-        " stripe_event_created = excluded.stripe_event_created," +
-        " canceled_at = CASE WHEN excluded.status = 'canceled' THEN COALESCE(alert_teams.canceled_at, ?4) ELSE NULL END" +
-        " WHERE (alert_teams.status <> 'canceled' OR excluded.status = 'canceled')" +
-        " AND (alert_teams.stripe_event_created IS NULL OR alert_teams.stripe_event_created < excluded.stripe_event_created" +
-        " OR (alert_teams.stripe_event_created = excluded.stripe_event_created" +
-        " AND NOT (alert_teams.status = 'active' AND excluded.status = 'inactive' AND ?6 = 1)))",
+      "UPDATE alert_teams SET" +
+        " status = ?3," +
+        " stripe_customer_id = COALESCE(?2, stripe_customer_id)," +
+        " stripe_event_created = ?5," +
+        " canceled_at = CASE WHEN ?3 = 'canceled' THEN COALESCE(canceled_at, ?4) ELSE NULL END" +
+        " WHERE stripe_subscription_id = ?1" +
+        " AND (status <> 'canceled' OR ?3 = 'canceled')" +
+        " AND (stripe_event_created IS NULL OR stripe_event_created < ?5" +
+        " OR (stripe_event_created = ?5" +
+        " AND NOT (status = 'active' AND ?3 = 'inactive' AND ?6 = 1)))",
     )
-    .bind(subId, idOf(sub.customer), status, nowIso, eventCreated, matches ? 1 : 0)
+    .bind(subId, idOf(sub.customer), status, iso(nowMs), eventCreated, matches ? 1 : 0)
     .run();
-  if (Number(res?.meta?.changes ?? 0) === 0) return "stale";
+  if (Number(res?.meta?.changes ?? 0) === 0) {
+    const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
+    return existing ? "stale" : "ignored";
+  }
   if (!matches) return "product_removed";
-  return existing ? "updated" : "created";
+  return "updated";
 }
 
-async function linkCheckoutSession(db, session) {
-  const sessionId = idOf(session?.id);
-  const subId = idOf(session?.subscription);
-  if (!sessionId || !subId) return "ignored";
-  // Only teams created from a Drift Alerts subscription exist, so this links
-  // nothing for other products.
-  const res = await db
-    .prepare("UPDATE alert_teams SET stripe_checkout_session_id = ? WHERE stripe_subscription_id = ? AND stripe_checkout_session_id IS NULL")
-    .bind(sessionId, subId)
-    .run();
-  return Number(res?.meta?.changes ?? 0) ? "linked" : "no_team";
-}
-
-export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
+export async function handleStripeWebhook(request, env, { nowMs }) {
   const secret = env?.STRIPE_WEBHOOK_SECRET;
   if (typeof secret !== "string" || !secret) return text("webhook not configured", 503);
   const db = env?.STATUS_DB;
@@ -248,20 +223,10 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
       case "customer.subscription.updated":
       case "customer.subscription.paused":
       case "customer.subscription.resumed":
-        outcome = await applySubscription(db, obj, created, nowMs, { env, fetchImpl });
+        outcome = await applySubscription(db, obj, created, nowMs);
         break;
       case "customer.subscription.deleted":
-        outcome = await applySubscription(db, obj, created, nowMs, { deleted: true, env, fetchImpl });
-        break;
-      case "checkout.session.completed":
-      case "checkout.session.async_payment_succeeded":
-        // An async payment can complete later unpaid. Wait until it is paid.
-        if (obj.payment_status !== "paid") {
-          outcome = "unpaid";
-          break;
-        }
-        outcome = await linkCheckoutSession(db, obj);
-        if (outcome === "no_team") outcome = await linkCheckoutViaApi(db, env, obj, created, nowMs, fetchImpl);
+        outcome = await applySubscription(db, obj, created, nowMs, { deleted: true });
         break;
       default:
         outcome = "ignored";
@@ -270,7 +235,6 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl }) {
     await db.prepare("INSERT OR IGNORE INTO alert_stripe_events (id, received_at) VALUES (?, ?)").bind(event.id, iso(nowMs)).run();
   } catch (err) {
     console.error("mcp-status: alerts webhook failed:", err instanceof Error ? err.name : "error");
-    if (err?.code === "stripe_unavailable") return text("stripe unavailable", 503);
     return text("error", 500);
   }
   return text(outcome, 200);
@@ -314,16 +278,32 @@ async function stripeGet(env, path, fetchImpl) {
   return data;
 }
 
-// A checkout event can arrive before the subscription event. Read the
-// subscription from Stripe to learn its price, then create or link the team.
-async function linkCheckoutViaApi(db, env, session, created, nowMs, fetchImpl) {
-  const subId = idOf(session?.subscription);
-  if (!subId || session?.mode !== "subscription") return "no_team";
-  const sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(subId), fetchImpl);
-  if (!sub) return "not_found";
-  if (!subscriptionMatches(sub)) return "other_product";
-  await applySubscription(db, sub, created, nowMs, { env, fetchImpl, fetched: true });
-  return linkCheckoutSession(db, session);
+// A subscription gives access only when it is live, has the Drift Alerts price,
+// and is active or trialing.
+function entitled(sub, subId) {
+  return Boolean(
+    sub &&
+      sub.id === subId &&
+      sub.deleted !== true &&
+      sub.livemode === true &&
+      subscriptionMatches(sub) &&
+      (sub.status === "active" || sub.status === "trialing"),
+  );
+}
+
+// Re-reads Stripe for an existing team. A payment or account error throws.
+// A successful recheck cancels the team when it is no longer entitled.
+async function recheckTeam(db, env, team, nowMs, fetchImpl) {
+  let sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(team.stripe_subscription_id), fetchImpl);
+  if (sub && (sub.id !== team.stripe_subscription_id || typeof sub.status !== "string" || !Array.isArray(sub.items?.data))) {
+    throw stripeError("stripe_retry");
+  }
+  if (entitled(sub, team.stripe_subscription_id)) return true;
+  await db
+    .prepare("UPDATE alert_teams SET status = 'canceled', canceled_at = COALESCE(canceled_at, ?) WHERE id = ? AND status <> 'canceled'")
+    .bind(iso(nowMs), team.id)
+    .run();
+  return false;
 }
 
 // --- setup claim ------------------------------------------------------------
@@ -340,38 +320,42 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   try {
     session = await stripeGet(
       env,
-      "checkout/sessions/" + encodeURIComponent(sessionId) + "?expand[]=line_items&expand[]=subscription",
+      "checkout/sessions/" + encodeURIComponent(sessionId) + "?expand[]=line_items",
       fetchImpl,
     );
   } catch {
     return { error: "This setup link could not be checked. Please try again later.", unavailable: true };
   }
   if (!session) return { error: "This setup link is not valid." };
-  if (session.livemode !== true) {
-    return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
-  }
+  const refused = { error: "This setup link is not for a paid Team Drift Alerts subscription." };
+  if (session.livemode !== true) return refused;
   const lines = session?.line_items?.data ?? [];
   const ours = lines.some((l) => l?.price?.id === DRIFT_ALERTS_PRICE_ID);
   if (!ours || session.mode !== "subscription" || session.status !== "complete" || session.payment_status !== "paid") {
-    return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
+    return refused;
   }
   if (!Number.isFinite(session.created) || nowMs - session.created * 1000 > CLAIM_WINDOW_MS) {
     return { error: "This setup link has expired. Contact support@nodewright.com to get access." };
   }
-  const sub = session.subscription;
-  const subId = idOf(sub);
+  const subId = idOf(session.subscription);
   if (!subId) return { error: "This setup link is not for a subscription." };
-  if (!subscriptionMatches(sub)) return { error: "This setup link is not for a paid Team Drift Alerts subscription." };
+
+  let sub;
+  try {
+    sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(subId), fetchImpl);
+  } catch {
+    return { error: "This setup link could not be checked. Please try again later.", unavailable: true };
+  }
+  if (!entitled(sub, subId)) return refused;
 
   let team = await db.prepare("SELECT * FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   if (!team) {
-    const status = typeof sub === "object" ? teamStatusFor(sub.status) : "active";
     await db
       .prepare(
-        "INSERT OR IGNORE INTO alert_teams (stripe_subscription_id, stripe_customer_id, stripe_checkout_session_id, status, created_at, canceled_at)" +
-          " VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO alert_teams (stripe_subscription_id, stripe_customer_id, stripe_checkout_session_id, status, created_at, canceled_at, stripe_event_created)" +
+          " VALUES (?, ?, ?, 'active', ?, NULL, ?)",
       )
-      .bind(subId, idOf(session.customer), sessionId, status, iso(nowMs), status === "canceled" ? iso(nowMs) : null)
+      .bind(subId, idOf(sub.customer) ?? idOf(session.customer), sessionId, iso(nowMs), Math.floor(nowMs / 1000))
       .run();
     team = await db.prepare("SELECT * FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
   }
@@ -379,19 +363,25 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl) {
   if (team.stripe_checkout_session_id && team.stripe_checkout_session_id !== sessionId) {
     return { error: "This setup link is not valid." };
   }
-  if (!team.stripe_checkout_session_id) {
-    await db.prepare("UPDATE alert_teams SET stripe_checkout_session_id = ? WHERE id = ? AND stripe_checkout_session_id IS NULL").bind(sessionId, team.id).run();
-  }
   if (team.claimed_at) return { error: "This subscription was already set up. Open the manage page with your private token.", claimed: true };
+
+  // A cancellation may have arrived before the insert, when webhooks had no team to update.
+  try {
+    if (!(await recheckTeam(db, env, team, nowMs, fetchImpl))) return refused;
+  } catch {
+    return { error: "This setup link could not be checked. Please try again later.", unavailable: true };
+  }
 
   const manage = randomToken();
   const unsub = randomToken();
   const res = await db
-    .prepare("UPDATE alert_teams SET manage_token_hash = ?, unsubscribe_token_hash = ?, claimed_at = ? WHERE id = ? AND claimed_at IS NULL")
+    .prepare("UPDATE alert_teams SET manage_token_hash = ?, unsubscribe_token_hash = ?, claimed_at = ? WHERE id = ? AND claimed_at IS NULL AND status = 'active'")
     .bind(await sha256Hex(manage), await sha256Hex(unsub), iso(nowMs), team.id)
     .run();
   if (Number(res?.meta?.changes ?? 0) !== 1) {
-    return { error: "This subscription was already set up. Open the manage page with your private token.", claimed: true };
+    const current = await db.prepare("SELECT claimed_at FROM alert_teams WHERE id = ?").bind(team.id).first();
+    if (current?.claimed_at) return { error: "This subscription was already set up. Open the manage page with your private token.", claimed: true };
+    return refused;
   }
   team = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
   return { team, manage, unsub };
@@ -537,6 +527,30 @@ function unsubPage(token, message, withButton, status = 200) {
   return page("Stop Team Drift Alerts", html, status);
 }
 
+// --- reconciliation ---------------------------------------------------------
+
+// Daily backstop for missed webhooks. Reads Stripe and never deletes a team.
+// Random selection keeps every active team eligible when there are more than 100.
+export async function reconcileAlertTeams(env, nowMs, fetchImpl = (...args) => fetch(...args)) {
+  const db = env?.STATUS_DB;
+  if (!db || !(await setupReady(db))) return { checked: 0, canceled: 0, skipped: 0 };
+  if (typeof env.STRIPE_ALERTS_API_KEY !== "string" || !env.STRIPE_ALERTS_API_KEY) return { checked: 0, canceled: 0, skipped: 0 };
+  const rows = (await db.prepare("SELECT id, stripe_subscription_id FROM alert_teams WHERE status = 'active' AND stripe_subscription_id IS NOT NULL ORDER BY RANDOM() LIMIT 100").all()).results;
+  let canceled = 0;
+  let skipped = 0;
+  for (let i = 0; i < rows.length; i += 10) {
+    await Promise.all(rows.slice(i, i + 10).map(async (team) => {
+      try {
+        if (!(await recheckTeam(db, env, team, nowMs, fetchImpl))) canceled++;
+      } catch {
+        skipped++;
+      }
+    }));
+  }
+  if (skipped) console.error("mcp-status: alerts reconcile skipped teams", skipped);
+  return { checked: rows.length, canceled, skipped };
+}
+
 // --- deletion ---------------------------------------------------------------
 
 // Deletes teams canceled more than 30 days ago. Watches and outbox rows go
@@ -619,7 +633,7 @@ export async function handleAlertsRequest(request, env, options = {}) {
 
   if (path === "/status/alerts/stripe") {
     if (method !== "POST") return text("method not allowed", 405);
-    return handleStripeWebhook(request, env, { nowMs, fetchImpl });
+    return handleStripeWebhook(request, env, { nowMs });
   }
 
   if (method !== "GET" && method !== "HEAD" && method !== "POST") return text("method not allowed", 405);
