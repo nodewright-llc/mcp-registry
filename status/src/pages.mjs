@@ -772,7 +772,7 @@ function toolWatchSection(server, remotes, changes = []) {
         .join("")}</ul>`
     : "";
   return `<h2>Tool list</h2>
-<p class="muted">What an anonymous client saw. Not a statement that the tools are safe. A breaking change is a removed tool, a renamed tool, or a new required input on an existing tool. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a> · <a href="/status/feeds/changes.json">All changes</a></p>
+<p class="muted">What an anonymous client saw. Not a statement that the tools are safe. A breaking change is a removed tool, a renamed tool, or a new required input on an existing tool. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a></p>
 ${breakingHtml}
 ${blocks}`;
 }
