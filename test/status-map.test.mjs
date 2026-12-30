@@ -603,11 +603,14 @@ function drillIn(json) {
 
 test("drill-in recalculates uptime visibility per page and preserves zero", async () => {
   const servers = [null, 0, 99.5].map(uptime_7d => ({ name: "Example", state: "up", uptime_7d, latency_ms: 21 }));
-  const render = drillIn(path => ({ servers, page: Number(new URL(path, ORIGIN).searchParams.get("page")), pages: 2, pageSize: 3, total: 6 }));
+  const render = drillIn(path => ({ servers, page: Number(new URL(path, ORIGIN).searchParams.get("page")), pages: 3, pageSize: 3, total: 9 }));
   const mixed = await render(1);
   assert.deepEqual(mixed.map(row => row[2]), ["7-day uptime", "N/A", "0%", "99.5%"]);
+  servers[2].uptime_7d = null;
+  const zeroOnly = await render(2);
+  assert.deepEqual(zeroOnly.map(row => row[2]), ["7-day uptime", "N/A", "0%", "N/A"]);
   for (const server of servers) server.uptime_7d = null;
-  const empty = await render(2);
+  const empty = await render(3);
   assert.deepEqual(empty[0], ["Server", "State", "Latency"]);
   assert.deepEqual(empty.slice(1).map(row => row.slice(2)), [["21 ms"], ["21 ms"], ["21 ms"]]);
 });
@@ -628,7 +631,7 @@ test("stored timeout hint distinguishes equal latencies in the drill-in", { skip
 test("drill-in heading has a complete panel with space above and below", () => {
   const { html } = renderMap({ model: buildMapModel({ servers: [], nowMs: NOW }), nowMs: NOW });
   const panel = html.match(/#heading\{([^}]+)\}/)?.[1] ?? "";
-  for (const rule of ["width:100%", "box-sizing:border-box", "border:1px solid var(--line)", "border-radius:0", "background:#0e1520", "outline:none"]) {
+  for (const rule of ["width:100%", "box-sizing:border-box", "border:1px solid #8391a6", "border-radius:0", "background:#0e1520", "outline:none"]) {
     assert.ok(panel.includes(rule), rule);
   }
   assert.match(panel, /margin:[1-9]\d*px 0[;} ]?/);
