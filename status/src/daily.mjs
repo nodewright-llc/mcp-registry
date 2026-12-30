@@ -621,6 +621,14 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     pinnedInserted = 1;
     remoteTotal++;
   }
+  // Keep the backfill cursor when capacity left one of its servers out.
+  const admittedNames = new Set(admitted.map((c) => c.name));
+  const backfillNames = new Set(backfill.items.map((item) => serverOf(item).name));
+  const backfillDropped = candidates.some(
+    (c) => backfillNames.has(c.name) && !admittedNames.has(c.name)
+      && c.remotes.some((r) => !trackedUrls.has(remoteDedupKey(r.url))),
+  );
+
   // Revisit this slice after the usage check so candidates left out are not lost.
   const paused = checkpoint !== undefined && remoteTotal >= checkpoint && remoteTotal < MAX_TRACKED_REMOTES;
   statements.push(
@@ -631,7 +639,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     ).bind(
       paused ? recentSince : recent.done ? rfc3339(nowMs) : recentSince,
       paused ? meta.discover_recent_cursor ?? null : recent.done ? null : recent.cursor ?? null,
-      paused ? meta.discover_backfill_cursor ?? null : backfill.done ? null : backfill.cursor ?? null,
+      paused || backfillDropped ? meta.discover_backfill_cursor ?? null : backfill.done ? null : backfill.cursor ?? null,
       nowIso,
       today,
       String(newServers),
