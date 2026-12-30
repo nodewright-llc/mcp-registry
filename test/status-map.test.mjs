@@ -475,7 +475,7 @@ test("slices bypass cache, isolate filters and pages, and drop opt-outs after sn
   assert.equal(first.headers.get("cache-control"), "no-store");
   const data = await first.json();
   assert.equal(data.servers.length, 3);
-  assert.deepEqual(Object.keys(data.servers[0]), ["slug","name","title","state","category","official","uptime_7d","latency_ms"]);
+  assert.deepEqual(Object.keys(data.servers[0]), ["slug","name","title","state","category","official","uptime_7d","latency_ms","timed_out"]);
   assert.deepEqual(await (await request("page=1&state=up")).json(), data);
   const empty = await (await request("state=up&page=2")).json();
   assert.equal(empty.total, 3);
@@ -569,26 +569,68 @@ test("map distinguishes trimmed titles across pages and shows the slice range", 
       title: i === 0 ? " Stripe " : i === 50 ? "Stripe" : " Stripe " + n + " ",
       remotes: ["https://example.com/" + n] });
   }
+  const render = drillIn(async path => JSON.parse((await get(d, path)).body));
+  const first = await render(1);
+  assert.equal(render.message.textContent, "Showing 1 to 50 of 51");
+  assert.equal(first[1][0], "Stripe (com.example/00)");
+  assert.equal(first[2][0], "Stripe 01");
+  const second = await render(2);
+  assert.equal(render.message.textContent, "Showing 51 of 51");
+  assert.equal(second[1][0], "Stripe (com.example/50)");
+});
+
+function drillIn(json) {
   const link = { hash: "#category=finance", dataset: { name: "Finance" } };
-  const location = { hash: "" };
-  const events = {};
+  const location = { hash: "" }, events = {};
   const rows = [];
   const nodes = { summary: { querySelectorAll: () => [link] }, list: {}, back: {},
     heading: { focus() {} }, message: {}, results: { append(row) {
-      if (row.className === "server") rows.push(row.children[0].textContent);
+      if (row.className.startsWith("server")) rows.push(row.children.map(cell => cell.textContent));
     } } };
   const document = { getElementById: id => nodes[id], querySelectorAll: () => [],
     createElement: () => ({ dataset: {}, children: [], prepend() {}, append(...items) { this.children.push(...items); } }) };
-  const fetch = async path => ({ ok: true, json: async () => JSON.parse((await get(d, path)).body) });
   new Function("document", "location", "fetch", "addEventListener", MAP_JS)(
-    document, location, fetch, (name, handler) => { events[name] = handler; });
-  location.hash = link.hash;
-  await events.hashchange();
-  assert.equal(nodes.message.textContent, "Showing 1 to 50 of 51");
-  assert.equal(rows[0], "Stripe (com.example/00)");
-  assert.equal(rows[1], "Stripe 01");
-  location.hash += "&page=2";
-  await events.hashchange();
-  assert.equal(nodes.message.textContent, "Showing 51 of 51");
-  assert.equal(rows[50], "Stripe (com.example/50)");
+    document, location, path => ({ ok: true, json: () => json(path) }), (name, fn) => { events[name] = fn; });
+  const render = async page => {
+    rows.length = 0;
+    location.hash = link.hash + "&page=" + page;
+    await events.hashchange();
+    return rows.slice();
+  };
+  render.message = nodes.message;
+  return render;
+}
+
+test("drill-in recalculates uptime visibility per page and preserves zero", async () => {
+  const servers = [null, 0, 99.5].map(uptime_7d => ({ name: "Example", state: "up", uptime_7d, latency_ms: 21 }));
+  const render = drillIn(path => ({ servers, page: Number(new URL(path, ORIGIN).searchParams.get("page")), pages: 2, pageSize: 3, total: 6 }));
+  const mixed = await render(1);
+  assert.deepEqual(mixed.map(row => row[2]), ["7-day uptime", "N/A", "0%", "99.5%"]);
+  for (const server of servers) server.uptime_7d = null;
+  const empty = await render(2);
+  assert.deepEqual(empty[0], ["Server", "State", "Latency"]);
+  assert.deepEqual(empty.slice(1).map(row => row.slice(2)), [["21 ms"], ["21 ms"], ["21 ms"]]);
+});
+
+test("stored timeout hint distinguishes equal latencies in the drill-in", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  for (const slug of ["slow", "timeout"]) {
+    addServer(d, { name: "com.example/" + slug, slug, title: "Stripe " + slug, remotes: ["https://example.com/" + slug] });
+  }
+  d.raw.prepare("UPDATE remotes SET state = 'up', last_checked_at = ?, last_latency_ms = 4001").run(ago(0.1));
+  d.raw.prepare("UPDATE remotes SET state = 'down', last_auth_hint = 'timeout' WHERE server_name = 'com.example/timeout'").run();
+  const render = drillIn(async path => JSON.parse((await get(d, path)).body));
+  const rows = await render(1);
+  assert.deepEqual(Object.fromEntries(rows.slice(1).map(row => [row[0], row.at(-1)])),
+    { "Stripe slow": "4001 ms", "Stripe timeout": "Timed out" });
+});
+
+test("drill-in heading has a complete panel with space above and below", () => {
+  const { html } = renderMap({ model: buildMapModel({ servers: [], nowMs: NOW }), nowMs: NOW });
+  const panel = html.match(/#heading\{([^}]+)\}/)?.[1] ?? "";
+  for (const rule of ["width:100%", "box-sizing:border-box", "border:1px solid var(--line)", "border-radius:0", "background:#0e1520", "outline:none"]) {
+    assert.ok(panel.includes(rule), rule);
+  }
+  assert.match(panel, /margin:[1-9]\d*px 0[;} ]?/);
+  assert.match(panel, /padding:[1-9]\d*px/);
 });

@@ -353,7 +353,7 @@ async function mapSlice(db, nowMs, slice) {
     const metrics = health.get(s.name);
     const label = displayName(s);
     const title = frequencies.get(label) > 1 ? `${label} (${s.name})` : label;
-    return { ...s, title, uptime_7d: metrics?.uptime_7d ?? null, latency_ms: metrics?.latency_ms ?? null };
+    return { ...s, title, uptime_7d: metrics?.uptime_7d ?? null, latency_ms: metrics?.latency_ms ?? null, timed_out: metrics?.failure_reason === "Timeout" };
   });
   return respond(JSON.stringify({
     notice: UNTRUSTED_THIRD_PARTY_LABEL, generatedAt: new Date(nowMs).toISOString(),
