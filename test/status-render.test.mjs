@@ -67,6 +67,20 @@ function page(serverExtra = {}, remoteExtra = {}, extra = {}) {
   }).html;
 }
 
+for (const breaking of [false, true]) {
+  test(`stored tool list keeps History JSON and omits All changes ${breaking ? "with" : "without"} breaking changes`, () => {
+    const toolChanges = breaking ? [{ change_type: "removed", tool_name: "fizzle", seen_at: ago(1) }] : [];
+    const html = page({}, {
+      list_hash: "abc123",
+      tools_json: JSON.stringify([{ name: "wibble", hash: "deadbeef" }]),
+    }, { toolChanges });
+    assert.ok(html.includes("list hash <code>abc123</code>"));
+    assert.equal(html.includes("<b>Breaking changes</b>"), breaking);
+    assert.ok(html.includes(`href="/status/feeds/servers/${server().slug}.json">History JSON</a>`));
+    assert.ok(!html.includes('href="/status/feeds/changes.json">All changes</a>'));
+  });
+}
+
 // --- escaping ------------------------------------------------------------------
 
 test("a tool name from a remote server is escaped and the description is not rendered", () => {
