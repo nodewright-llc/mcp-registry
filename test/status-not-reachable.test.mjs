@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import vm from "node:vm";
 
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
@@ -64,15 +63,6 @@ function publicText(html) {
     .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<[^>]+>/g, "\n")));
-  // The map writes its tooltip and drawer status in the browser.
-  const fill = /function fill\(panel, node\) \{[\s\S]*?\n\}/.exec(html);
-  if (html.includes('<body class="map"')) assert.ok(fill, "map tooltip and drawer filler found");
-  if (fill) {
-    const signal = { dataset: {}, textContent: "" };
-    const context = { panel: { querySelector: (sel) => (sel === ".signal" ? signal : { textContent: "" }) } };
-    vm.runInNewContext(fill[0] + '\nfill(panel, { dataset: { state: "up", title: "Open", host: "example.com", category: "Other" } });', context);
-    parts.push(signal.textContent);
-  }
   return parts.join("\n");
 }
 
@@ -89,37 +79,9 @@ test("rendered map and About pages use not reachable instead of down", { skip },
     assert.equal(status, 200, path);
     let text = publicText(body);
     if (path === "/status/map") {
-      const fill = /function fill\(panel, node\) \{[\s\S]*?\n\}/.exec(body);
-      assert.ok(fill, "map tooltip and drawer filler found");
-      const panels = [
-        ["tooltip", /<div id="map-tip" hidden role="tooltip">([\s\S]*?)<\/div>/.exec(body)],
-        ["drawer", /<dialog id="drawer" aria-labelledby="drawer-name">([\s\S]*?)<\/dialog>/.exec(body)],
-      ];
-      const node = /<a class="hb down"[^>]*>/.exec(body);
-      assert.ok(node, "internal down CSS class remains");
-      assert.match(node[0], /data-state="down"/);
-      assert.match(node[0], /aria-label="[^"]*Not reachable[^"]*"/);
-      for (const [name, panel] of panels) {
-        assert.ok(panel, name + " panel found");
-        const signal = { dataset: {}, textContent: "" };
-        const context = { panel: { querySelector: (selector) => selector === ".signal" ? signal : {} } };
-        vm.runInNewContext(fill[0] + '\nfill(panel, node);', Object.assign(context, {
-          node: { dataset: { state: "down", title: "Offline", host: "mcp.example.com", category: "Other" } },
-        }));
-        assert.equal(signal.dataset.state, "down", name);
-        for (const hit of statusDown(signal.textContent)) failures.push(path + " " + name + ": " + hit);
-        if (signal.textContent !== "Not reachable" && !statusDown(signal.textContent).length) failures.push(path + " " + name + ": " + signal.textContent);
-
-        for (const [state, label] of [["up", "Reachable"], ["degraded", "Degraded"], ["unknown", "Unknown"]]) {
-          vm.runInNewContext(fill[0] + "\nfill(panel, node);", Object.assign(context, {
-            node: { dataset: { state, title: "Example", host: "mcp.example.com", category: "Other" } },
-          }));
-          assert.equal(signal.textContent, label, name + " " + state);
-          assert.equal(signal.dataset.state, state);
-        }
-        text += "\n" + panel[1].replace(/<[^>]+>/g, "\n");
-      }
-      assert.match(body, /<button type="button" class="pill" data-state="down" aria-pressed="false">(?:Not reachable|Down) <span>1<\/span><\/button>/);
+      assert.match(body, /data-state="down">Not reachable<b>1<\/b>/);
+      assert.match(body, /"down":"Not reachable"/);
+      assert.match(body, /labels\[s.state\]/);
       for (const key of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
         const meta = [...body.matchAll(/<meta\b[^>]*>/g)].map((m) => m[0]).find((m) => m.includes(key));
         assert.ok(meta, key);

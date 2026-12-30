@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import vm from "node:vm";
 
 import { handleMcpHttp } from "../remote/http.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
@@ -65,15 +64,7 @@ function publicText(html) {
     .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ")
     .replace(/<[^>]+>/g, "\n")));
-  // The map writes its tooltip and drawer status in the browser.
-  const fill = /function fill\(panel, node\) \{[\s\S]*?\n\}/.exec(html);
-  if (html.includes('<body class="map"')) assert.ok(fill, "map tooltip and drawer filler found");
-  if (fill) {
-    const signal = { dataset: {}, textContent: "" };
-    const context = { panel: { querySelector: (sel) => (sel === ".signal" ? signal : { textContent: "" }) } };
-    vm.runInNewContext(fill[0] + '\nfill(panel, { dataset: { state: "up", title: "Open", host: "example.com", category: "Other" } });', context);
-    parts.push(signal.textContent);
-  }
+  if (html.includes('<body class="map"')) assert.match(html, /"up":"Reachable"/);
   return parts.join("\n");
 }
 

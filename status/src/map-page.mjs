@@ -1,9 +1,7 @@
-// Live MCP Ecosystem Map HTML. Server-rendered honeycomb clusters; a small
-// inline script filters already-escaped nodes. Untrusted registry text never
-// goes through innerHTML.
-
-import { ORIGIN, REPO_URL } from "./config.mjs";
-import { attr, esc, layout, safeHref } from "./html.mjs";
+import { NODEWRIGHT_INSTALL } from "./install.mjs";
+import { changeImpact } from "./tool-watch.mjs";
+import { MCP_ENDPOINT, ORIGIN, REPO_URL } from "./config.mjs";
+import { attr, communityInstallStrip, relativeTime, esc, layout, safeHref } from "./html.mjs";
 import { STATE_LABEL } from "./state.mjs";
 
 function displayName(server) {
@@ -13,243 +11,6 @@ function displayName(server) {
 export const ADD_SERVER_URL = `${REPO_URL}/issues/new?title=${encodeURIComponent("[Add MCP Server] ")}&body=${encodeURIComponent(
   ["Server name:", "Registry or endpoint URL:", "Category:", "", "Please add this remote MCP server to NodeWright status monitoring."].join("\n"),
 )}`;
-
-const MAP_CSS = `
-body.map{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;--size:min(38px,13vw)}
-.map [hidden],.map>.box{display:none!important}
-body:where(.map) a{color:var(--mint)}
-.map .muted,.map footer{color:var(--soft);border-color:var(--line)}
-.view-tabs::after{content:"Select a category to zoom in or a server for details";margin-left:auto;color:var(--soft);font-size:13px}
-.map-bar{position:sticky;top:0;z-index:3;background:#090d14f7;padding:14px 0;border-bottom:1px solid var(--line)}
-.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.row+.row{margin-top:12px}
-.map h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.04em;margin:0 auto 0 0}
-.map input,.map button,.map .btn{font:500 14px/1.4 system-ui;border:1px solid var(--line);background:#121a26;color:#dce6f6;border-radius:9px;padding:9px 14px;margin:0;cursor:pointer}
-.map input{cursor:text;min-width:0}
-#map-q{flex:0 1 26rem}
-.map .btn{background:var(--mint);color:#06231d;font-weight:650;border-radius:6px}
-.map button:hover,.map .btn:hover{border-color:var(--mint);color:var(--mint);background:#16342f}
-.map :focus-visible{outline:2px solid var(--mint);outline-offset:3px}
-.map .pill,.map .tog{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 2px 7px;font-size:13px;color:var(--soft)}
-.map .pill+.pill,.map .tog{margin-left:6px}
-.map .tog{padding-left:14px;border-left:1px solid var(--line);margin-left:12px}
-.map .pill:hover,.map .tog:hover,#map-back:hover{background:none;border-color:transparent;color:#eef3fa}
-.map .tog:hover{border-left-color:var(--line)}
-.map .pill[aria-pressed=true],.map .tog[aria-pressed=true]{background:none;color:#fff;border-bottom-color:var(--mint)}
-.map .tog[aria-pressed=true]{border-left-color:var(--line)}
-#map-back{border-radius:4px;padding:5px 10px;font-size:13px}
-[data-state=up]{--ring:#10b981}
-[data-state=degraded]{--ring:#f59e0b}
-[data-state=down]{--ring:#ef4444}
-[data-state=unknown]{--ring:#64748b}
-.pill:not([data-state=all])::before,.signal::before{content:"";display:inline-block;width:8px;height:8px;background:var(--ring);border-radius:50%;margin-right:7px}
-.pill span,.category span{color:var(--soft);margin-left:6px;font:13px system-ui;font-variant-numeric:tabular-nums}
-#map-count{margin-left:auto;font-size:13px}
-.map-grid{columns:18rem 4;column-gap:24px;margin-top:24px}
-.cluster{break-inside:avoid;padding-bottom:32px;text-align:center}
-.cluster h2{margin:0 0 10px}
-.map .category{background:transparent;border:1px solid transparent;font-size:16px;font-weight:600;padding:4px 8px}
-.category::after{content:" ↗";color:var(--mint);font-size:13px}
-.map-grid.focused{columns:1;--size:min(60px,13vw)}
-.focused .category{font-size:21px}
-.hrow{display:flex;justify-content:center;gap:calc(var(--size)*.16)}
-.hb{position:relative;display:grid;grid-template:100% / 100%;place-items:center;width:var(--size);height:var(--size);border-radius:50%;box-sizing:border-box;border:3px solid var(--ring);background:white;text-decoration:none;font:750 12px system-ui;transition:transform .16s,box-shadow .16s;scroll-margin-top:160px}
-.map .hb{color:#162339}
-.hb img{width:68%;height:68%;object-fit:contain;border-radius:18%}
-.hb.hit{box-shadow:0 0 10px #72efc570}
-.hb:hover,.hb:focus-visible{transform:scale(1.24);box-shadow:0 0 16px var(--ring);z-index:2}
-#map-tip,#drawer{background:#121b29;border:1px solid #354256;color:#f1f5fa;box-shadow:0 14px 50px #0009;overflow-wrap:anywhere;box-sizing:border-box}
-#map-tip{position:fixed;z-index:5;width:min(260px,90vw);border-radius:14px;padding:14px;font-size:13px;pointer-events:none}
-#map-tip strong{font-size:16px;display:block}
-.signal{display:inline-block;background:none;border-radius:0;padding:2px 0;margin:8px 0;font-size:13px;color:#dce6f6}
-.host,.registry,dt{font-size:13px;color:var(--soft)}
-#drawer{margin:0 0 0 auto;width:min(420px,100%);height:100%;max-height:none;max-width:none;padding:24px}
-#drawer::backdrop{background:#020610b8}
-#drawer h2{font-size:24px;margin:20px 0 4px}
-#drawer dl{display:grid;grid-template-columns:auto 1fr;gap:16px;border-block:1px solid var(--line);padding:24px 0}
-#drawer dd{text-align:right;margin:0}
-#drawer input{flex:1;background:#090d14}
-#drawer a{margin-top:24px}
-@media(prefers-reduced-motion:no-preference){
-  #drawer[open]{animation:slide .2s ease-out}
-  @keyframes slide{from{transform:translateX(100%)}}
-}
-@media(max-width:760px){
-  .view-tabs::after{display:none}
-  .map-bar{position:static}
-  .map h1{width:100%}
-  #map-q{flex:1}
-  .map .pill,.map .tog{padding:6px 8px}
-}`;
-
-export const MAP_JS = `(() => {
-const get = id => document.getElementById(id);
-const search = get("map-q");
-const pills = [...document.querySelectorAll(".pill")];
-const official = get("map-official");
-const back = get("map-back");
-const tip = get("map-tip");
-const drawer = get("drawer");
-const copy = get("copy");
-const url = get("status-url");
-let state = "all";
-let selected = null;
-let opener;
-
-function fallback(img) {
-  if (!img.matches?.(".hb img")) return;
-  img.hidden = true;
-  img.nextElementSibling.hidden = false;
-}
-function checkIcon(img) {
-  if (img.matches?.(".hb img") && img.complete && img.naturalWidth <= 1) fallback(img);
-}
-document.addEventListener("load", event => checkIcon(event.target), true);
-document.addEventListener("error", event => fallback(event.target), true);
-document.querySelectorAll(".hb img").forEach(img => {
-  if (img.complete && img.naturalWidth <= 1) fallback(img);
-});
-
-function fill(panel, node) {
-  const data = node.dataset;
-  panel.querySelector(".name").textContent = data.title;
-  panel.querySelector(".host").textContent = data.host;
-  panel.querySelector(".group").textContent = data.category;
-  const signal = panel.querySelector(".signal");
-  signal.dataset.state = data.state;
-  signal.textContent = data.state === "up" ? "Reachable" : data.state === "down" ? "Not reachable" : data.state[0].toUpperCase() + data.state.slice(1);
-}
-function move(x, y) {
-  tip.style.left = Math.max(8, Math.min(x + 14, innerWidth - tip.offsetWidth - 8)) + "px";
-  tip.style.top = Math.max(8, y + 16 + tip.offsetHeight > innerHeight ? y - tip.offsetHeight - 16 : y + 16) + "px";
-}
-function hideTip() { tip.hidden = true; }
-function bind(node) {
-  function show(event) {
-    fill(tip, node);
-    tip.hidden = false;
-    const rect = node.getBoundingClientRect();
-    if (event.type === "focus") move(rect.right, rect.top);
-    else move(event.clientX, event.clientY);
-  }
-  node.addEventListener("focus", show);
-  node.addEventListener("mouseenter", show);
-  node.addEventListener("mousemove", event => move(event.clientX, event.clientY));
-  node.addEventListener("mouseleave", hideTip);
-  node.addEventListener("blur", hideTip);
-  node.addEventListener("click", event => {
-    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    hideTip();
-    opener = node;
-    fill(drawer, node);
-    drawer.querySelector(".registry").textContent = node.dataset.id;
-    get("latency").textContent = node.dataset.latency;
-    get("uptime").textContent = node.dataset.uptime;
-    url.value = node.href;
-    get("view-status").href = node.href;
-    copy.textContent = "Copy";
-    drawer.showModal();
-  });
-}
-window.addEventListener("scroll", hideTip, true);
-get("close").addEventListener("click", () => drawer.close());
-drawer.addEventListener("click", event => {
-  if (event.target === drawer && event.clientX < drawer.getBoundingClientRect().left) drawer.close();
-});
-drawer.addEventListener("close", () => {
-  opener.focus({preventScroll:true});
-  hideTip();
-});
-copy.addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText(url.value);
-  } catch {
-    url.focus();
-    url.select();
-    try {
-      if (!document.execCommand("copy")) throw Error();
-    } catch {
-      copy.textContent = "Copy manually";
-      return;
-    }
-  }
-  copy.textContent = "Copied";
-});
-
-const clusters = [...document.querySelectorAll(".cluster")].map(section => {
-  const nodes = [...section.querySelectorAll(".hb")];
-  const rows = [...section.querySelectorAll(".hrow")];
-  nodes.forEach(bind);
-  section.querySelector(".category").addEventListener("click", () => {
-    selected = section;
-    apply();
-    back.focus();
-    window.scrollTo(0, 0);
-  });
-  return {section, nodes, rows};
-});
-
-function apply() {
-  hideTip();
-  back.hidden = !selected;
-  get("grid").classList.toggle("focused", !!selected);
-  const needle = search.value.trim().toLowerCase();
-  const counts = {all:0, up:0, degraded:0, down:0, unknown:0};
-  for (const {section, nodes, rows} of clusters) {
-    if (selected && selected !== section) {
-      section.hidden = true;
-      continue;
-    }
-    const visible = nodes.filter(node => {
-      const data = node.dataset;
-      const match = data.q.includes(needle) && (official.getAttribute("aria-pressed") !== "true" || data.official === "1");
-      if (match) {
-        counts.all++;
-        counts[data.state]++;
-      }
-      node.hidden = !match || (state !== "all" && state !== data.state);
-      node.classList.toggle("hit", !node.hidden && !!needle);
-      return !node.hidden;
-    });
-    section.hidden = !visible.length;
-    section.querySelector(".category span").textContent = visible.length;
-    let offset = 0;
-    rows.forEach((row, index) => {
-      row.hidden = offset >= visible.length;
-      const end = offset + 6 - index % 2;
-      const next = visible.slice(offset, end);
-      if (row.childElementCount !== next.length || next.some((node, i) => row.children[i] !== node)) {
-        row.replaceChildren(...next);
-      }
-      offset = end;
-    });
-  }
-  pills.forEach(btn => {
-    btn.setAttribute("aria-pressed", btn.dataset.state === state);
-    btn.querySelector("span").textContent = counts[btn.dataset.state];
-  });
-  const total = counts[state];
-  get("empty").hidden = total !== 0;
-  get("map-count").textContent = total + (total === 1 ? " match" : " matches");
-}
-search.addEventListener("input", apply);
-pills.forEach(btn => btn.addEventListener("click", () => {
-  state = btn.dataset.state;
-  apply();
-}));
-official.addEventListener("click", () => {
-  official.setAttribute("aria-pressed", official.getAttribute("aria-pressed") !== "true");
-  apply();
-});
-back.addEventListener("click", () => {
-  const button = selected.querySelector(".category");
-  selected = null;
-  apply();
-  if (button.closest(".cluster").hidden) search.focus();
-  else button.focus();
-});
-})();`;
 
 export function statusViewTabs(active) {
   const table = active === "table" ? ` aria-current="page"` : "";
@@ -265,135 +26,288 @@ export function monogram(server) {
   return (token.slice(0, 2) || "?").toUpperCase();
 }
 
-function uptimeText(value) {
-  return value == null ? "n/a" : `${value}%`;
-}
-
-function latencyText(value) {
-  return value == null ? "n/a" : `${value} ms`;
-}
-
-function stateLabel(state) {
-  if (state === "down") return "Not reachable";
-  return STATE_LABEL[state] ?? "Unknown";
-}
-
-function iconHost(server) {
-  const namespace = server.name.split("/")[0].toLowerCase();
-  const domain = /^io\.github(?:\.|$)/.test(namespace) ? "github.com" : namespace.split(".").reverse().join(".");
-  const host = String(server.remoteHost ?? domain).toLowerCase();
-  const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-  return host.length <= 253 && hostname.test(host) ? host : "";
-}
-
-function badgeHtml(server, category) {
-  const title = displayName(server);
-  const host = iconHost(server);
-  const state = server.state === "up" || server.state === "degraded" || server.state === "down" ? server.state : "unknown";
-  const uptime = uptimeText(server.uptime_7d);
-  const latency = latencyText(server.latency_ms);
-  const label = `${title} · ${server.name} · ${stateLabel(state)} · 7-day uptime ${uptime} · Latency ${latency}`;
-  const hay = `${title} ${server.name} ${server.slug} ${category} ${server.category} ${host}`.toLowerCase();
-  const image = host ? `<img src="/status/map/favicon/${attr(host)}" loading="lazy" decoding="async" alt="" referrerpolicy="no-referrer">` : "";
-  return `<a class="hb ${state}" href="/status/${attr(server.slug)}" aria-label="${attr(label)}" aria-haspopup="dialog"
- data-q="${attr(hay)}" data-state="${state}" data-official="${server.official ? "1" : "0"}"
- data-title="${attr(title)}" data-id="${attr(server.name)}" data-host="${attr(host || "Unavailable")}"
- data-category="${attr(category)}" data-uptime="${attr(uptime)}" data-latency="${attr(latency)}">${image}<span${host ? " hidden" : ""}>${esc(monogram(server))}</span></a>`;
-}
-
-function clusterHtml(cluster) {
-  const rows = [];
-  for (let i = 0; i < cluster.count;) {
-    const size = 6 - rows.length % 2;
-    const nodes = cluster.servers.slice(i, i + size).map(server => badgeHtml(server, cluster.name));
-    rows.push(`<div class="hrow">${nodes.join("")}</div>`);
-    i += size;
-  }
-  return `<section class="cluster" data-category="${attr(cluster.id)}">
-<h2><button class="category">${esc(cluster.name)} <span>${cluster.count}</span></button></h2>
-${rows.join("")}
-</section>`;
-}
-
 export function mapSeoTitle(total) {
   return `Live MCP Ecosystem Map: ${total} Monitored MCP Servers | NodeWright`;
 }
 
 export function mapSeoDescription(total) {
-  return `Interactive honeycomb map of ${total} monitored MCP servers, grouped by ecosystem category with live reachable, degraded, not reachable and unknown status.`;
+  return `Map of ${total} monitored MCP servers, grouped by ecosystem category with live reachable, degraded, not reachable and unknown status.`;
 }
 
-export function renderMap({ model, nowMs }) {
-  const n = model.total;
-  const c = model.counts;
-  const pills = [
-    ["all", "All"],
-    ["up", "Reachable"],
-    ["degraded", "Degraded"],
-    ["down", "Not reachable"],
-    ["unknown", "Unknown"],
-  ]
-    .map(([id, label], i) => `<button type="button" class="pill" data-state="${id}" aria-pressed="${i === 0 ? "true" : "false"}">${label} <span>${i === 0 ? n : c[id]}</span></button>`)
-    .join("");
-  const clusters = model.clusters.length ? model.clusters.map(clusterHtml).join("") : `<p>No monitored servers to show yet.</p>`;
-  const body = `${statusViewTabs("map")}
-<div class="map-bar">
-<div class="row">
+function statusTop(active) {
+  const install = communityInstallStrip(`
+<p><a href="${safeHref(NODEWRIGHT_INSTALL.cursor)}">Cursor web installer</a></p>
+<p>Claude (claude.ai and Claude Desktop): Settings → Connectors → Add custom connector → <code>${esc(MCP_ENDPOINT)}</code></p>
+<details><summary>Claude Desktop config via mcp-remote</summary><pre>${esc(NODEWRIGHT_INSTALL.claudeDesktopConfig)}</pre></details>
+<p>Then ask <code>check_server_health &lt;server name&gt;</code>.</p>`);
+  return `<div class="top">${statusViewTabs(active)}${install}</div>`;
+}
+
+const MAP_CSS = `
+body.map{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;font-size:14px;font-variant-numeric:tabular-nums}
+body:where(.map) a{color:var(--mint);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.muted,footer,header p{color:var(--soft);border-color:var(--line)}
+code,pre{background:#121a26;color:#eef3fa}
+summary{cursor:pointer;color:var(--mint);font-size:13px}
+.top,.title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.top{border-bottom:1px solid var(--line)}
+.view-tabs{border:0}
+.top nav:has(details[open]){width:100%;padding:10px 0}
+@media(max-width:760px){.top{padding-bottom:8px}}
+.map #nav-install .btn{background:var(--mint);color:#06231d;font:650 14px/1.4 system-ui;padding:9px 14px;margin:0 8px 4px 0;border-radius:4px}
+[hidden]{display:none!important}
+.map h1{margin:24px 0 0;font-size:clamp(22px,3vw,30px);letter-spacing:-.03em}
+.map h2{margin:0;font-size:18px}
+.map h1+p{margin:5px 0 16px}
+.stats,.categories{display:grid;grid-template-columns:repeat(5,1fr)}
+.stats{border-block:1px solid var(--line);padding:14px 0}
+.stats>*{padding-left:16px;border-left:1px solid var(--line)}
+.stats>:first-child{padding:0;border:0}
+.stats b{display:block;font-size:24px;color:var(--tone,#eef3fa)}
+.stats small{font-size:14px;color:var(--soft)}
+.stats a,.categories a{color:inherit;text-decoration:none}
+.stats a:hover,.map button:hover{background:#152330;color:var(--mint)}
+[data-state=up]{--tone:#36d399}
+[data-state=degraded]{--tone:#ffbf49}
+[data-state=down]{--tone:#ff7575}
+[data-state=unknown]{--tone:#a2b0c4}
+.band,.sort,.pager{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.band{margin:24px 0 10px}
+.map button{font:inherit;font-size:13px;cursor:pointer;color:var(--soft);background:none;border:0;border-bottom:2px solid transparent;padding:9px 0;margin:0;border-radius:0}
+.map button[aria-pressed=true]{border-color:var(--mint);color:white}
+.categories{grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+.categories a{background:#0e1520;padding:15px 18px}
+.categories a:hover,.categories a:focus{background:#203448}
+.categories a::before{content:"→";float:right;color:var(--soft)}
+.categories small{display:block;font-size:13px;color:var(--soft)}
+.bar{display:block;height:9px;background:#425066;margin:8px 0}
+.change,.server{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:8px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.change{grid-template-columns:2fr 3fr auto}
+.change strong{color:#ffbf49}
+.server span{color:var(--tone,var(--soft))}
+#list h2{scroll-margin-top:54px}
+#back{display:flex;align-items:center;min-height:44px;box-sizing:border-box;position:sticky;top:0;background:#090d14;padding:12px 0}
+.pager{justify-content:center;margin:16px 0}
+.metric-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:760px){
+.stats{grid-template-columns:repeat(6,1fr);row-gap:10px;font-size:13px}
+.stats>*{grid-column:span 2;padding-left:10px}
+.stats>:nth-child(-n+2){grid-column:span 3}
+.stats>:nth-child(3){border:0;padding:0}
+.stats b{font-size:20px}
+.categories{grid-template-columns:1fr}
+.categories a{padding:10px}
+.categories small{font-size:12px}
+.bar{margin:5px 0;height:7px}
+.sort{width:100%;gap:4px}
+.map button{font-size:12px}
+.server,.change{grid-template-columns:1fr auto;font-size:12px}
+.server a,.change a{grid-column:1/-1;font-size:14px}
+.server{display:flex;flex-wrap:wrap;gap:4px 12px}
+.server a{flex-basis:100%}
+.server.head{display:none}
+.server .metric-label{position:static;clip-path:none;width:auto;height:auto}
+}
+`;
+
+export const MAP_JS = `(() => {
+const byId = id => document.getElementById(id);
+const grid = byId("grid"), list = byId("list"), summary = byId("summary");
+const sorts = document.querySelectorAll("[data-sort]");
+for (const button of sorts) button.onclick = () => {
+  for (const tab of sorts) tab.setAttribute("aria-pressed", String(tab === button));
+  const key = button.dataset.sort;
+  grid.append(...Array.from(grid.children).sort((a,b) =>
+    (key === "name" ? 0 : b.dataset[key] - a.dataset[key]) || a.dataset.name.localeCompare(b.dataset.name)));
+};
+function element(tag, text) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  return node;
+}
+const labels = ${JSON.stringify(STATE_LABEL)};
+const triggers = Array.from(summary.querySelectorAll("a[data-name]"));
+let trigger, version = 0;
+function navigate(link, fromSummary) {
+  link.onclick = event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const mapDepth = fromSummary ? 1 : (history.state?.mapDepth ?? 0) + 1;
+    history.pushState({ mapDepth }, "", link.hash);
+    show();
+  };
+}
+for (const link of triggers) navigate(link, true);
+let returning = false, renderedHash;
+byId("back").onclick = event => {
+  event.preventDefault();
+  const depth = history.state?.mapDepth;
+  if (depth) {
+    returning = true;
+    history.go(-depth);
+  } else {
+    history.replaceState(null, "", "#summary");
+    show();
+  }
+};
+addEventListener("popstate", () => {
+  // Pagination can lead back to a direct link instead of a summary entry.
+  if (returning) {
+    returning = false;
+    if (triggers.some(a => a.hash === location.hash.split("&")[0])) {
+      history.replaceState(null, "", "#summary");
+    }
+  }
+  return show();
+});
+// A traversal can also fire hashchange after popstate has rendered the page.
+addEventListener("hashchange", () => {
+  if (location.hash !== renderedHash) return show();
+});
+async function show() {
+  renderedHash = location.hash;
+  const current = ++version;
+  const [filter, paging, extra] = location.hash.split("&");
+  const link = triggers.find(a => a.hash === filter);
+  const validPage = paging === undefined ||
+    (/^page=[1-9][0-9]*$/.test(paging) && Number.isSafeInteger(Number(paging.slice(5))));
+  if (!link || extra !== undefined || !validPage) {
+    list.hidden = true;
+    summary.hidden = false;
+    if (trigger) trigger.focus();
+    return;
+  }
+  trigger = link;
+  summary.hidden = true;
+  list.hidden = false;
+  const heading = byId("heading"), results = byId("results");
+  heading.textContent = link.dataset.name;
+  const message = byId("message");
+  results.textContent = "";
+  message.textContent = "Loading servers...";
+  heading.focus();
+  try {
+    const response = await fetch("/status/api/map/slice.json?" + location.hash.slice(1));
+    if (current !== version) return;
+    if (response.status === 400) {
+      message.textContent = "That page does not exist.";
+      return;
+    }
+    if (!response.ok) throw Error();
+    const {servers, page, pages} = await response.json();
+    if (current !== version) return;
+    message.textContent = servers.length ? servers.length + (servers.length === 1 ? " server" : " servers") : "No servers on this page.";
+    const header = element("div", "");
+    header.className = "server head";
+    for (const label of ["Server","State","7-day uptime","Latency"]) header.append(element("b", label));
+    if (servers.length) results.append(header);
+    for (const s of servers) {
+      const row = element("div", "");
+      row.className = "server";
+      const name = element("a", s.title || s.name);
+      name.href = "/status/" + encodeURIComponent(s.slug);
+      const state = element("span", labels[s.state]);
+      state.dataset.state = s.state;
+      const uptime = s.uptime_7d == null ? "N/A" : s.uptime_7d + "%";
+      const latency = s.latency_ms == null ? "N/A" : s.latency_ms + " ms";
+      row.append(name, state);
+      for (const [label, value] of [["7-day uptime", uptime], ["Latency", latency]]) {
+        const metric = element("span", value);
+        const prefix = element("span", label + " ");
+        prefix.className = "metric-label";
+        metric.prepend(prefix);
+        row.append(metric);
+      }
+      results.append(row);
+    }
+    if (!pages) return;
+    const nav = element("nav", "");
+    nav.className = "pager";
+    function step(label, target) {
+      const a = element("a", label);
+      a.href = filter + (target === 1 ? "" : "&page=" + target);
+      navigate(a, false);
+      nav.append(a);
+    }
+    if (page > pages) {
+      message.textContent = "That page does not exist.";
+      step("Last page", pages);
+      results.append(nav);
+      return;
+    }
+    if (page > 1) step("Previous", page - 1);
+    nav.append(element("span", "Page " + page + " of " + pages));
+    if (page < pages) step("Next", page + 1);
+    results.append(nav);
+  } catch {
+    if (current !== version) return;
+    results.textContent = "";
+    message.textContent = "Could not load servers.";
+    const retry = element("button", "Retry");
+    retry.onclick = show;
+    results.append(retry);
+  }
+}
+show();
+})();`;
+
+const number = n => n.toLocaleString("en-US");
+const percent = (n, total) => (total ? n * 100 / total : 0).toFixed(1) + "%";
+
+function categoryRow({ id, name, count, counts }, total) {
+  const issues = counts.down + counts.degraded;
+  const rate = count ? issues / count : 0;
+  let end = 0;
+  const colors = { up: "#36d399", degraded: "#ffbf49", down: "#ff7575", unknown: "#8391a6" };
+  const bar = Object.entries(colors).map(([key, color]) => {
+    const start = end;
+    end += counts[key];
+    return `${color} ${percent(start, count)} ${percent(end, count)}`;
+  });
+  const label = Object.entries(counts).map(([key, n]) => number(n) + " " + STATE_LABEL[key]).join(", ");
+  const report = !count ? "No servers" : counts.up === count ? "All reachable" :
+    `${number(counts.down)} not reachable, ${number(counts.degraded)} degraded · ${percent(issues, count)}` +
+    (counts.unknown ? `, ${number(counts.unknown)} unknown` : "");
+  return `<a href="#category=${id}" data-name="${attr(name)}" data-size="${count}" data-rate="${rate}" data-issues="${issues}">
+<b>${esc(name)}</b> · ${number(count)} ${count === 1 ? "server" : "servers"}, ${percent(count, total)}
+<span class="bar" role="img" aria-label="${attr(label)}" style="background:${count ? "linear-gradient(90deg," + bar.join(",") + ")" : "var(--line)"}"></span>
+<small>${report}</small></a>`;
+}
+
+export function renderMap({ model, nowMs, changes = [] }) {
+  const { total, counts } = model;
+  const stats = Object.entries(counts).map(([key, n]) =>
+    `<a href="#state=${key}" data-name="${STATE_LABEL[key]}" data-state="${key}">${STATE_LABEL[key]}<b>${number(n)}${key === "up" ? " <small>" + percent(n, total) + "</small>" : ""}</b></a>`);
+  const categories = [...model.categories].sort((a,b) => b.count - a.count || a.name.localeCompare(b.name));
+  const recent = changes.slice(0, 5).map(row => {
+    const server = model.servers.find(s => s.name === row.server_name);
+    return `<div class="change"><a href="/status/${attr(encodeURIComponent(row.slug))}">${esc(server ? displayName(server) : row.server_name)}</a>
+<span>${esc(row.change_type)} ${esc(row.tool_name)}${changeImpact(row) === "breaking" ? " <strong>breaking</strong>" : ""}</span>
+<span class="muted">${relativeTime(row.seen_at, nowMs)}</span></div>`;
+  });
+  const body = `${statusTop("map")}
 <h1>Live MCP Ecosystem Map</h1>
-<input id="map-q" type="search" maxlength="100" aria-label="Find an MCP server" placeholder="Find an MCP server..." autocomplete="off">
-<a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a>
-</div>
-<div class="row">${pills}
-<button class="tog" id="map-official" aria-pressed="false">Official</button>
-<button id="map-back" hidden>Back to all categories</button>
-<span id="map-count" class="muted" aria-live="polite">${n} matches</span>
-</div>
-</div>
-<noscript><p class="muted">Search and filters need JavaScript. Every monitored server is still listed below.</p></noscript>
-<p id="empty" hidden>No matching servers. Try clearing the search or changing a filter.</p>
-<div class="map-grid" id="grid">${clusters}</div>
-<div id="map-tip" hidden role="tooltip">
-<strong class="name"></strong><span class="signal"></span>
-<div class="group"></div><div class="host"></div>
-</div>
-<dialog id="drawer" aria-labelledby="drawer-name">
-<div class="row"><button id="close" autofocus>Close</button><span class="signal"></span></div>
-<h2 class="name" id="drawer-name"></h2>
-<div class="registry"></div>
-<dl>
-<dt>Category</dt><dd class="group"></dd>
-<dt>Host</dt><dd class="host"></dd>
-<dt>Latency</dt><dd id="latency"></dd>
-<dt>7-day uptime</dt><dd id="uptime"></dd>
-</dl>
-<label for="status-url">Status URL</label>
-<div class="row"><input id="status-url" readonly><button id="copy" aria-live="polite">Copy</button></div>
-<a class="btn" id="view-status">View status page</a>
-</dialog>
+<p class="muted">See which MCP servers are reachable in each category.</p>
+<section id="summary">
+<div class="stats"><div>Tracked<b>${number(total)}</b></div>${stats.join("")}</div>
+<div class="band"><h2>Category Health Map</h2><div class="sort">
+<button data-sort="size" aria-pressed="true">Largest</button>
+<button data-sort="rate" aria-pressed="false">Highest issue rate</button>
+<button data-sort="issues" aria-pressed="false">Most issues</button>
+<button data-sort="name" aria-pressed="false">A to Z</button></div></div>
+<div id="grid" class="categories">${categories.map(c => categoryRow(c, total)).join("")}</div>
+<noscript>See the <a href="/status">full server list</a> without JavaScript.</noscript></section>
+<section id="list" hidden><a id="back" href="#summary">← Back to categories</a>
+<h2 id="heading" tabindex="-1"></h2><div id="message" aria-live="polite"></div><div id="results"></div></section>
+<div class="band"><h2>Recent changes</h2><a href="/status/feeds/changes.json">All tool changes</a></div>
+${recent.join("") || "<p>No tool changes in the last 7 days.</p>"}
+<p><a href="/status">View all server statuses</a></p>
 <script>${MAP_JS}</script>`;
-  const html = layout(
-    {
-      title: mapSeoTitle(n),
-      description: mapSeoDescription(n),
-      canonical: "/status/map",
-      indexable: true,
-      bodyClass: "map",
-      extraCss: MAP_CSS,
-      jsonLd: [
-        { "@context": "https://schema.org", "@type": "WebPage", name: "Live MCP Ecosystem Map", url: `${ORIGIN}/status/map` },
-        {
-          "@context": "https://schema.org",
-          "@type": "ItemList",
-          itemListElement: model.servers.slice(0, 100).map((s, i) => ({
-            "@type": "ListItem",
-            position: i + 1,
-            url: `${ORIGIN}/status/${s.slug}`,
-            name: displayName(s),
-          })),
-        },
-      ],
-    },
-    body,
-  );
+  const html = layout({
+    title: mapSeoTitle(total), description: mapSeoDescription(total), canonical: "/status/map",
+    indexable: true, bodyClass: "map", inlineInstall: true, extraCss: MAP_CSS,
+    jsonLd: [{ "@context": "https://schema.org", "@type": "WebPage", name: "Live MCP Ecosystem Map", url: `${ORIGIN}/status/map` }],
+  }, body);
   return { html, indexable: true, nowMs };
 }

@@ -11,7 +11,7 @@ import { OG_IMAGE, ORIGIN, SECURITY_SIGNALS_PUBLIC } from "../status/src/config.
 import { classifyServer, isMapCategory, MAP_CATEGORY_IDS } from "../status/src/map-categories.mjs";
 import { buildMapModel, publicMapJson } from "../status/src/map-data.mjs";
 import { faviconResponse, isFaviconHost, TRANSPARENT_PNG } from "../status/src/map-favicon.mjs";
-import { mapSeoTitle, renderMap } from "../status/src/map-page.mjs";
+import { MAP_JS, mapSeoTitle, renderMap } from "../status/src/map-page.mjs";
 import { renderOverview } from "../status/src/pages.mjs";
 import { handleStatusRequest, sitemapStatus } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
@@ -175,12 +175,12 @@ test("map model classifies, sorts active official servers first, and omits opted
   assert.equal("description" in json.servers[0], false);
 });
 
-test("map HTML escapes hostile titles, has search, add-server, and social tags", () => {
+test("map HTML escapes hostile titles, and keeps social tags", () => {
   const model = buildMapModel({
     nowMs: NOW,
     servers: [{ name: "com.evil/mcp", slug: "com-evil--mcp", title: XSS, description: XSS, state: "up", official: 0, opted_out: 0, uptime_7d: 100, latency_ms: 12 }],
   });
-  const html = renderMap({ model, nowMs: NOW }).html;
+  const html = renderMap({ model, nowMs: NOW, changes: [{ server_name: "com.evil/mcp", slug: "com-evil--mcp", change_type: "removed", tool_name: XSS }] }).html;
   assert.match(html, /<title>Live MCP Ecosystem Map: 1 Monitored MCP Servers \| NodeWright<\/title>/);
   assert.equal(mapSeoTitle(1), "Live MCP Ecosystem Map: 1 Monitored MCP Servers | NodeWright");
   assert.match(html, /<link rel="canonical" href="https:\/\/mcp\.nodewright\.com\/status\/map">/);
@@ -188,47 +188,15 @@ test("map HTML escapes hostile titles, has search, add-server, and social tags",
   assert.match(html, new RegExp(`<meta property="og:image" content="${OG_IMAGE}">`));
   assert.match(html, /<meta name="twitter:card" content="summary_large_image">/);
   assert.match(html, new RegExp(`<meta name="twitter:image" content="${OG_IMAGE}">`));
-  assert.match(html, /Find an MCP server/);
-  assert.match(html, /\+ Add a server/);
-  assert.match(html, /issues\/new/);
-  assert.match(html, /Add%20MCP%20Server/);
+  assert.doesNotMatch(html, /Find an MCP server|Add a server|<dialog|ItemList/);
+  assert.match(html, /<strong>breaking/);
   assert.match(html, /href="\/status\/com-evil--mcp"/);
-  assert.match(html, /aria-label="[^"]+ · com\.evil\/mcp · Reachable · 7-day uptime 100% · Latency 12 ms"/);
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /innerHTML/);
   const overview = renderOverview({ servers: [], nowMs: NOW, total: 0 }).html;
   assert.match(overview, /href="\/status\/map"/);
   assert.match(overview, /Ecosystem Map/);
-});
-
-test("map uses validated remote or namespace icons and provides accessible details", () => {
-  const model = buildMapModel({
-    nowMs: NOW,
-    servers: [
-      { name: "com.example/demo", slug: "demo", title: "Demo Star", remotes: [{ host: "api.example.com" }, { host: "ignored.example" }] },
-      { name: "app.linear/demo", slug: "linear" },
-      { name: "com.stripe/demo", slug: "stripe" },
-      { name: "io.github.example/demo", slug: "github" },
-      { name: "app.example/bad", slug: "bad", remotes: [{ host: 'bad.example" onerror="alert(1)' }] },
-      { name: "app.example/path", slug: "path", remotes: [{ host: "bad.example/path" }] },
-    ],
-  });
-  const { html } = renderMap({ model, nowMs: NOW });
-  assert.deepEqual([...html.matchAll(/<img src="\/status\/map\/favicon\/([^"]+)" loading="lazy" decoding="async" alt=""/g)].map(m => m[1]).sort(),
-    ["api.example.com", "github.com", "linear.app", "stripe.com"]);
-  assert.doesNotMatch(html, /bad\.example|ignored\.example|\son\w+\s*=/i);
-  assert.match(html, /<span hidden>DS<\/span>/);
-  assert.match(html, /document\.addEventListener\("error", [^\n]+, true\)/);
-  assert.match(html, /data-title="Demo Star" data-id="com.example\/demo" data-host="api.example.com"/);
-  assert.match(html, /data-category="[^"]+" data-uptime="n\/a" data-latency="n\/a"/);
-  assert.match(html, /<button class="category">/);
-  assert.match(html, /Back to all categories/);
-  assert.match(html, /id="map-tip" hidden role="tooltip"/);
-  assert.match(html, /<dialog id="drawer"/);
-  assert.match(html, /id="copy"[^>]*>Copy/);
-  assert.match(html, /View status page/);
-  assert.doesNotMatch(JSON.stringify(publicMapJson(model, "")), /remoteHost|api\.example\.com|bad\.example/);
 });
 
 test("sitemap-status.xml lists /status/map", () => {
@@ -266,17 +234,9 @@ test("GET /status/map and /status/api/map.json return every visible server witho
   assert.equal(directives.find((item) => item.startsWith("script-src ")), `script-src 'sha256-${hash}' https://static.cloudflareinsights.com`);
   assert.ok(directives.includes("img-src 'self' data:"));
   assert.equal(page.body.match(/<script>/g).length, 1);
-  assert.ok(page.body.includes("/status/map/favicon/mcp.figma.com"));
-  assert.match(page.body, /Live MCP Ecosystem Map/);
-  assert.match(page.body, /Find an MCP server/);
-  assert.match(page.body, /\+ Add a server/);
-  assert.match(page.body, /href="\/status\/com-figma-mcp--mcp"/);
-  assert.match(page.body, /href="\/status\/com-stripe--mcp"/);
-  assert.match(page.body, /href="\/status\/io-github-x--evil"/);
-  assert.doesNotMatch(page.body, /io-github-x--oo/);
-  assert.doesNotMatch(page.body, /<script>alert/);
-  assert.match(page.body, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.match(page.body, / · io\.github\.x\/evil · /);
+  assert.equal(page.body.match(/href="#category=/g).length, 10);
+  assert.match(page.body, /Category Health Map/);
+  assert.doesNotMatch(page.body, /com-figma-mcp--mcp|com-stripe--mcp|io-github-x--evil|io-github-x--oo|innerHTML/);
   assert.doesNotMatch(page.body, /security_flags|security_events|cors_wildcard|SECURITY_SIGNALS/);
   assert.match(page.body, /<link rel="canonical" href="https:\/\/mcp\.nodewright\.com\/status\/map">/);
 
@@ -322,7 +282,7 @@ test("map.json is not capped at 500 servers", { skip }, async () => {
   assert.equal(map.servers.length, 501);
   const html = (await get(d, "/status/map")).body;
   assert.match(html, /Live MCP Ecosystem Map: 501 Monitored MCP Servers/);
-  assert.match(html, /href="\/status\/com-example--s500"/);
+  assert.doesNotMatch(html, /href="\/status\/com-example--s500"/);
 });
 
 test("map favicon proxy always answers 200 with an image and never fetches a caller URL", async () => {
@@ -468,4 +428,135 @@ test("map and status tabs inherit the same body padding even on mobile", () => {
     assert.match(html, /body\{[^}]*padding:1rem;/);
     assert.doesNotMatch(html, /body\.(map|overview|detail)[^{]*\{[^}]*padding:/);
   }
+});
+
+test("6000 servers render a compact summary without health queries and share classification with slices", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  for (let i = 0; i < 6000; i++) {
+    const n = String(i).padStart(4, "0");
+    addServer(d, { name: "com.example/" + n, slug: "example-" + n, title: "Stripe " + n,
+      official: Number(i === 5), remotes: ["https://example.com/" + n] });
+  }
+  d.raw.prepare("UPDATE remotes SET state = CASE id WHEN 3 THEN 'down' WHEN 4 THEN 'degraded' ELSE 'up' END, last_checked_at = ?").run(ago(0.1));
+  const queries = [];
+  const prepare = d.prepare.bind(d);
+  d.prepare = sql => {
+    queries.push(sql);
+    return prepare(sql);
+  };
+  const page = await get(d, "/status/map");
+  assert.equal(page.status, 200);
+  assert.ok(Buffer.byteLength(page.body) < 35000);
+  assert.doesNotMatch(page.body, /example-\d|ItemList|class="hb |data-slug/);
+  assert.equal(queries.some(sql => sql.includes("checks7")), false);
+  queries.length = 0;
+  const slice = JSON.parse((await get(d, "/status/api/map/slice.json?category=finance")).body);
+  assert.equal(slice.total, 6000);
+  assert.equal(slice.pages, 120);
+  assert.equal(slice.servers.length, 50);
+  assert.deepEqual(slice.servers.slice(0, 4).map(s => s.slug), ["example-0002", "example-0003", "example-0005", "example-0000"]);
+  assert.ok(queries.some(sql => sql.includes("checks7")));
+  assert.ok(!queries.some(sql => sql.includes("description")));
+  const second = JSON.parse((await get(d, "/status/api/map/slice.json?state=up&page=2")).body);
+  assert.equal(second.total, 5998);
+  assert.equal(second.servers[0].slug, "example-0052");
+  assert.ok(second.servers.every(s => s.state === "up"));
+});
+
+test("slices bypass cache, isolate filters and pages, and drop opt-outs after snapshot expiry", { skip }, async () => {
+  const db = mapDb();
+  let now = NOW;
+  const calls = [];
+  const cache = { match: async () => { calls.push("match"); }, put: async () => { calls.push("put"); } };
+  const request = query => handleStatusRequest(new Request(ORIGIN + "/status/api/map/slice.json?" + query),
+    { STATUS_DB: db }, null, { now: () => now, cache });
+  const first = await request("state=up");
+  assert.equal(first.headers.get("access-control-allow-origin"), "*");
+  assert.equal(first.headers.get("cache-control"), "no-store");
+  const data = await first.json();
+  assert.equal(data.servers.length, 3);
+  assert.deepEqual(Object.keys(data.servers[0]), ["slug","name","title","state","category","official","uptime_7d","latency_ms"]);
+  assert.deepEqual(await (await request("page=1&state=up")).json(), data);
+  const empty = await (await request("state=up&page=2")).json();
+  assert.equal(empty.total, 3);
+  assert.deepEqual(empty.servers, []);
+  assert.equal((await (await request("category=finance")).json()).servers[0].title, "Stripe");
+  for (const q of ["", "state=blocked", "category=bad", "state=up&state=up", "state=up&category=finance",
+    "state=up&q=example", "state=up&pageSize=2", ...["0","-1","1.5","1e2","9007199254740992","","1&page=2"].map(p => "state=up&page=" + p)]) {
+    const res = await request(q);
+    assert.equal(res.status, 400, q);
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await res.json(), { error: "bad_request" });
+  }
+  db.raw.prepare("UPDATE servers SET opted_out = 1 WHERE slug = ?").run(data.servers[0].slug);
+  now += 299_000;
+  assert.equal((await (await request("state=up")).json()).total, 3);
+  now += 2_000;
+  const fresh = await (await request("state=up")).json();
+  assert.equal(fresh.total, 2);
+  assert.ok(fresh.servers.every(s => s.slug !== data.servers[0].slug));
+  assert.deepEqual(calls, []);
+});
+
+test("uncached map HTML refreshes the slice snapshot before expiry", { skip }, async () => {
+  const db = mapDb();
+  let now = NOW;
+  const request = path => handleStatusRequest(new Request(ORIGIN + path),
+    { STATUS_DB: db }, null, { now: () => now, cache: null });
+  assert.match(await (await request("/status/map")).text(), /Tracked<b>3</);
+  db.raw.prepare("UPDATE servers SET opted_out = 1 WHERE slug = ?").run("com-stripe--mcp");
+  now += 60_000;
+  assert.match(await (await request("/status/map")).text(), /Tracked<b>2</);
+  assert.equal((await (await request("/status/api/map/slice.json?state=up")).json()).total, 2);
+});
+
+test("map rejects unsafe pages locally and offers no retry for a slice 400", async () => {
+  const link = { hash: "#state=down", dataset: { name: "Down" } };
+  const nodes = { summary: { querySelectorAll: () => [link] }, list: {}, back: {},
+    heading: { focus() {} }, message: {}, results: {} };
+  const document = { getElementById: id => nodes[id], querySelectorAll: () => [] };
+  const location = { hash: link.hash + "&page=9007199254740992" };
+  let show, calls = 0;
+  const fetch = async () => { calls++; return { status: 400, ok: false }; };
+  new Function("document", "location", "fetch", "addEventListener", MAP_JS)(
+    document, location, fetch, (_, handler) => { show = handler; });
+  assert.equal(calls, 0);
+  assert.equal(nodes.summary.hidden, false);
+  location.hash = link.hash;
+  await show();
+  assert.equal(calls, 1);
+  assert.equal(nodes.message.textContent, "That page does not exist.");
+});
+
+test("map returns to summary when pagination lands back on the original deep link", async () => {
+  const link = { hash: "#category=finance", dataset: { name: "Finance" }, focus() {} };
+  const location = { hash: link.hash };
+  const events = {};
+  const nodes = { summary: { querySelectorAll: () => [link] }, list: {}, back: {},
+    heading: { focus() {} }, message: {}, results: {} };
+  const document = { getElementById: id => nodes[id], querySelectorAll: () => [] };
+  const history = {
+    state: { mapDepth: 2 },
+    go(delta) {
+      assert.equal(delta, -2);
+      this.state = null;
+      events.popstate();
+    },
+    replaceState(state, _, hash) { location.hash = hash; this.state = state; },
+  };
+  let calls = 0;
+  const fetch = async () => { calls++; return { status: 400 }; };
+  new Function("document", "location", "history", "fetch", "addEventListener", MAP_JS)(
+    document, location, history, fetch, (name, handler) => { events[name] = handler; });
+  assert.equal(nodes.summary.hidden, true);
+  nodes.back.onclick({ preventDefault() {} });
+  assert.equal(location.hash, "#summary");
+  assert.equal(nodes.summary.hidden, false);
+
+  location.hash = link.hash + "&page=2";
+  history.state = { mapDepth: 1 };
+  await events.popstate();
+  await events.hashchange();
+  assert.equal(nodes.summary.hidden, true);
+  assert.equal(calls, 2);
 });
