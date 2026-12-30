@@ -15,6 +15,7 @@ import {
   DISCOVER_BACKFILL_MAX_PAGES,
   DISCOVER_RECENT_MAX_PAGES,
   DISCOVER_SPREAD_MS,
+  DISCOVERY_ACK_LEVEL,
   DISCOVERY_MAX_NEW_SERVERS_PER_DAY,
   DISCOVERY_REMOTE_CAP,
   INDEX_MIN_HISTORY_MS,
@@ -75,10 +76,13 @@ export const ROLLUP_SQL_LEGACY = `WITH c AS (
   FROM c WHERE ok = 1 AND latency_ms IS NOT NULL
 ), p50 AS (
   SELECT remote_id, latency_ms FROM lat WHERE rn = (cnt + 1) / 2
+), totals AS (
+  SELECT remote_id, COUNT(*) AS checks, SUM(ok) AS ok
+  FROM c GROUP BY remote_id
 )
 INSERT OR REPLACE INTO daily (remote_id, day, checks, ok, p50_latency_ms)
-SELECT c.remote_id, ?3, COUNT(*), SUM(c.ok), (SELECT p50.latency_ms FROM p50 WHERE p50.remote_id = c.remote_id)
-FROM c GROUP BY c.remote_id`;
+SELECT totals.remote_id, ?3, totals.checks, totals.ok, p50.latency_ms
+FROM totals LEFT JOIN p50 ON p50.remote_id = totals.remote_id`;
 
 // Failure buckets from checks.ok / auth_hint / http_status (checks have no
 // error_code column). Exclusive: timeout, then 5xx, then auth, then other.
@@ -93,18 +97,22 @@ export const ROLLUP_SQL = `WITH c AS (
   SELECT remote_id, latency_ms FROM lat WHERE rn = (cnt + 1) / 2
 ), p95 AS (
   SELECT remote_id, latency_ms FROM lat WHERE rn = CASE WHEN cnt <= 1 THEN 1 ELSE (cnt * 95 + 99) / 100 END
+), totals AS (
+  SELECT c.remote_id, COUNT(*) AS checks, SUM(c.ok) AS ok,
+    SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND (c.http_status IS NULL OR c.http_status < 500)
+              AND (c.auth_hint = 'oauth_broken' OR c.http_status IN (401, 403)) THEN 1 ELSE 0 END) AS auth_fail,
+    SUM(CASE WHEN c.ok = 0 AND c.auth_hint = 'timeout' THEN 1 ELSE 0 END) AS timeout,
+    SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND c.http_status >= 500 THEN 1 ELSE 0 END) AS http_5xx,
+    SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND (c.http_status IS NULL OR c.http_status < 500)
+              AND c.auth_hint <> 'oauth_broken' AND (c.http_status IS NULL OR c.http_status NOT IN (401, 403)) THEN 1 ELSE 0 END) AS other_fail
+  FROM c GROUP BY c.remote_id
 )
 INSERT OR REPLACE INTO daily (remote_id, day, checks, ok, p50_latency_ms, auth_fail, timeout, http_5xx, other_fail, p95_latency_ms)
-SELECT c.remote_id, ?3, COUNT(*), SUM(c.ok),
-       (SELECT p50.latency_ms FROM p50 WHERE p50.remote_id = c.remote_id),
-       SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND (c.http_status IS NULL OR c.http_status < 500)
-                 AND (c.auth_hint = 'oauth_broken' OR c.http_status IN (401, 403)) THEN 1 ELSE 0 END),
-       SUM(CASE WHEN c.ok = 0 AND c.auth_hint = 'timeout' THEN 1 ELSE 0 END),
-       SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND c.http_status >= 500 THEN 1 ELSE 0 END),
-       SUM(CASE WHEN c.ok = 0 AND c.auth_hint <> 'timeout' AND (c.http_status IS NULL OR c.http_status < 500)
-                 AND c.auth_hint <> 'oauth_broken' AND (c.http_status IS NULL OR c.http_status NOT IN (401, 403)) THEN 1 ELSE 0 END),
-       (SELECT p95.latency_ms FROM p95 WHERE p95.remote_id = c.remote_id)
-FROM c GROUP BY c.remote_id`;
+SELECT totals.remote_id, ?3, totals.checks, totals.ok, p50.latency_ms,
+       totals.auth_fail, totals.timeout, totals.http_5xx, totals.other_fail, p95.latency_ms
+FROM totals
+LEFT JOIN p50 ON p50.remote_id = totals.remote_id
+LEFT JOIN p95 ON p95.remote_id = totals.remote_id`;
 
 const dayStart = (ms) => Date.UTC(new Date(ms).getUTCFullYear(), new Date(ms).getUTCMonth(), new Date(ms).getUTCDate());
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -417,7 +425,16 @@ function discoverySkip(item, nowMs) {
 
 // Two capped registry walks that insert newly seen servers. Unknown servers
 // stay skipped by syncRegistry; this is the only path that adds them.
-export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, pinnedXAds } = {}) {
+function reportDiscoveryPause(tracked, checkpoint, metrics) {
+  console.warn(JSON.stringify({ event: "discovery_paused_for_usage_check", tracked, checkpoint, acknowledge: "DISCOVERY_ACK_LEVEL" }));
+  try {
+    metrics?.writeDataPoint({ blobs: ["discover", "paused"], doubles: [tracked, checkpoint], indexes: ["discover"] });
+  } catch {
+    // Metrics are best effort.
+  }
+}
+
+export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, pinnedXAds, discoveryAckLevel = DISCOVERY_ACK_LEVEL, metrics } = {}) {
   // Stubbed registry pages leave the pinned server out unless a test enables it.
   const pinXAds = pinnedXAds ?? !fetchPage;
   const options = { ownServerLookup };
@@ -440,6 +457,13 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   let remoteTotal = remoteCount?.n ?? 0;
   const tierRemotes = { 1: 0, 2: 0, 3: 0 };
   for (const row of tierCounts.results ?? []) tierRemotes[row.tier] = Number(row.n) || 0;
+  const acknowledged = discoveryAckLevel === 20000 || discoveryAckLevel === 30000 ? discoveryAckLevel : 0;
+  const checkpoint = [20000, 30000].find((level) => level > acknowledged);
+  const discoveryLimit = Math.min(MAX_TRACKED_REMOTES, checkpoint ?? MAX_TRACKED_REMOTES);
+  if (checkpoint !== undefined && remoteTotal >= checkpoint && remoteTotal < MAX_TRACKED_REMOTES) {
+    reportDiscoveryPause(remoteTotal, checkpoint, metrics);
+    return { statements: [], pages: 0, recentPages: 0, backfillPages: 0, inserted: 0, remotesOffered: 0 };
+  }
   const today = isoDay(nowMs);
   const alreadyToday = meta.discover_day === today ? Number(meta.discover_day_count) || 0 : 0;
 
@@ -473,13 +497,13 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   let newServers = alreadyToday;
   for (const c of candidates) {
     if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY) break;
-    if (remoteTotal >= MAX_TRACKED_REMOTES) break;
+    if (remoteTotal >= discoveryLimit) break;
     if (c.tier === 2 && remoteTotal >= DISCOVERY_REMOTE_CAP) continue;
     const pending = [];
     for (const r of c.remotes) {
       const key = remoteDedupKey(r.url);
       if (trackedUrls.has(key)) continue;
-      if (remoteTotal + pending.length >= MAX_TRACKED_REMOTES) break;
+      if (remoteTotal + pending.length >= discoveryLimit) break;
       pending.push(r);
       trackedUrls.add(key);
     }
@@ -540,7 +564,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
       if (entry && status !== "deleted" && status !== "deprecated") {
         const m = metadataOf(entry);
         const remotes = m.remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
-        if (m.name === OWN_SERVER_NAME && remotes.length > 0 && remoteTotal + remotes.length <= MAX_TRACKED_REMOTES && newServers < DISCOVERY_MAX_NEW_SERVERS_PER_DAY) {
+        if (m.name === OWN_SERVER_NAME && remotes.length > 0 && remoteTotal + remotes.length <= discoveryLimit && newServers < DISCOVERY_MAX_NEW_SERVERS_PER_DAY) {
           const slug = assignSlugs([OWN_SERVER_NAME], takenSlugs).get(OWN_SERVER_NAME);
           let tier = tierFor(entry, nowMs) ?? 3;
           if (tier === 1 && tierRemotes[1] + remotes.length > TIER1_REMOTE_CAP) tier = 2;
@@ -567,7 +591,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   let pinnedInserted = 0;
   if (pinXAds && !trackedNames.has(PINNED_X_ADS.name)
       && !trackedUrls.has(remoteDedupKey(PINNED_X_ADS.url))
-      && remoteTotal < MAX_TRACKED_REMOTES) {
+      && remoteTotal < discoveryLimit) {
     const slug = assignSlugs([PINNED_X_ADS.name], takenSlugs).get(PINNED_X_ADS.name);
     statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
       name: PINNED_X_ADS.name,
@@ -592,22 +616,26 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
       next_check_at: nowIso,
     }])));
     pinnedInserted = 1;
+    remoteTotal++;
   }
+  // Revisit this slice after the usage check so candidates left out are not lost.
+  const paused = checkpoint !== undefined && remoteTotal >= checkpoint && remoteTotal < MAX_TRACKED_REMOTES;
   statements.push(
     db.prepare(
       `INSERT OR REPLACE INTO meta (key, value) VALUES
         ('discover_recent_since', ?1), ('discover_recent_cursor', ?2), ('discover_backfill_cursor', ?3),
         ('discover_last_run', ?4), ('discover_day', ?5), ('discover_day_count', ?6)`,
     ).bind(
-      recent.done ? rfc3339(nowMs) : recentSince,
-      recent.done ? null : recent.cursor ?? null,
-      backfill.done ? null : backfill.cursor ?? null,
+      paused ? recentSince : recent.done ? rfc3339(nowMs) : recentSince,
+      paused ? meta.discover_recent_cursor ?? null : recent.done ? null : recent.cursor ?? null,
+      paused ? meta.discover_backfill_cursor ?? null : backfill.done ? null : backfill.cursor ?? null,
       nowIso,
       today,
       String(newServers + ownInserted),
     ),
   );
   await db.batch(statements);
+  if (paused) reportDiscoveryPause(remoteTotal, checkpoint, metrics);
   return {
     statements,
     pages: recent.pages + backfill.pages,

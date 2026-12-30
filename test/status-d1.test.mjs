@@ -687,7 +687,7 @@ test("discovery inserts tier 2 under DISCOVERY_REMOTE_CAP and skips once the cap
     servers: [discoverItem("io.github.acme/under-cap", { url: "https://under-cap.example.com/mcp" })],
     metadata: {},
   });
-  await runDiscoverySlice(d, { now: () => T0, fetchPage: first });
+  await runDiscoverySlice(d, { now: () => T0, fetchPage: first, discoveryAckLevel: 30000 });
   assert.equal(d.raw.prepare("SELECT tier FROM servers WHERE name = 'io.github.acme/under-cap'").get().tier, 2);
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM remotes").get().n, DISCOVERY_REMOTE_CAP);
   const second = async () => ({
@@ -768,7 +768,7 @@ test("discovery slug collision with an existing slug or alias gets a -2 suffix",
   assert.equal(d.raw.prepare("SELECT slug FROM servers WHERE name = 'com.stripe/aliased'").get().slug, "com-stripe--aliased-2");
 });
 
-test("discovery inserts at most 1,000 new servers per day", { skip }, async () => {
+test("discovery inserts at most 3,000 new servers per day", { skip }, async () => {
   const d = db();
   const servers = Array.from({ length: DISCOVERY_MAX_NEW_SERVERS_PER_DAY + 5 }, (_, i) =>
     discoverItem(`io.github.acme/cap-${String(i).padStart(4, "0")}`, { url: `https://day-cap-${i}.example.com/mcp` }),
@@ -998,12 +998,12 @@ test("a discovery batch failure leaves the daily sync, rollup, and prune committ
   assert.equal(d.raw.prepare("SELECT COUNT(*) n FROM servers WHERE name = 'com.stripe/uncommitted'").get().n, 0);
 });
 
-test("discovery admits at most 1,000 new servers across two slices on the same UTC day", { skip }, async () => {
+test("discovery admits at most 3,000 new servers across two slices on the same UTC day", { skip }, async () => {
   const d = db();
-  const first = Array.from({ length: 600 }, (_, i) =>
+  const first = Array.from({ length: 1600 }, (_, i) =>
     discoverItem(`io.github.acme/day-a-${String(i).padStart(3, "0")}`, { url: `https://day-a-${i}.example.com/mcp` }),
   );
-  const second = Array.from({ length: 600 }, (_, i) =>
+  const second = Array.from({ length: 1600 }, (_, i) =>
     discoverItem(`io.github.acme/day-b-${String(i).padStart(3, "0")}`, { url: `https://day-b-${i}.example.com/mcp` }),
   );
   await runDiscoverySlice(d, { now: () => T0, fetchPage: async () => ({ servers: first, metadata: {} }) });

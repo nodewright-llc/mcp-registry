@@ -137,7 +137,7 @@ cron also refreshes metadata of tracked servers from the registry
 servers. Discovery runs every 15 minutes (`7,22,37,52`): it skips `deleted`,
 `deprecated`, package-only, test/template names, and anything `tierFor`
 rejects; it inserts tier 1, tier 2, and tier 3 servers up to 40,000 tracked remotes, at
-most 1,000 new servers per UTC day (`discover_day`, `discover_day_count`).
+most 3,000 new servers per UTC day (`discover_day`, `discover_day_count`).
 Recent updates walk at most 3 pages per slice (`discover_recent_since`,
 `discover_recent_cursor`); a backfill walk covers at most 12 pages
 (`discover_backfill_cursor`) and restarts when the list ends. Newly discovered
@@ -145,6 +145,12 @@ remotes get `next_check_at` spread uniformly across the next 24 hours.
 `discover_last_run` is saved on a successful discovery run. Worst-case
 registry fetches for a discovery slice stay at or under 45. The daily job
 prunes `tool_snapshots` to the newest 3 rows per remote.
+
+Discovery stops at 40,000 tracked remotes. It pauses at 20,000 and 30,000 for a
+usage check, writing a structured log and an Analytics Engine data point to the
+existing `STATUS_METRICS` dataset while paused. After each usage check, resume
+by setting `DISCOVERY_ACK_LEVEL` in `status/src/config.mjs` (default `0`) to
+`20000`, then `30000`. Existing servers continue to be checked while paused.
 
 ## Deploy
 

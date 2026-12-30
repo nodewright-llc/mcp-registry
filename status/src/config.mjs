@@ -104,7 +104,11 @@ export const DISCOVER_RECENT_MAX_PAGES = 3;
 export const DISCOVER_BACKFILL_MAX_PAGES = 12;
 export const MAX_TRACKED_REMOTES = 40000;
 export const DISCOVERY_REMOTE_CAP = 40000;
-export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 1000;
+export const DISCOVERY_MAX_NEW_SERVERS_PER_DAY = 3000;
+// Discovery pauses at 20,000 and 30,000 tracked remotes for a usage check.
+// After checking usage, set this to 20000, then 30000, in a separate PR.
+// Acknowledging a check never raises MAX_TRACKED_REMOTES.
+export const DISCOVERY_ACK_LEVEL = 0;
 export const DISCOVER_SPREAD_MS = 1 * HOUR;
 
 // Keep the newest tool-list snapshots per remote so a flapping list cannot
