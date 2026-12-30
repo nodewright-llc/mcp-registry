@@ -85,9 +85,14 @@ function form(path, fields, headers = { origin: ORIGIN }) {
 }
 
 async function claim(d, session = paidSession(), extraEnv = {}) {
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
+  let res = post;
+  if (post.status === 303 && post.headers.get("location")) {
+    const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
+    res = await handleStatusRequest(new Request(ORIGIN + post.headers.get("location"), { headers: cookie ? { cookie } : {} }), env(d, extraEnv), {}, { now: () => T0 });
+  }
   const html = await res.text();
-  return { res, html, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1], unsub: html.match(/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1] };
+  return { res, post, html, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1], unsub: html.match(/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1] };
 }
 
 test("1: private pages send Referrer-Policy same-origin, and Origin null is rejected", { skip }, async () => {
@@ -226,16 +231,12 @@ test("6: deletion keeps active and reactivated teams, and deletes at most 100", 
   assert.equal(teams(many).length, 1);
 });
 
-test("7: unsubscribe POST fails closed without origin headers, rejects cross-site posts, and bad tokens are 400", { skip }, async () => {
+test("7: unsubscribe POST supports RFC 8058 cross-origin one-click, bad tokens are 400, and manage POST still fails closed without origin headers", { skip }, async () => {
   const d = db();
   const { unsub } = await claim(d);
-  const bare = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: unsub }, {}), env(d), {}, { now: () => T0 });
-  assert.equal(bare.status, 403);
-  const cross = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: unsub }, { origin: "https://evil.example" }), env(d), {}, { now: () => T0 });
-  assert.equal(cross.status, 403);
-  assert.equal(teams(d)[0].unsubscribed_at, null);
-  const site = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: unsub }, { "sec-fetch-site": "same-origin" }), env(d), {}, { now: () => T0 });
-  assert.equal(site.status, 200);
+  const cross = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/unsubscribe?token=" + unsub, { method: "POST", body: "List-Unsubscribe=One-Click", headers: { origin: "https://mail.example", "content-type": "application/x-www-form-urlencoded" } }), env(d), {}, { now: () => T0 });
+  assert.equal(cross.status, 200);
+  assert.ok(teams(d)[0].unsubscribed_at);
   const badGet = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/unsubscribe?token=" + "a".repeat(43)), env(d), {}, { now: () => T0 });
   assert.equal(badGet.status, 400);
   const badPost = await handleStatusRequest(form("/status/alerts/unsubscribe", { token: "a".repeat(43) }), env(d), {}, { now: () => T0 });
@@ -449,7 +450,7 @@ test("r5: claim records the fetched state at the current time", { skip }, async 
   const d = db();
   const state = { sub: { ...paidSession().subscription, status: "trialing", customer: "cus_current" } };
   const res = await r5Claim(d, r5Fetch(state));
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 303);
   assert.equal(teams(d)[0].status, "active");
   assert.equal(teams(d)[0].stripe_customer_id, "cus_current");
   assert.equal(teams(d)[0].stripe_checkout_session_id, "cs_test_12345678");
@@ -698,7 +699,7 @@ test("r7: claimed team stores the time of the re-fetch", { skip }, async () => {
       if (calls === 2) clock = T0 + 3000;
     }),
   });
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 303);
   assert.equal(teams(d)[0].created_at, iso(T0));
   assert.equal(teams(d)[0].stripe_event_created, Math.floor(T0 / 1000) + 3);
 });
