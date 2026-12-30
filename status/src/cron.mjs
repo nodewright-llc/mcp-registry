@@ -51,7 +51,7 @@ export async function scheduled(event, env, options = {}) {
       return summary;
     }
     if (event?.cron === DISCOVERY_CRON) {
-      const summary = await runDiscoverySlice(db, options);
+      const summary = await runDiscoverySlice(db, { ...options, metrics: env?.STATUS_METRICS });
       recordRun(env, "discover", null, Date.now() - started);
       console.log("mcp-status: discover", JSON.stringify(summary));
       return summary;
