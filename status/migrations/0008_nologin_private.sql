@@ -24,5 +24,22 @@ CREATE TABLE IF NOT EXISTS nologin_private (
   override_code TEXT
 );
 
--- Room for one more private trial table in this same migration, so Ryan
--- applies a single migration. Add its CREATE TABLE IF NOT EXISTS below.
+-- Known security problems trial: private table.
+-- Intended to be appended to status/migrations/0008_nologin_private.sql on PR #158,
+-- so only one migration is applied. Do not create a separate migration file.
+-- Stores one row per reported issue. The full entry (packages, affected versions,
+-- repositories, sources, status, exclusions) is kept as JSON in entry_json.
+-- Every row starts unreviewed and private. Nothing here is served publicly.
+-- The code that reads this table must no-op safely if the table does not exist.
+-- No data is inserted by this migration.
+
+CREATE TABLE IF NOT EXISTS known_issues_private (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  entry_json TEXT NOT NULL,
+  review_status TEXT NOT NULL DEFAULT 'unreviewed' CHECK (review_status = 'unreviewed'),
+  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility = 'private'),
+  checked_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
