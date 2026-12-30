@@ -1,8 +1,9 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { symlinkSync, readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, symlinkSync, readFileSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
+import { createRequire } from "node:module";
 import { runTrial } from "../scripts/known-issues-trial.mjs";
 import { executeToolCall } from "../server.mjs";
 import { slugify } from "../status/src/slug.mjs";
@@ -75,6 +76,44 @@ function checkMarkers(text, label) {
   for (const marker of markers) assert.ok(!lower.includes(marker.toLowerCase()), label + " contains " + marker);
 }
 
+function assertTrialExcluded(files) {
+  const seen = new Set();
+  function visit(path) {
+    if (seen.has(path)) return;
+    seen.add(path);
+    assert.doesNotMatch(relative(".", path), /known[-_]issues|(?:^|[/\\])trial[/\\]/i, path);
+    const content = readFileSync(path, "utf8");
+    assert.doesNotMatch(content, /known[-_]issues|trial\//i, path);
+    if (path.endsWith("wrangler.toml")) assert.doesNotMatch(content, /trial/i, path);
+    if (!/\.[cm]?[jt]sx?$/.test(path)) return;
+
+    // Static imports, re-exports, import() and require() with literal relative paths.
+    const local = /\b(?:from|import|(?:import|require)\s*\()\s*(["'`])(\.{1,2}\/[^"'`\r\n]+)\1/g;
+    const loader = createRequire(path);
+    for (const [, , specifier] of content.matchAll(local)) visit(loader.resolve(specifier));
+  }
+  for (const file of files) visit(resolve(file));
+}
+
+test("trial scanner follows local helpers and handles cycles", () => {
+  const worker = join(dir, "worker.mjs");
+  mkdirSync(join(dir, "scripts"));
+  const helper = join(dir, "scripts", "helper.mjs");
+  const scan = () => assertTrialExcluded([worker]);
+  writeFileSync(worker, 'db.prepare("SELECT * FROM known_issues_private")');
+  assert.throws(scan, /worker\.mjs/);
+  writeFileSync(worker, 'import "./scripts/helper.mjs"');
+  writeFileSync(helper, 'export * from "../trial/example.mjs"');
+  assert.throws(scan, /helper\.mjs/);
+  writeFileSync(helper, 'export * from "../bridge.mjs"');
+  writeFileSync(join(dir, "bridge.mjs"), 'import("./next.cjs")');
+  writeFileSync(join(dir, "next.cjs"), 'require("./worker.mjs")');
+  scan();
+  writeFileSync(join(dir, "next.cjs"), 'require("./private.cjs")');
+  writeFileSync(join(dir, "private.cjs"), 'const table = "known_issues"');
+  assert.throws(scan, /private\.cjs/);
+});
+
 test("shipped modules and npm package exclude the trial", () => {
   const files = ["server.mjs", "mcp.json", "server.json", "plugin.json", "package.json",
     "README.md", "llms-install.md", "gemini-extension.json", "glama.json", "mcp_config.json",
@@ -84,13 +123,9 @@ test("shipped modules and npm package exclude the trial", () => {
       if (path.endsWith(".mjs")) files.push(join(dir, path));
     }
   }
-  for (const path of files) {
-    const content = readFileSync(path, "utf8");
-    assert.doesNotMatch(content, /known-issues|trial\//i, path);
-    if (path.endsWith("wrangler.toml")) assert.doesNotMatch(content, /trial/i, path);
-  }
+  assertTrialExcluded(files);
   for (const path of JSON.parse(readFileSync("package.json")).files) {
-    assert.doesNotMatch(path, /^(?:\.\/)?(?:trial\b|\*|\.$)|known-issues/);
+    assert.doesNotMatch(path, /^(?:\.\/)?(?:trial\b|\*|\.$)|known[-_]issues/i);
   }
 });
 
