@@ -437,7 +437,6 @@ function reportDiscoveryPause(tracked, checkpoint, metrics) {
 export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, pinnedXAds, discoveryAckLevel = DISCOVERY_ACK_LEVEL, metrics } = {}) {
   // Stubbed registry pages leave the pinned server out unless a test enables it.
   const pinXAds = pinnedXAds ?? !fetchPage;
-  const options = { ownServerLookup };
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
   const [metaRows, serverRows, aliasRows, remoteRows, remoteCount, tierCounts] = await Promise.all([
     db.prepare(`SELECT key, value FROM meta WHERE key IN (${DISCOVER_META_KEYS.map((_, i) => `?${i + 1}`).join(", ")})`).bind(...DISCOVER_META_KEYS).all(),
@@ -551,34 +550,37 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   const statements = [];
   if (servers.length) statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify(servers)));
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
-  // NodeWright's own server can sit beyond the discovery backfill cursor for a
-  // long time. Track it directly from its latest official registry record when
-  // it is missing. Production passes no fetchPage; tests that stub fetchPage
-  // stay offline unless they also stub ownServerLookup.
-  let ownInserted = 0;
-  const ownLookup = options.ownServerLookup ?? (fetchPage ? null : () => registryFetch(`/servers/${encodeURIComponent(OWN_SERVER_NAME)}/versions/latest`));
-  if (ownLookup && !trackedNames.has(OWN_SERVER_NAME) && !admitted.some((c) => c.name === OWN_SERVER_NAME)) {
+  // Older records can sit beyond the backfill cursor. Keep stubbed runs offline.
+  const directNames = ownServerLookup ? [OWN_SERVER_NAME] : fetchPage ? [] : [OWN_SERVER_NAME, "com.stripe/mcp"];
+  for (const name of directNames) {
+    if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY || remoteTotal >= discoveryLimit) break;
+    if (trackedNames.has(name) || admitted.some((c) => c.name === name)) continue;
     try {
-      const entry = await ownLookup();
+      const entry = ownServerLookup
+        ? await ownServerLookup()
+        : await registryFetch(`/servers/${encodeURIComponent(name)}/versions/latest`);
       const status = entry?._meta?.["io.modelcontextprotocol.registry/official"]?.status;
       if (entry && status !== "deleted" && status !== "deprecated") {
         const m = metadataOf(entry);
         const remotes = m.remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
-        if (m.name === OWN_SERVER_NAME && remotes.length > 0 && remoteTotal + remotes.length <= discoveryLimit && newServers < DISCOVERY_MAX_NEW_SERVERS_PER_DAY) {
-          const slug = assignSlugs([OWN_SERVER_NAME], takenSlugs).get(OWN_SERVER_NAME);
+        if (m.name === name && remotes.length > 0 && remoteTotal + remotes.length <= discoveryLimit) {
+          const slug = assignSlugs([name], takenSlugs).get(name);
           let tier = tierFor(entry, nowMs) ?? 3;
           if (tier === 1 && tierRemotes[1] + remotes.length > TIER1_REMOTE_CAP) tier = 2;
           if (tier === 2 && tierRemotes[2] + remotes.length > TIER2_REMOTE_CAP) tier = 3;
           statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
-            name: OWN_SERVER_NAME, slug, title: m.title ?? null, description: m.description ?? null,
+            name, slug, title: m.title ?? null, description: m.description ?? null,
             publisher: m.publisher ?? null, official: m.official, vendor_keys: m.vendor_keys,
             version: m.version ?? null, repository_url: m.repository_url ?? null,
             registry_updated_at: m.registry_updated_at ?? null, tier, added_at: nowIso, meta_updated_at: nowIso,
           }])));
           statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(remotes.map((r) => ({
-            server_name: OWN_SERVER_NAME, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
+            server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
           })))));
-          ownInserted = 1;
+          takenSlugs.add(slug);
+          for (const r of remotes) trackedUrls.add(remoteDedupKey(r.url));
+          tierRemotes[tier] += remotes.length;
+          newServers++;
           remoteTotal += remotes.length;
         }
       }
@@ -631,7 +633,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
       paused ? meta.discover_backfill_cursor ?? null : backfill.done ? null : backfill.cursor ?? null,
       nowIso,
       today,
-      String(newServers + ownInserted),
+      String(newServers),
     ),
   );
   await db.batch(statements);
@@ -641,7 +643,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     pages: recent.pages + backfill.pages,
     recentPages: recent.pages,
     backfillPages: backfill.pages,
-    inserted: servers.length + ownInserted + pinnedInserted,
+    inserted: newServers - alreadyToday + pinnedInserted,
     remotesOffered: newRemotes.length,
   };
 }
