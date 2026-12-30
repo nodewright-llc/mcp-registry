@@ -14,7 +14,6 @@ import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 const NOW = Date.parse("2026-12-29T21:00:00Z");
 const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
 
-export const DEFINITION = "Answered a basic request, including sign-in responses. We don't call tools.";
 export const COUNT_NOTE =
   "Since December 28, when this board listed 2,059 servers, automatic discovery has added servers from the official MCP Registry, and we added X Ads MCP separately.";
 
@@ -73,14 +72,10 @@ test("overview counts, tables and vendor column say Reachable instead of Up", ()
   assert.doesNotMatch(text(html), /\bUp\b/);
 });
 
-test("overview shows the approved definition under the counts and the count note", () => {
+test("overview shows the new note under the key and the count note", () => {
   const html = renderOverview({ servers, nowMs: NOW }).html;
-  const metricsEnd = html.indexOf("</ul>", html.indexOf('<ul class="metrics">'));
-  const defAt = html.indexOf(DEFINITION);
-  assert.ok(defAt > metricsEnd && metricsEnd > 0, "definition comes after the counts");
-  assert.ok(html.includes(COUNT_NOTE), "count note is present exactly");
-  const nextHeading = html.indexOf("<h2", metricsEnd);
-  assert.ok(defAt < nextHeading, "definition sits with the counts, before the next section");
+  assert.ok(html.includes('</dl><p class="muted state-note">We check that a server answers and try to read its list of tools. We never run its tools. If a server asks us to wait, we keep showing its last status, even if that status is old.</p>'));
+  assert.ok(html.includes(COUNT_NOTE));
 });
 
 test("server, vendor and about pages say Reachable instead of Up", () => {
