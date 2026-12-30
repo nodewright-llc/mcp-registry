@@ -661,7 +661,30 @@ test("mcp-lock URL comparison keeps case when normalization rejects a URL", asyn
 
 test("mcp-lock action pins actions/setup-node to a commit SHA", () => {
   const action = readFileSync(resolve("mcp-lock/action.yml"), "utf8");
-  assert.match(action, /uses:\s*actions\/setup-node@[0-9a-f]{40}\s*#\s*v4/);
+  assert.match(action, /uses:\s*actions\/setup-node@[0-9a-f]{40}\s*#\s*v\d+(?:\.\d+)*\b/);
+});
+
+test("mcp-lock action disables automatic package-manager caching in actions/setup-node", () => {
+  const action = readFileSync(resolve("mcp-lock/action.yml"), "utf8").replace(/\r\n/g, "\n");
+  const setupNodeStep = action.match(
+    /uses:\s*actions\/setup-node@[^\n]+\n([\s\S]*?)(?=\n\s*-\s+name:|\n\s*-\s+uses:|\n\s*-\s+run:|$)/,
+  );
+  assert.ok(setupNodeStep, "mcp-lock/action.yml must include an actions/setup-node step");
+  const withMatch = setupNodeStep[1].match(/^([ \t]*)with:\n([\s\S]*)/m);
+  assert.ok(withMatch, "actions/setup-node step must declare a with: block");
+  const withIndent = withMatch[1].length;
+  const withLines = [];
+  for (const line of withMatch[2].split("\n")) {
+    if (line.trim() === "") continue;
+    const indent = line.match(/^[ \t]*/)[0].length;
+    if (indent <= withIndent) break;
+    withLines.push(line);
+  }
+  assert.match(
+    withLines.join("\n"),
+    /^[ \t]+package-manager-cache:\s*false\s*(?:#.*)?$/m,
+    "actions/setup-node must set package-manager-cache: false so consumers without an npm lockfile do not fail",
+  );
 });
 
 test("mcp-lock never verifies or pins a server that has no current remote endpoint", async () => {

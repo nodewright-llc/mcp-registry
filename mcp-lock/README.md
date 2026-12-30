@@ -106,6 +106,8 @@ Or use the bundled composite action from this repo:
     lockfile: mcp-lock.json
 ```
 
+Requires GitHub Actions runner v2.327.1 or later (`actions/setup-node` v5+ runs on `node24`). GitHub-hosted runners meet this automatically; older self-hosted runners or GitHub Enterprise Server installations may need an upgrade.
+
 Action inputs:
 - `lockfile`: path to your lockfile (default: `mcp-lock.json`)
 - `api-url`: provenance API base URL (default: `https://mcp.nodewright.com`)
