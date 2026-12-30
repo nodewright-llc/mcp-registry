@@ -86,7 +86,9 @@ summary{cursor:pointer;color:var(--mint);font-size:13px}
 .change{grid-template-columns:2fr 3fr auto}
 .change strong{color:#ffbf49}
 .server span{color:var(--tone,var(--soft))}
-#list h2{scroll-margin-top:54px}
+#heading{scroll-margin-top:60px;box-sizing:border-box;width:100%;margin:14px 0;padding:12px 16px;background:#0e1520;border:1px solid var(--line);border-radius:0;outline:none}
+#heading:focus-visible{border-color:var(--mint)}
+.server.no-uptime{grid-template-columns:2fr 1fr 2fr}
 #back{display:flex;align-items:center;min-height:44px;box-sizing:border-box;position:sticky;top:0;background:#090d14;padding:12px 0}
 .pager{justify-content:center;margin:16px 0}
 .metric-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -201,26 +203,30 @@ async function show() {
     const range = servers.length === 1 ? first : first + " to " + (first + servers.length - 1);
     message.textContent = servers.length ? "Showing " + range + " of " + total : "No servers on this page.";
     const header = element("div", "");
-    header.className = "server head";
-    for (const label of ["Server","State","7-day uptime","Latency"]) header.append(element("b", label));
+    const showUptime = servers.some(s => s.uptime_7d != null);
+    const rowClass = showUptime ? "server" : "server no-uptime";
+    header.className = rowClass + " head";
+    for (const label of (showUptime ? ["Server","State","7-day uptime","Latency"] : ["Server","State","Latency"])) header.append(element("b", label));
     if (servers.length) results.append(header);
     for (const s of servers) {
       const row = element("div", "");
-      row.className = "server";
+      row.className = rowClass;
       const name = element("a", s.title || s.name);
       name.href = "/status/" + encodeURIComponent(s.slug);
       const state = element("span", labels[s.state]);
       state.dataset.state = s.state;
       const uptime = s.uptime_7d == null ? "N/A" : s.uptime_7d + "%";
-      const latency = s.latency_ms == null ? "N/A" : s.latency_ms + " ms";
+      const latency = s.timed_out ? "Timed out" : s.latency_ms == null ? "N/A" : s.latency_ms + " ms";
       row.append(name, state);
-      for (const [label, value] of [["7-day uptime", uptime], ["Latency", latency]]) {
+      function appendMetric(label, value) {
         const metric = element("span", value);
         const prefix = element("span", label + " ");
         prefix.className = "metric-label";
         metric.prepend(prefix);
         row.append(metric);
       }
+      if (showUptime) appendMetric("7-day uptime", uptime);
+      appendMetric("Latency", latency);
       results.append(row);
     }
     if (!pages) return;
