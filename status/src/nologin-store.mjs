@@ -1,5 +1,5 @@
-// Retention: drop or export both private tables (nologin_private and
-// known_issues_private) to private storage after the trial ends on 2027-01-13.
+// Retention: drop or export nologin_private and the other private trial table
+// to private storage after the trial ends on 2027-01-13.
 // Ryan approves and applies any live data deletion.
 import { NOLOGIN_CLASSIFIER_VERSION, NOLOGIN_CONFIRM_MS } from "./config.mjs";
 import { OPTOUT_HOST_SQL } from "./db.mjs";
