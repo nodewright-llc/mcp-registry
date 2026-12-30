@@ -10,7 +10,7 @@ import { blockedReason, probeRemotes } from "../../lib/health.mjs";
 import { isUptimeOnlyRemote } from "./pinned.mjs";
 import { failureReason } from "./failure.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
-import { cleanupNologin, nologinReady, writeNologin } from "./nologin-store.mjs";
+import { nologinReady, writeNologin } from "./nologin-store.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
 import { compactFlags, parseStoredFlags, reconcileTrustFlags, scanSilentDescDrift, storedFlagsJson } from "./trust-signals.mjs";
 import {
@@ -637,12 +637,8 @@ export async function runProbeCycle(db, options = {}) {
   if (trustReady && freshTrust.length) await writeTrustSignals(db, freshTrust, runStartedAt);
   try {
     if (await nologinReady(db)) {
-      try {
-        if ((options.nologinCollect ?? NOLOGIN_COLLECT) && finishedMs <= Date.parse(NOLOGIN_TRIAL_ENDS_AT)) {
-          await writeNologin(db, batch, remoteResults, applied, startedAt);
-        }
-      } finally {
-        await cleanupNologin(db);
+      if ((options.nologinCollect ?? NOLOGIN_COLLECT) && finishedMs <= Date.parse(NOLOGIN_TRIAL_ENDS_AT)) {
+        await writeNologin(db, batch, remoteResults, applied, startedAt);
       }
     } else {
       console.log("mcp-status: nologin private table missing; skipping nologin collection");

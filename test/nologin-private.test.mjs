@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyNologin } from "../status/src/nologin-classify.mjs";
 import { planNologinWrite } from "../status/src/nologin-store.mjs";
+import { runDaily } from "../status/src/daily.mjs";
 import { runProbeCycle } from "../status/src/scheduler.mjs";
 import { watchRemotes } from "../status/src/tool-watch.mjs";
 import { createFakeD1, loadSqlite, migrationFiles } from "../status/testing/fake-d1.mjs";
@@ -152,17 +153,71 @@ test("missing migration skips once and preserves status", { skip }, async t => {
   assert.equal(error.mock.callCount(), 0);
 });
 
-test("host and server opt-outs purge private rows even without probes", { skip }, async () => {
-  for (const [hour, nologinCollect] of [[1, true], [1, false], [400, true]]) {
-    for (const sql of ["INSERT INTO optouts(host,added_at) VALUES ('example.com','today')", "UPDATE servers SET opted_out=1"]) {
+const optOuts = [
+  "INSERT INTO optouts(host,added_at) VALUES ('example.com','today')",
+  "INSERT INTO optouts(host,added_at) VALUES ('docs.example.com','today')",
+  "UPDATE servers SET opted_out=1",
+];
+
+async function daily(db, hour) {
+  const result = await runDaily(db, { now: () => time(hour), fetchPage: async () => ({ servers: [], metadata: {} }) });
+  assert.equal(result.syncError, null);
+}
+
+test("daily purges host and server opt-outs with collection off or expired", { skip }, async () => {
+  for (const [hour, nologinCollect] of [[1, false], [400, true]]) {
+    for (const sql of optOuts) {
       const db = database();
       await cycle(db, 0);
-      assert.ok(row(db));
       db.raw.exec(sql);
       await cycle(db, hour, { nologinCollect });
+      assert.ok(row(db));
+      await daily(db, hour);
       assert.equal(row(db), undefined);
     }
   }
+});
+
+test("upsert respects opt-outs arriving just before the batch", { skip }, async t => {
+  const errors = t.mock.method(console, "error", () => {});
+  for (const sql of optOuts) {
+    const db = database();
+    const batch = db.batch.bind(db);
+    let attempted = false;
+    db.batch = statements => {
+      if (statements.some(stmt => /INSERT INTO nologin_private/i.test(stmt.sql))) {
+        attempted = true;
+        db.raw.exec(sql);
+      }
+      return batch(statements);
+    };
+    await cycle(db, 0);
+    assert.ok(attempted);
+    assert.equal(row(db), undefined);
+  }
+  assert.equal(errors.mock.callCount(), 0);
+});
+
+test("daily silently skips missing private table", { skip }, async t => {
+  const errors = t.mock.method(console, "error", () => {});
+  const logs = t.mock.method(console, "log", () => {});
+  await daily(database(false), 400);
+  assert.equal(errors.mock.callCount() + logs.mock.callCount(), 0);
+});
+
+test("soft batch and cleanup failures are logged without stopping jobs", { skip }, async t => {
+  const db = database();
+  const errors = t.mock.method(console, "error", () => {});
+  const batch = db.batch.bind(db);
+  db.batch = statements => statements.some(stmt => /INSERT INTO nologin_private/i.test(stmt.sql))
+    ? Promise.resolve([{ success: false }]) : batch(statements);
+  await cycle(db, 0);
+  assert.match(errors.mock.calls[0].arguments[0], /nologin write failed/);
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => /DELETE FROM nologin_private/i.test(sql)
+    ? { run: async () => ({ success: false }) } : prepare(sql);
+  await daily(db, 400);
+  assert.match(errors.mock.calls[1].arguments[0], /nologin cleanup failed/);
 });
 
 async function publicBodies(db) {
@@ -177,7 +232,7 @@ async function publicBodies(db) {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     } : {});
     const response = path === "/mcp" || path === "/llms.txt" ? await handleMcpHttp(request)
-      : await handleStatusRequest(request, { STATUS_DB: db }, null, { now: () => start, cache: null });
+      : await handleStatusRequest(request, { STATUS_DB: db }, null, { now: () => start, cache: null, registryLookup: async () => null });
     const body = await response.text();
     if (["/status", "/status/docs", "/status/about", "/status/api/summary.json", "/llms.txt", "/mcp"].includes(path)) {
       assert.equal(response.status, 200, path);
@@ -185,17 +240,29 @@ async function publicBodies(db) {
     // Every listed public route must really render, so a 404 cannot pass the comparison.
     assert.ok([200, 301].includes(response.status), path + " -> " + response.status);
     if (path === "/mcp") assert.ok(JSON.parse(body).result.tools.length);
-    assert.doesNotMatch(body, /nologin|answers_without_signin|answers_priority_tools|answers_write_tools|signin_or_blocked|private_marker_server/i, path);
+    assert.doesNotMatch(body, /nologin|answers_without_signin|answers_priority_tools|answers_write_tools|signin_or_blocked|private_marker_server|known_issues_private|quartz_issue_zz/i, path);
     bodies[path] = [response.status, body];
   }
   return bodies;
 }
 
-test("public responses remain byte-identical with private rows", { skip }, async () => {
+const issueInsert = `INSERT INTO known_issues_private(id,title,kind,entry_json,checked_at,updated_at)
+  VALUES ('synthetic','quartz_issue_zz','example','{}','a','b')`;
+
+test("known_issues_private starts empty and enforces private unreviewed entries", { skip }, () => {
+  const { raw } = database();
+  assert.equal(raw.prepare("SELECT COUNT(*) n FROM known_issues_private").get().n, 0);
+  raw.exec(issueInsert);
+  assert.throws(() => raw.exec("UPDATE known_issues_private SET review_status='reviewed'"), /CHECK constraint failed/);
+  assert.throws(() => raw.exec("UPDATE known_issues_private SET visibility='public'"), /CHECK constraint failed/);
+});
+
+test("public responses remain byte-identical with nologin_private and known_issues_private rows", { skip }, async () => {
   const db = database();
   await cycle(db, 0, { nologinCollect: false });
   const before = await publicBodies(db);
   const trial = database();
+  trial.raw.exec(issueInsert);
   trial.raw.exec(`INSERT INTO nologin_private(remote_id,server_name,label,reasons_json,first_seen_at,last_seen_at,classifier_version)
     VALUES (99,'private_marker_server','answers_priority_tools','[{"name":"nologin_marker_tool_zz","rule":"name_priority"}]','a','b',1)`);
   await cycle(trial, 0);
@@ -315,4 +382,34 @@ test("private validation leaves the first parsed snapshot intact", async t => {
     if (body.result === result && !body.id && !body.jsonrpc) assert.ok(probe.nologin);
     else assert.equal(probe.nologin, null);
   }
+});
+
+test("probes skip private cleanup and its optout scan", { skip }, async t => {
+  const db = database();
+  const queries = t.mock.method(db, "prepare");
+  await cycle(db, 0);
+  await cycle(db, 1, { nologinCollect: false });
+  await cycle(db, 400);
+  for (const { arguments: [sql] } of queries.mock.calls) {
+    if (/INSERT INTO nologin_private/i.test(sql)) continue;
+    assert.ok(!/DELETE FROM nologin_private|nologin_private[^]*FROM optouts/i.test(sql), "unexpected private cleanup");
+  }
+});
+
+test("failed private read preserves confirmed evidence", { skip }, async t => {
+  const db = database();
+  await cycle(db, 0);
+  await cycle(db, 20);
+  const saved = row(db);
+  assert.ok(saved.confirmed_at);
+  const prepare = db.prepare.bind(db);
+  const errors = t.mock.method(console, "error", () => {});
+  let response;
+  t.mock.method(db, "prepare", sql => /SELECT \* FROM nologin_private/i.test(sql)
+    ? { bind: () => ({ all: async () => response }) } : prepare(sql));
+  for (response of [{ success: false, results: [] }, { success: false }, {}, undefined]) {
+    await cycle(db, 21 + errors.mock.callCount());
+    assert.deepEqual(row(db), saved);
+  }
+  assert.equal(errors.mock.callCount(), 4);
 });
