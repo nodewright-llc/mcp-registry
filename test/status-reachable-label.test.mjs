@@ -74,7 +74,7 @@ test("overview counts, tables and vendor column say Reachable instead of Up", ()
 
 test("overview shows the new note under the key and the count note", () => {
   const html = renderOverview({ servers, nowMs: NOW }).html;
-  assert.ok(html.includes('</dl><p class="muted state-note">We check that a server answers and read its list of tools. We never run its tools. If a server asks us to wait, we keep showing its last status, even if that status is old.</p>'));
+  assert.ok(html.includes('</dl><p class="muted state-note">We check that a server answers and try to read its list of tools. We never run its tools. If a server asks us to wait, we keep showing its last status, even if that status is old.</p>'));
   assert.ok(html.includes(COUNT_NOTE));
 });
 

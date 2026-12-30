@@ -375,24 +375,25 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
 .overview tr>:nth-child(4),.overview tr>:nth-child(5){text-align:right}
 .overview td:last-child{white-space:nowrap}
-.compact{display:flex;justify-content:space-between;align-items:start;gap:16px}
-.compact table{width:auto;max-width:32%;min-width:0}
-.vendors table{max-width:23%}
+.compact{display:flex;align-items:start;gap:16px;--w:32%}
+.vendors{--w:23%}
+.compact table{width:var(--s,var(--w));max-width:var(--w);min-width:0}
 .compact tr>:last-child{padding-right:0}
+@media(min-width:1200px){
+.compact:not(.vendors):has(>:nth-child(3)),.vendors:has(>:nth-child(4)){justify-content:space-between;--s:auto}
+}
 @media(max-width:1199px){
-.compact{flex-wrap:wrap}
-.compact table{max-width:48%}
+.compact{flex-wrap:wrap;--w:48%}
 }
 .compact tr>:first-child{width:auto;min-width:0;max-width:28rem}
 .key{display:grid;grid-template-columns:max-content 1fr;gap:8px 20px}
 .key dd{margin:0;color:var(--soft)}
 @media(max-width:760px){
 .key{grid-template-columns:1fr}
-.compact{display:grid;grid-template-columns:minmax(0,max-content) max-content;justify-content:start;gap:0}
+.compact{display:grid;grid-template-columns:1fr;gap:0}
 .vendors{grid-template-columns:minmax(0,max-content) max-content max-content}
-.compact table,.compact thead,.compact tbody,.compact tr{display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
-.compact th,.compact td{min-width:0;max-width:none}
-.compact>table+table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
+.compact:not(.vendors) thead,.compact>table+table thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
 .key dd{margin-bottom:8px}
 }
 .overview tbody tr:hover{background:#121a26}
@@ -566,7 +567,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
     `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}${overviewBadge(s)}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td>`);
+    .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a><td>${v.total}<td>${v.up}`);
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
   const body = `${statusTop("table")}
@@ -589,9 +590,9 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <dt>${stateBadge("up", "Reachable, sign-in required")}<dd>The server answered, but you'll need to sign in or have permission to use it.
 <dt>${stateBadge("degraded", "Degraded")}<dd>Checks are failing or slow, but the server isn't confirmed down. Answers may also be unexpected, or the server may still be recovering.
 <dt>${stateBadge("down", "Not reachable")}<dd>At least 3 checks in a row failed over 15 minutes or more. Recovery usually takes 2 good checks in a row.
-<dt>${stateBadge("unknown", "Unknown")}<dd>We haven't checked this server recently, or our checker blocked the check. Servers marked "Not checked" are counted here.
+<dt>${stateBadge("unknown", "Unknown")}<dd>We don't have a clear recent status for this server. We haven't checked it recently, its answer didn't tell us enough, or our checker blocked the check. Servers marked "Not checked" are counted here.
 </dl>
-<p class="muted state-note">We check that a server answers and read its list of tools. We never run its tools. If a server asks us to wait, we keep showing its last status, even if that status is old.</p>
+<p class="muted state-note">We check that a server answers and try to read its list of tools. We never run its tools. If a server asks us to wait, we keep showing its last status, even if that status is old.</p>
 ${mcpLockFunnel()}
 ${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
