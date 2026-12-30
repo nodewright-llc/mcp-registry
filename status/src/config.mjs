@@ -138,3 +138,8 @@ export const CACHE_TTL = {
   sitemap: 3600,
   robots: 86400,
 };
+
+export const NOLOGIN_COLLECT = true; // Internal collection only. No public reader.
+export const NOLOGIN_TRIAL_ENDS_AT = "2027-01-13T23:59:59.000Z";
+export const NOLOGIN_CLASSIFIER_VERSION = 1;
+export const NOLOGIN_CONFIRM_MS = 20 * 60 * 60 * 1000;

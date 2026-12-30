@@ -6,6 +6,7 @@
 // times, so <= 15 fetches).
 
 import { blockedReason } from "../../lib/health.mjs";
+import { cleanupNologin } from "./nologin-store.mjs";
 import { capText, isTestOrTemplateName, officialVendorsOf, publisherOf, registryFetch, repoOwnerMismatch, serverOf, toListRelease } from "./core-bridge.mjs";
 import { registryStatus, tierFor, TIER2_MAX_AGE_DAYS } from "./classify.mjs";
 
@@ -756,6 +757,11 @@ export async function runDaily(db, options = {}) {
     } catch (err) {
       console.error("mcp-status: shadow security cleanup failed:", err instanceof Error ? err.message : String(err));
     }
+  }
+  try {
+    await cleanupNologin(db);
+  } catch (err) {
+    console.error("mcp-status: nologin cleanup failed:", err instanceof Error ? err.message : String(err));
   }
   let archive = { bound: false, archived: [], failed: [], keys: [] };
   try {

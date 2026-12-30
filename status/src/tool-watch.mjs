@@ -11,6 +11,7 @@
 // Every response is untrusted: a size cap, a timeout, and JSON parsing only.
 // Descriptions are hashed and then discarded. Nothing here stores raw text.
 
+import { classifyNologin } from "./nologin-classify.mjs";
 import { createHash } from "node:crypto";
 import { blockedReason, parseRetryAfterSeconds } from "../../lib/health.mjs";
 import { checkOAuthDiscovery } from "./oauth.mjs";
@@ -667,6 +668,17 @@ function attachTrustFlags(outcome, url, ctx) {
     oauthPkceChecked: trust.oauthPkceChecked === true,
     toolsChecked: !!trust.unauthToolsList,
   };
+  try {
+    const httpStatus = ctx?.listStatus ?? ctx?.handshakeStatus;
+    const snapshot = outcome.toolSnapshot;
+    const kind = snapshot ? "listed" : httpStatus === 401 ? "signin" : httpStatus === 403 ? "forbidden" : "unknown";
+    outcome.nologin = ctx?.watchTools === false || ctx?.invalidNologinEvidence ? null : classifyNologin({
+      kind, httpStatus, stage: ctx?.listStatus ? "tools_list" : "handshake",
+      tools: trust.tools, listHash: snapshot?.listHash, toolCount: snapshot?.toolCount,
+    });
+  } catch {
+    outcome.nologin = null;
+  }
   if (ctx) ctx.trust = null;
   return outcome;
 }
@@ -805,6 +817,8 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
     } catch {
       return null;
     }
+    // A later challenge means an incomplete list, not sign-in at entry.
+    if (ctx && page === 0) ctx.listStatus = res.status;
     const budget = bodyBudget(ctx ?? { timeoutMs, signal }, reqStarted);
     if (res.status < 200 || res.status >= 300) {
       const errorBody = res.status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
@@ -830,8 +844,19 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
     if (ctx) scanHttpResponse(ctx, url, res.status, res.headers);
     pages.push(tools);
     const next = parsed.result.nextCursor;
+    // parseRpc returns the first parseable SSE message. A later match
+    // cannot validate the tools from that first message.
+    if (ctx && (("jsonrpc" in parsed && parsed.jsonrpc !== "2.0") ||
+        ("id" in parsed && parsed.id !== rpc.id) ||
+        (next != null && typeof next !== "string") ||
+        tools.some(tool => !cleanName(tool?.name)))) {
+      ctx.invalidNologinEvidence = true;
+    }
     if (typeof next !== "string" || !next) {
       const packed = snapshotFromPages(pages, specVersion);
+      if (ctx && packed.snapshot && packed.snapshot.toolCount !== pages.reduce((n, page) => n + page.length, 0)) {
+        ctx.invalidNologinEvidence = true;
+      }
       if (trust) {
         trust.tools = packed.tools;
         trust.unauthToolsList = !!packed.snapshot;
@@ -1032,7 +1057,8 @@ async function watchOne(url, transport, options) {
         signal: anySignal([timeout, options.signal]),
       });
       calls.count++;
-      // SSE is reachability only. Do not POST server/discover or tools/list.
+      // SSE is reachability only. Private sign-in status stays unknown even on 401.
+      // Do not POST server/discover or tools/list.
       const outcome = httpOutcome(res, url, started, now, options.captureRetryAfter);
       const budget = bodyBudget(ctx, reqStarted);
       const errorBody = res.status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
@@ -1046,6 +1072,7 @@ async function watchOne(url, transport, options) {
   }
   const outcome = await modernFlow(url, ctx, started);
   if (outcome.httpStatus === 401 || outcome.httpStatus === 403) {
+    ctx.handshakeStatus = outcome.httpStatus;
     const oauth = await checkOAuthDiscovery(url, {
       wwwAuthenticate: outcome.wwwAuthenticate,
       userAgent: options.userAgent,
@@ -1123,6 +1150,7 @@ export async function watchRemotes(remotes, options = {}) {
         cached: false,
         specVersion: null,
         toolSnapshot: null,
+        nologin: null,
         trustFlags: scanTrustSignals({ url }),
       };
     }

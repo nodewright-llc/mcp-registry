@@ -10,10 +10,13 @@ import { blockedReason, probeRemotes } from "../../lib/health.mjs";
 import { isUptimeOnlyRemote } from "./pinned.mjs";
 import { failureReason } from "./failure.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
+import { nologinReady, writeNologin } from "./nologin-store.mjs";
 import { planToolWrite } from "./tool-watch.mjs";
 import { compactFlags, parseStoredFlags, reconcileTrustFlags, scanSilentDescDrift, storedFlagsJson } from "./trust-signals.mjs";
 import {
   BREAKER_FAILURE_RATIO,
+  NOLOGIN_COLLECT,
+  NOLOGIN_TRIAL_ENDS_AT,
   BREAKER_MIN_SAMPLE,
   CANDIDATE_POOL,
   MAX_PER_HOST_PER_RUN,
@@ -632,6 +635,17 @@ export async function runProbeCycle(db, options = {}) {
     await writeToolFeeds(db, servers, runStartedAt, freshReads);
   }
   if (trustReady && freshTrust.length) await writeTrustSignals(db, freshTrust, runStartedAt);
+  try {
+    if (await nologinReady(db)) {
+      if ((options.nologinCollect ?? NOLOGIN_COLLECT) && finishedMs <= Date.parse(NOLOGIN_TRIAL_ENDS_AT)) {
+        await writeNologin(db, batch, remoteResults, applied, startedAt);
+      }
+    } else {
+      console.log("mcp-status: nologin private table missing; skipping nologin collection");
+    }
+  } catch (err) {
+    console.error("mcp-status: nologin write failed: " + String(err?.message ?? err));
+  }
 
   return {
     selected: batch.length,
