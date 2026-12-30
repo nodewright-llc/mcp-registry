@@ -837,11 +837,12 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         "UPDATE alert_outbox SET status = 'sending', channel = ?, claim_id = ?, claimed_at = ?" +
           " WHERE team_id = ? AND status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)" +
           " AND EXISTS (SELECT 1 FROM alert_teams t WHERE t.id = alert_outbox.team_id AND t.status = 'active'" +
-          " AND t.claimed_at IS NOT NULL AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL)" +
+          " AND t.claimed_at IS NOT NULL AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL" +
+          " AND t.channel = ? AND t.destination_enc = ?)" +
           " AND server_name NOT IN (SELECT name FROM servers WHERE opted_out = 1)" +
           " AND (remote_id IS NULL OR remote_id NOT IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + "))",
       )
-      .bind(team.channel, claimId, nowIso, team.id, nowIso)
+      .bind(team.channel, claimId, nowIso, team.id, nowIso, team.channel, team.destination_enc)
       .run();
     const rows = (
       await db

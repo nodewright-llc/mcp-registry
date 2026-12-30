@@ -233,7 +233,7 @@ test("r2-guard-a: Slack confirm racing a change to email does not verify the new
   await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "destination", destination: SLACK }), env(d), {}, { now: () => T0 });
   const team = d.raw.prepare("SELECT id FROM alert_teams LIMIT 1").get();
   const emailEnc = await encryptDestination(SECRET, team.id, "victim@example.com");
-  beforeStatement(d, /UPDATE alert_teams SET destination_verified_at = \? WHERE id = \? AND destination_verified_at IS NULL/, () => {
+  beforeStatement(d, /UPDATE alert_teams SET destination_verified_at = \?.* WHERE id = \? AND destination_verified_at IS NULL/, () => {
     d.raw.prepare("UPDATE alert_teams SET channel = 'email', destination_enc = ?, destination_verified_at = NULL WHERE id = ?").run(emailEnc, team.id);
   });
   await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "confirm" }), env(d), {}, { now: () => T0 + 1000 });
@@ -372,4 +372,101 @@ test("r2-bundle: pr3-ryan-bundle.md section 3 lists the exact confirmation email
   }
   const htmlText = p.html.replace(/<[^>]+>/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
   for (const line of htmlText) assert.ok(s3.includes(norm(line)), "html text in bundle: " + line);
+});
+
+test("r4-1: a destination swapped and verified mid batch never receives the batch loaded for the old destination", { skip }, async () => {
+  for (const [channel, dest] of [["email", "new@example.com"], ["slack", SLACK]]) {
+    const d = db();
+    const remoteId = seedServer(d);
+    const t = await seedTeam(d, { dest: "old@example.com" });
+    queueRow(d, t.id, remoteId);
+    const newEnc = await encryptDestination(SECRET, t.id, dest);
+    beforeStatement(d, /UPDATE alert_outbox SET status = 'sending'/, () => {
+      d.raw.prepare("UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = ? WHERE id = ?").run(channel, newEnc, iso(T0), t.id);
+    });
+    const sent = [];
+    const binding = { async send(p) { sent.push(p.to); return { messageId: "m" }; } };
+    const fetchImpl = async (url) => { sent.push(String(url)); return new Response("ok", { status: 200 }); };
+    await runAlertBatch(d, env(d, { ALERTS_EMAIL: binding }), { now: () => T0, force: true, fetch: fetchImpl });
+    assert.deepEqual(sent, [], "the old destination must not receive alerts after a swap to " + channel);
+    assert.equal(d.raw.prepare("SELECT status FROM alert_outbox WHERE team_id = ?").get(t.id).status, "pending");
+
+    await runAlertBatch(d, env(d, { ALERTS_EMAIL: binding }), { now: () => T0 + 20 * MIN, force: true, fetch: fetchImpl });
+    assert.deepEqual(sent, [dest], "the next batch delivers to the new verified destination");
+  }
+});
+
+test("r4-2: changing the destination invalidates old unsubscribe links, and confirming the new destination restores alerts", { skip }, async () => {
+  for (const next of ["new@example.com", SLACK]) {
+    const d = db();
+    const remoteId = seedServer(d);
+    const { manage } = await claimedManageToken(d);
+    const team = d.raw.prepare("SELECT id, unsubscribe_token_hash FROM alert_teams LIMIT 1").get();
+    d.raw.prepare("INSERT INTO alert_watches (team_id, server_name, added_at) VALUES (?, 'com.example/alpha', ?)").run(team.id, iso(T0 - HOUR));
+    const sent = [];
+    const slack = [];
+    const binding = { async send(p) { sent.push(p); return { messageId: "m" }; } };
+    const fetchImpl = async (url, init) => { slack.push({ url: String(url), body: init.body }); return new Response("ok", { status: 200 }); };
+    const e = env(d, { ALERTS_EMAIL: binding });
+    const save = (destination, at) => handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "destination", destination }), e, {}, { now: () => at });
+
+    await save("old@example.com", T0);
+    const unsub = "k".repeat(43);
+    const alt = "m".repeat(43);
+    const enc = await encryptDestination(SECRET, team.id + ":unsub", alt);
+    d.raw.prepare("UPDATE alert_teams SET destination_verified_at = ?, unsubscribe_token_hash = ?, unsubscribe_token_hash_alt = ?, unsubscribe_token_enc = ? WHERE id = ?")
+      .run(iso(T0), await sha256Hex(unsub), await sha256Hex(alt), enc, team.id);
+
+    // The old recipient stops alerts before the team replaces the destination.
+    const stop = async (token, at) => handleStatusRequest(new Request(ORIGIN + "/status/alerts/unsubscribe?token=" + token, { method: "POST", body: "List-Unsubscribe=One-Click" }), e, {}, { now: () => at });
+
+    await save(next, T0 + 1000);
+    const changed = d.raw.prepare("SELECT * FROM alert_teams WHERE id = ?").get(team.id);
+    for (const old of [unsub, alt]) {
+      assert.equal((await stop(old, T0 + 2000)).status, 400, "a link issued to the old destination must not unsubscribe the new one");
+    }
+    assert.equal(changed.unsubscribe_token_hash_alt, null);
+    assert.ok(changed.unsubscribe_token_enc);
+    assert.notEqual(changed.unsubscribe_token_hash, await sha256Hex(unsub));
+
+    // Recover teams that the former recipient had already unsubscribed.
+    d.raw.prepare("UPDATE alert_teams SET unsubscribed_at = ? WHERE id = ?").run(iso(T0 + 2500), team.id);
+
+    if (next === SLACK) {
+      const c = await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "confirm" }), e, {}, { now: () => T0 + 3000 });
+      assert.equal(c.status, 200);
+    } else {
+      await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "send_confirm" }), e, {}, { now: () => T0 + 3000 });
+      const tok = sent.at(-1).text.match(/\/status\/alerts\/confirm\?token=([A-Za-z0-9_-]{40,50})/)?.[1];
+      assert.ok(tok);
+      assert.ok(d.raw.prepare("SELECT unsubscribed_at FROM alert_teams WHERE id = ?").get(team.id).unsubscribed_at, "still stopped before confirmation");
+      const c = await handleStatusRequest(form("/status/alerts/confirm", { token: tok }), e, {}, { now: () => T0 + 4000 });
+      assert.equal(c.status, 200);
+    }
+    assert.equal(d.raw.prepare("SELECT unsubscribed_at FROM alert_teams WHERE id = ?").get(team.id).unsubscribed_at, null, "confirming the new destination restores alerts");
+
+    const n = sent.length + slack.length;
+    queueRow(d, team.id, remoteId);
+    await runAlertBatch(d, e, { now: () => T0 + 20 * MIN, force: true, fetch: fetchImpl });
+    assert.equal(sent.length + slack.length, n + 1);
+    const delivered = next === SLACK ? slack.at(-1).body : sent.at(-1).text;
+    const current = delivered.match(/\/status\/alerts\/unsubscribe\?token=([A-Za-z0-9_-]{40,50})/)?.[1];
+    assert.ok(current, "the new destination gets a working unsubscribe link");
+    assert.equal((await stop(current, T0 + 21 * MIN)).status, 200);
+    assert.ok(d.raw.prepare("SELECT unsubscribed_at FROM alert_teams WHERE id = ?").get(team.id).unsubscribed_at);
+  }
+});
+
+test("r4-3: Slack confirm that loses a race does not say confirmed", { skip }, async () => {
+  const d = db();
+  const { manage } = await claimedManageToken(d);
+  await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "destination", destination: SLACK }), env(d), {}, { now: () => T0 });
+  const team = d.raw.prepare("SELECT id FROM alert_teams LIMIT 1").get();
+  const other = await encryptDestination(SECRET, team.id, SLACK + "2");
+  beforeStatement(d, /UPDATE alert_teams SET destination_verified_at = \?.* WHERE id = \? AND destination_verified_at IS NULL/, () => {
+    d.raw.prepare("UPDATE alert_teams SET destination_enc = ?, destination_verified_at = NULL WHERE id = ?").run(other, team.id);
+  });
+  const r = await handleStatusRequest(form("/status/alerts/manage", { token: manage, action: "confirm" }), env(d), {}, { now: () => T0 + 1000 });
+  assert.doesNotMatch(await r.text(), /Destination confirmed\./);
+  assert.equal(r.status, 409);
 });

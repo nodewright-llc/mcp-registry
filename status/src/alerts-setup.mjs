@@ -578,11 +578,19 @@ async function handleManage(db, env, form, nowMs) {
       return renderManage(db, team, token, { message: "Destinations cannot be saved yet.", status: 503 });
     }
     const enc = await encryptDestination(env.ALERTS_SECRET_KEY, team.id, dest);
+    // Rotate unsubscribe links when replacing a destination, so links sent to
+    // the old destination cannot stop alerts for the new one.
+    const replacing = Boolean(team.destination_enc);
+    const unsub = replacing ? randomToken() : null;
+    const unsubHash = replacing ? await sha256Hex(unsub) : null;
+    const unsubEnc = replacing ? await encryptDestination(env.ALERTS_SECRET_KEY, team.id + ":unsub", unsub) : null;
     await db
       .prepare(
-        "UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = NULL, paused_at = NULL, pause_reason = NULL, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL WHERE id = ?",
+        "UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = NULL, paused_at = NULL, pause_reason = NULL, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL" +
+          (replacing ? ", unsubscribe_token_hash = ?, unsubscribe_token_enc = ?, unsubscribe_token_hash_alt = NULL" : "") +
+          " WHERE id = ?",
       )
-      .bind(channel, enc, team.id)
+      .bind(channel, enc, ...(replacing ? [unsubHash, unsubEnc] : []), team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
     const msg =
@@ -601,11 +609,12 @@ async function handleManage(db, env, form, nowMs) {
     if (team.channel !== "slack" || !team.destination_enc) {
       return renderManage(db, team, token, { message: "Save a destination first.", status: 400 });
     }
-    await db
-      .prepare("UPDATE alert_teams SET destination_verified_at = ? WHERE id = ? AND destination_verified_at IS NULL AND channel = 'slack' AND destination_enc = ?")
+    const done = await db
+      .prepare("UPDATE alert_teams SET destination_verified_at = ?, unsubscribed_at = NULL WHERE id = ? AND destination_verified_at IS NULL AND channel = 'slack' AND destination_enc = ?")
       .bind(iso(nowMs), team.id, team.destination_enc)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
+    if (Number(done?.meta?.changes ?? 0) !== 1) return renderManage(db, fresh, token, { status: 409 });
     return renderManage(db, fresh, token, { message: "Destination confirmed." });
   }
   if (action === "send_confirm") {
@@ -927,7 +936,10 @@ export async function handleAlertsRequest(request, env, options = {}) {
     if (!team || team.id !== receipt.teamId || team.stripe_checkout_session_id !== receipt.sessionId) {
       return landing("This setup session has expired. Open the manage page with your private token.", 400);
     }
-    return renderManage(db, team, receipt.manage, { unsub: receipt.unsub, message: "Setup created." });
+    const unsub = team.unsubscribe_token_enc
+      ? await decryptDestination(env.ALERTS_SECRET_KEY, team.id + ":unsub", team.unsubscribe_token_enc).catch(() => receipt.unsub)
+      : receipt.unsub;
+    return renderManage(db, team, receipt.manage, { unsub, message: "Setup created." });
   }
 
   if (path === "/status/alerts/manage") {
@@ -973,7 +985,7 @@ export async function handleAlertsRequest(request, env, options = {}) {
     const tokenHash = await sha256Hex(token);
     const done = await db
       .prepare(
-        "UPDATE alert_teams SET destination_verified_at = ?, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL" +
+        "UPDATE alert_teams SET destination_verified_at = ?, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL, unsubscribed_at = NULL" +
           " WHERE id = ? AND email_confirm_token_hash = ? AND channel = 'email' AND destination_verified_at IS NULL",
       )
       .bind(iso(nowMs), team.id, tokenHash)
