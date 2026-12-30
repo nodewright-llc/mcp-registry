@@ -356,8 +356,9 @@ test("D1 handles missing databases and propagates unexpected errors", async () =
 test("D1 skips malformed and mismatched records and validates the remaining rows", async t => {
   const db = createFakeD1(await loadSqlite());
   t.after(() => db.raw.close());
+  db.raw.exec("DROP TABLE known_issues_private");
   assert.deepEqual(await loadKnownIssuesFromD1(db), missing);
-  db.raw.exec(schema);
+  db.raw.exec(readFileSync(new URL("../status/migrations/0008_nologin_private.sql", import.meta.url), "utf8"));
   assert.deepEqual(await loadKnownIssuesFromD1(db), { available: true, reason: "empty", entries: [] });
   populate(db.raw);
   const result = await loadKnownIssuesFromD1(db);
