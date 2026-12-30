@@ -548,3 +548,12 @@ test("mobile Registry data wraps while compact tables stay on one line", () => {
   assert.match(html, /<table class="kv"><tbody>\s*<tr><th>Registry name<\/th>/);
   assert.match(html, /@media\(max-width:760px\)\{\s*\.detail \.scroll table:not\(\.kv\)\{min-width:max-content\}\s*\.detail \.scroll table:not\(\.kv\) td\{white-space:nowrap\}[^@]*?\.detail \.scroll \.kv td\{white-space:normal;overflow-wrap:anywhere\}/);
 });
+
+test("mobile overview keeps stacked non-vendor cells together", () => {
+  const { html } = renderOverview({ servers: [], nowMs: NOW });
+  const blocks = html.match(/@media\(max-width:760px\)\{(?:[^{}]|\{[^{}]*\})*\}/g) ?? [];
+  assert.ok(blocks.some((block) =>
+    block.includes(".compact:not(.vendors) tbody td:first-child{border-bottom:0;padding-bottom:2px}") &&
+    block.includes(".compact:not(.vendors) tbody td:last-child{padding-left:0;padding-top:2px}")
+  ));
+});

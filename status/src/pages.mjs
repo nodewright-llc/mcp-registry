@@ -394,6 +394,8 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .vendors{grid-template-columns:minmax(0,max-content) max-content max-content}
 .compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
 .compact:not(.vendors) thead,.compact>table+table thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
+.compact:not(.vendors) tbody td:first-child{border-bottom:0;padding-bottom:2px}
+.compact:not(.vendors) tbody td:last-child{padding-left:0;padding-top:2px}
 .key dd{margin-bottom:8px}
 }
 .overview tbody tr:hover{background:#121a26}
