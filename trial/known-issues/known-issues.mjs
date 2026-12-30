@@ -1,27 +1,64 @@
-import { readFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+
+const nonempty = value => typeof value === "string" && value.trim().length > 0;
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const isVersion = value => nonempty(value) && /^\d+\.\d+\.\d+$/.test(value);
+const boundary = value => value === null || isVersion(value);
+const date = value => nonempty(value) && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value);
+const ascii = value => nonempty(value) && /^[\x00-\x7f]+$/.test(value);
+const packages = list => Array.isArray(list) && list.every(p =>
+  object(p) && ascii(p.ecosystem) && ascii(p.name));
+const repositories = list => Array.isArray(list) && list.every(nonempty);
 
 export function validateSeed(entries) {
   const ids = new Set();
   if (!Array.isArray(entries) || !entries.length) throw new Error("Missing seed entries");
   for (const entry of entries) {
-    if (!entry.id || ids.has(entry.id)) throw new Error("Missing or duplicate id");
+    if (!object(entry) || !nonempty(entry.id) || ids.has(entry.id)) throw new Error("Missing or duplicate id");
     ids.add(entry.id);
     if (entry.review_status !== "unreviewed" || entry.visibility !== "private") {
       throw new Error("Only private unreviewed entries allowed");
     }
-    if (!entry.sources?.length || !entry.sources.every(s => URL.canParse(s.url) && /^https?:\/\//.test(s.url))) {
-      throw new Error("Missing source URL");
+    function check(field, valid) {
+      if (!valid) throw new Error(entry.id + " missing or invalid " + field);
     }
+    for (const key of ["title", "kind", "conditions"]) check(key, nonempty(entry[key]));
+    check("checked_at", date(entry.checked_at));
+    check("packages", packages(entry.packages) && entry.packages.length);
+    check("repositories", repositories(entry.repositories));
+    if ("excluded_packages" in entry) check("excluded_packages", packages(entry.excluded_packages));
+    if ("excluded_repositories" in entry) check("excluded_repositories", repositories(entry.excluded_repositories));
+    const { affected, status, sources } = entry;
+    check("affected", object(affected) && isVersion(affected.introduced) &&
+      boundary(affected.last_affected) && boundary(affected.fixed_version));
+    check("status", object(status) && nonempty(status.code) && nonempty(status.text) &&
+      boundary(status.fixed_version) && date(status.as_of));
+    check("sources", Array.isArray(sources) && sources.length && sources.every(s =>
+      object(s) && nonempty(s.publisher) && nonempty(s.url) && s.url.startsWith("https://") &&
+      URL.canParse(s.url) && date(s.date)));
   }
   return entries;
 }
 
-export function loadSeed(file = new URL("./known-issues.json", import.meta.url)) {
-  return validateSeed(JSON.parse(readFileSync(file, "utf8")));
+const root = resolve(import.meta.dirname, "../..");
+
+function outsideRepo(path) {
+  if (path === root || path.startsWith(root + sep)) {
+    throw new Error("Trial data must stay outside the repository");
+  }
+  return path;
+}
+
+export function loadSeed(file) {
+  if (!nonempty(file)) throw new Error("A private seed path is required");
+  const path = outsideRepo(realpathSync(outsideRepo(resolve(file))));
+  return validateSeed(JSON.parse(readFileSync(path, "utf8")));
 }
 
 function packageKey(ecosystem, name) {
-  if (typeof ecosystem !== "string" || typeof name !== "string") return null;
+  if (!ascii(ecosystem) || !ascii(name)) return null;
   const type = ecosystem.toLowerCase();
   const normalized = type === "pypi" ? name.toLowerCase().replace(/[-_.]+/g, "-")
     : type === "npm" ? name.toLowerCase() : name;
@@ -48,7 +85,7 @@ function compare(a, b) {
 }
 
 function versionState(version, { introduced, last_affected, fixed_version }) {
-  if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version)) return "unknown";
+  if (!isVersion(version)) return "unknown";
   if (compare(version, introduced) < 0 ||
       (last_affected && compare(version, last_affected) > 0) ||
       (fixed_version && compare(version, fixed_version) >= 0)) return "outside_affected_range";
