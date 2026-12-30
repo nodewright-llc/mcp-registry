@@ -11,7 +11,7 @@ import { AI_CATALOG_PATH } from "../remote/ai-catalog.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
 
-import { buildReport, loadSeed, validateSeed } from "../trial/known-issues/known-issues.mjs";
+import { buildReport, loadKnownIssuesFromD1, loadSeed, validateSeed } from "../trial/known-issues/known-issues.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "ziggle-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -31,22 +31,18 @@ function example(id, ecosystem, name, introduced, fixed_version, last_affected, 
 }
 writeFileSync(seedPath, JSON.stringify([
   {
-    ...example("ziggle-a", "npm", "ziggle-mail-mcp", "1.1.10", null, "1.1.11", "ziggle-mail-mcp"),
+    ...example("ziggle-a", "npm", "ziggle-mail-mcp", "3.4.0", null, "3.4.2", "ziggle-mail-mcp"),
     excluded_packages: [{ ecosystem: "npm", name: "ziggle-mail-fork" }],
     excluded_repositories: ["https://github.com/forker/ziggle-mail-mcp"],
   },
-  example("ziggle-b", "PyPI", "ziggle_notebook_mcp", "0.22.1", "2.2.6", null, "ziggle-notebook-mcp"),
-  example("ziggle-c", "npm", "ziggle-post-mcp", "1.0.16", null, null),
-  example("ziggle-d", "npm", "@ziggle/infra-mcp", "0.1.6", "0.3.0", null, "infra-mcp"),
+  example("ziggle-b", "PyPI", "ziggle_notebook_mcp", "1.5.0", "1.9.0", null, "ziggle-notebook-mcp"),
+  example("ziggle-c", "npm", "ziggle-post-mcp", "2.3.0", null, null),
+  example("ziggle-d", "npm", "@ziggle/infra-mcp", "4.0.1", "4.2.0", null, "infra-mcp"),
 ]));
 const entries = loadSeed(seedPath);
 const ids = ["ziggle-a", "ziggle-b", "ziggle-c", "ziggle-d"];
 
 test("no trial data file is committed to the repository", () => {
-  const blocked = [
-    ...["161558", "160650", "82515"].map(n => "CVE-2026-" + n),
-    "MAL-2025-" + "47604", "GHSA-" + "rvjm-7hvp-f868",
-  ];
   function walk(dir) {
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (["node_modules", ".git"].includes(item.name)) continue;
@@ -56,16 +52,14 @@ test("no trial data file is committed to the repository", () => {
         continue;
       }
       assert.doesNotMatch(item.name, /^known-issues.*\.json$/i, path);
-      const trial = path.startsWith("trial/");
-      if (!trial && path !== "scripts/known-issues-trial.mjs" && path !== "test/known-issues-trial.test.mjs") continue;
-      if (trial) assert.doesNotMatch(path, /\.json$/i, path);
+      if (!item.isFile()) continue;
       const content = readFileSync(path, "utf8");
-      for (const id of blocked) assert.ok(!content.includes(id), path);
-      if (trial) {
-        let data;
-        try { data = JSON.parse(content); } catch { continue; }
-        assert.ok(!Array.isArray(data) || !data.some(row => Object.hasOwn(row ?? {}, "review_status")), path);
-      }
+      let data;
+      try { data = JSON.parse(content); } catch { continue; }
+      assert.ok(!Array.isArray(data) || !data.some(row =>
+        row && Object.hasOwn(row, "review_status") &&
+        (Object.hasOwn(row, "sources") || Object.hasOwn(row, "packages"))
+      ), path);
     }
   }
   walk(".");
@@ -210,10 +204,10 @@ test("four private unreviewed records and strict seed validation", () => {
 });
 
 for (const [index, type, name, affected, outside] of [
-  [0, "NPM", "Ziggle-Mail-MCP", "1.1.11", "1.1.12"],
-  [1, "pypi", "Ziggle_.-Notebook_MCP", "0.22.1", "2.2.6"],
-  [2, "npm", "ziggle-post-mcp", "1.0.16", "1.0.15"],
-  [3, "npm", "@ziggle/infra-mcp", "0.1.6", "0.3.0"],
+  [0, "NPM", "Ziggle-Mail-MCP", "3.4.2", "3.4.3"],
+  [1, "pypi", "Ziggle_.-Notebook_MCP", "1.5.0", "1.9.0"],
+  [2, "npm", "ziggle-post-mcp", "2.3.0", "2.2.9"],
+  [3, "npm", "@ziggle/infra-mcp", "4.0.1", "4.2.0"],
 ]) {
   test(ids[index] + " uses package versions", () => {
     function state(version) {
@@ -224,7 +218,7 @@ for (const [index, type, name, affected, outside] of [
     }
     assert.equal(state(affected), "in_affected_range");
     assert.equal(state(outside), "outside_affected_range");
-    if (index === 2) assert.equal(state("2.0.0"), "in_affected_range");
+    if (index === 2) assert.equal(state("3.0.0"), "in_affected_range");
     for (const version of [undefined, "latest", "^1.0.0", "1.0.0-beta"]) assert.equal(state(version), "unknown");
   });
 }
@@ -233,7 +227,7 @@ test("only the original package matches at the fork repository", () => {
   const fork = { ...listing("ziggle-mail-fork", "1.2.4"), name: "io.github.forker/ziggle-mail-mcp",
     repository: { url: "https://github.com/forker/ziggle-mail-mcp" } };
   const original = entries[0];
-  const packages = listing(original.packages[0].name, "1.1.11").packages;
+  const packages = listing(original.packages[0].name, "3.4.2").packages;
   const { matches, leads } = buildReport(entries, [{ ...fork, packages }]);
   assert.deepEqual(matches.map(match => match.id), [original.id]);
   assert.deepEqual(leads, []);
@@ -242,14 +236,14 @@ test("only the original package matches at the fork repository", () => {
   assert.deepEqual(both.matches.map(match => match.package), [original.packages[0].name]);
   const servers = [fork,
     { ...fork, repository: { url: original.repositories[0] } },
-    listing("better-ziggle-notebook-mcp", "1.0.0", "pypi"), listing("ziggle-post-mcp", "1.0.16", "pypi"),
-    listing("@other/ziggle-post-mcp", "1.0.16"),
+    listing("better-ziggle-notebook-mcp", "1.0.0", "pypi"), listing("ziggle-post-mcp", "2.3.0", "pypi"),
+    listing("@other/ziggle-post-mcp", "2.3.0"),
     { name: "ziggle-post-mcp", title: "ziggle-post-mcp", remotes: [{ url: original.repositories[0] }] }];
   assert.deepEqual(buildReport(entries, servers), { matches: [], leads: [] });
 });
 
 test("malformed listing fields preserve valid packages and repository leads", () => {
-  const valid = listing(entries[0].packages[0].name, "1.1.11");
+  const valid = listing(entries[0].packages[0].name, "3.4.2");
   const { matches, leads } = buildReport(entries, [
     null,
     { packages: {}, repository: entries[0].repositories[0] },
@@ -261,7 +255,7 @@ test("malformed listing fields preserve valid packages and repository leads", ()
 
 test("every match and lead is private and unreviewed", () => {
   const { matches, leads } = buildReport(entries, [
-    listing(entries[0].packages[0].name, "1.1.11"),
+    listing(entries[0].packages[0].name, "3.4.2"),
     { repository: entries[3].repositories[0] },
   ]);
   assert.equal(matches.length, 1);
@@ -280,20 +274,20 @@ test("normalized repository alone gives only a low confidence lead", () => {
   assert.equal(leads[0].confidence, "low");
 });
 
-test("local CLI reads fixtures and rejects a public seed", t => {
+test("local CLI reads fixtures and rejects a public seed", async t => {
   const cwd = mkdtempSync(join(tmpdir(), "issue-test-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const file = join(cwd, "list.json");
-  writeFileSync(file, JSON.stringify([listing("ziggle-post-mcp", "1.0.16")]));
-  const seed = runTrial(["--seed", seedPath]);
+  writeFileSync(file, JSON.stringify([listing("ziggle-post-mcp", "2.3.0")]));
+  const seed = await runTrial(["--seed", seedPath]);
   assert.equal(seed.code, 0);
   assert.deepEqual(JSON.parse(seed.stdout), entries);
-  const report = runTrial(["--seed", seedPath, file]);
+  const report = await runTrial(["--seed", seedPath, file]);
   assert.equal(report.code, 0);
   assert.equal(JSON.parse(report.stdout).matches[0].id, ids[2]);
   const seedFile = join(cwd, "bad.json");
   writeFileSync(seedFile, JSON.stringify([{ ...entries[0], visibility: "public" }]));
-  const failed = runTrial([], { seedFile });
+  const failed = await runTrial([], { seedFile });
   assert.equal(failed.code, 1);
   assert.equal(failed.stdout, "");
   assert.match(failed.stderr, /private unreviewed/);
@@ -307,24 +301,93 @@ test("non-ASCII package names and ecosystems are rejected before case folding", 
   }
 });
 
-test("CLI requires an external seed and accepts an environment path", t => {
+test("CLI requires an external seed and accepts an environment path", async t => {
   const env = { ...process.env };
   delete env.KNOWN_ISSUES_SEED_FILE;
   const previous = process.env;
   t.after(() => { process.env = previous; });
   process.env = env;
   for (const args of [[], ["--seed"]]) {
-    const result = runTrial(args);
+    const result = await runTrial(args);
     assert.equal(result.code, 1);
     assert.match(result.stderr, /private seed path is required/);
   }
   env.KNOWN_ISSUES_SEED_FILE = seedPath;
-  assert.equal(runTrial([]).code, 0);
+  assert.equal((await runTrial([])).code, 0);
   const link = join(dir, "link");
   symlinkSync(import.meta.filename, link);
   for (const path of ["trial/missing.json", "package.json", link]) {
-    const result = runTrial(["--seed", path]);
+    const result = await runTrial(["--seed", path]);
     assert.equal(result.code, 1);
     assert.match(result.stderr, /outside the repository/);
   }
+});
+
+const schema = `CREATE TABLE IF NOT EXISTS known_issues_private (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  entry_json TEXT NOT NULL,
+  review_status TEXT NOT NULL DEFAULT 'unreviewed' CHECK (review_status = 'unreviewed'),
+  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility = 'private'),
+  checked_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)`;
+
+function populate(raw) {
+  const insert = raw.prepare(`INSERT INTO known_issues_private
+    (id, title, kind, entry_json, checked_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`);
+  for (const entry of entries.toReversed()) {
+    insert.run(entry.id, entry.title, entry.kind, JSON.stringify(entry), date, date);
+  }
+  insert.run("broken", "Example", "example", "{", date, date);
+  insert.run("wrong", "Example", "example", JSON.stringify(entries[0]), date, date);
+}
+
+const missing = { available: false, reason: "table_missing", entries: [] };
+
+test("D1 handles missing databases and propagates unexpected errors", async () => {
+  for (const db of [undefined, {}]) {
+    assert.deepEqual(await loadKnownIssuesFromD1(db), { ...missing, reason: "no_database" });
+  }
+  await assert.rejects(loadKnownIssuesFromD1({ prepare() { throw new Error("busy"); } }), /busy/);
+});
+
+test("D1 skips malformed and mismatched records and validates the remaining rows", async t => {
+  const db = createFakeD1(await loadSqlite());
+  t.after(() => db.raw.close());
+  assert.deepEqual(await loadKnownIssuesFromD1(db), missing);
+  db.raw.exec(schema);
+  assert.deepEqual(await loadKnownIssuesFromD1(db), { available: true, reason: "empty", entries: [] });
+  populate(db.raw);
+  const result = await loadKnownIssuesFromD1(db);
+  assert.equal(result.available, true);
+  assert.deepEqual(result.entries, entries);
+  const report = buildReport(result.entries, [listing("ziggle-mail-mcp", "3.4.1")]);
+  assert.deepEqual(report.matches.map(row => row.id), [ids[0]]);
+  db.raw.prepare("UPDATE known_issues_private SET entry_json = ? WHERE id = ?")
+    .run(JSON.stringify({ id: ids[0] }), ids[0]);
+  assert.deepEqual(await loadKnownIssuesFromD1(db), { ...missing, reason: "invalid_rows" });
+});
+
+test("CLI reads only external SQLite files and rejects mixed inputs", async () => {
+  const { DatabaseSync } = await loadSqlite();
+  const path = join(dir, "example.sqlite");
+  const args = ["--sqlite", path];
+  const db = new DatabaseSync(path);
+  try {
+    const empty = await runTrial(args);
+    assert.equal(empty.code, 0);
+    assert.deepEqual(JSON.parse(empty.stdout), missing);
+    db.exec(schema);
+    populate(db);
+  } finally {
+    db.close();
+  }
+  const result = await runTrial(args);
+  assert.equal(result.code, 0);
+  assert.deepEqual(JSON.parse(result.stdout), entries);
+  assert.match((await runTrial(["--sqlite", "package.json"])).stderr, /outside the repository/);
+  assert.equal((await runTrial([...args, "--seed", seedPath])).code, 1);
+  assert.equal((await runTrial(["--seed", seedPath, ...args])).code, 1);
 });

@@ -51,9 +51,43 @@ function outsideRepo(path) {
   return path;
 }
 
+export function privateFilePath(file) {
+  return outsideRepo(realpathSync(outsideRepo(resolve(file))));
+}
+
+export async function loadKnownIssuesFromD1(db) {
+  const unavailable = reason => ({ available: false, reason, entries: [] });
+  if (typeof db?.prepare !== "function") return unavailable("no_database");
+  let result;
+  try {
+    result = await db.prepare(
+      "SELECT id, entry_json, review_status, visibility FROM known_issues_private ORDER BY id"
+    ).all();
+  } catch (error) {
+    if (/no such table/i.test(error?.message ?? error)) return unavailable("table_missing");
+    throw error;
+  }
+
+  const entries = [];
+  // Local SQLite returns an array, D1 wraps it in results.
+  for (const row of result.results ?? result) {
+    if (row.review_status !== "unreviewed" || row.visibility !== "private") continue;
+    let entry;
+    try { entry = JSON.parse(row.entry_json); } catch { continue; }
+    if (entry?.id === row.id) entries.push(entry);
+  }
+  if (!entries.length) return { available: true, reason: "empty", entries };
+  try {
+    validateSeed(entries);
+  } catch {
+    return unavailable("invalid_rows");
+  }
+  return { available: true, reason: "ok", entries };
+}
+
 export function loadSeed(file) {
   if (!nonempty(file)) throw new Error("A private seed path is required");
-  const path = outsideRepo(realpathSync(outsideRepo(resolve(file))));
+  const path = privateFilePath(file);
   return validateSeed(JSON.parse(readFileSync(path, "utf8")));
 }
 
