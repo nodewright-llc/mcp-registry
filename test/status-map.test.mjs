@@ -199,6 +199,38 @@ test("map HTML escapes hostile titles, and keeps social tags", () => {
   assert.match(overview, /Ecosystem Map/);
 });
 
+test("map navigation opens readable pages except for labeled footer feeds", () => {
+  const model = buildMapModel({ servers: [], nowMs: NOW });
+  const changes = ["fern", "moss"].map(slug => ({
+    slug, server_name: slug, change_type: "added", tool_name: "sprout", seen_at: NOW,
+  }));
+  const { html } = renderMap({ model, nowMs: NOW, changes });
+  assert.ok(html.includes('<h2>Recent changes</h2><a href="/status">All tool changes</a>'));
+  for (const { slug } of changes) {
+    assert.ok(html.includes(`<div class="change"><a href="/status/${slug}">${slug}</a>`));
+  }
+  assert.match(html, /<a href="\/status"[^>]*>Status Table<\/a>/);
+  assert.match(html, /<a href="\/status\/map"[^>]*>Ecosystem Map<\/a>/);
+  assert.ok(html.includes('<a href="/status">View all server statuses</a>'));
+
+  const footer = html.match(/<footer>(.*?)<\/footer>/s)[1];
+  const links = [...footer.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
+  assert.deepEqual(links.map(([, href, label]) => [label, href]), [
+    ["Methodology and opt-out", `${ORIGIN}/status/about`],
+    ["Correction log", "/status/corrections"],
+    ["Pricing", "/status/pricing"],
+    ["Tool-change JSON", "/status/feeds/changes.json"],
+    ["Atom", "/status/feeds/changes.atom"],
+    ["RSS", "/status/feeds/changes.rss"],
+    ["Privacy", "/privacy"],
+    ["Terms", "/terms"],
+    ["Support", "/support"],
+    ["All status", "/status"],
+    ["Source", "https://github.com/nodewright-llc/mcp-registry"],
+    ["Glama", "https://glama.ai/mcp/connectors/io.github.nodewright-llc/mcp-registry"],
+  ]);
+});
+
 test("sitemap-status.xml lists /status/map", () => {
   const xml = sitemapStatus([]);
   assert.match(xml, /<loc>https:\/\/mcp\.nodewright\.com\/status\/map<\/loc>/);

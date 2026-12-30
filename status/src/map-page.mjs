@@ -308,7 +308,7 @@ export function renderMap({ model, nowMs, changes = [] }) {
 <noscript>See the <a href="/status">full server list</a> without JavaScript.</noscript></section>
 <section id="list" hidden><a id="back" href="#summary">← Back to categories</a>
 <h2 id="heading" tabindex="-1"></h2><div id="message" aria-live="polite"></div><div id="results"></div></section>
-<div class="band"><h2>Recent changes</h2><a href="/status/feeds/changes.json">All tool changes</a></div>
+<div class="band"><h2>Recent changes</h2><a href="/status">All tool changes</a></div>
 ${recent.join("") || "<p>No tool changes in the last 7 days.</p>"}
 <p><a href="/status">View all server statuses</a></p>
 <script>${MAP_JS}</script>`;
