@@ -157,7 +157,8 @@ test("pinned X Ads MCP keeps the largest overview within its existing size budge
   assert.equal(html.split(LABEL).length - 1, 2);
   assert.ok(html.includes('<b data-count="breaking-7d">unavailable</b>'), "budget measures the unavailable counter");
   // The trimmed Team Drift Alerts section cannot fit the original 31,760-byte limit, so the overview limit is 35,500 bytes, covering the pinned fixture with an unavailable counter.
-  assert.ok(Buffer.byteLength(html) < 35_500, "overview " + Buffer.byteLength(html) + " bytes");
+  // Adding the status legend and compact layout raises this limit to 36,600 bytes.
+  assert.ok(Buffer.byteLength(html) < 36_600, "overview " + Buffer.byteLength(html) + " bytes");
 });
 
 
@@ -174,7 +175,8 @@ test("overview with 25 breaking servers, including the pinned server, stays with
   assert.ok(html.includes('<b data-count="breaking-7d">unavailable</b>'), "budget measures the unavailable counter");
   const bytes = Buffer.byteLength(html);
   // The breaking-changes table shows up to 25 rows. This fixture is 37,391 bytes, so it has a separate 38,500-byte limit.
-  assert.ok(bytes < 38_500, "overview with 25 breaking servers: " + bytes + " bytes");
+  // Adding the status legend and compact layout raises this limit to 39,600 bytes.
+  assert.ok(bytes < 39_600, "overview with 25 breaking servers: " + bytes + " bytes");
 });
 
 test("overview and About page distinguish the pinned server from registry entries", () => {
