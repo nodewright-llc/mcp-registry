@@ -105,17 +105,17 @@ test("server, vendor and about pages say Reachable instead of Up", () => {
   assert.doesNotMatch(text(about), /\bUp\b/);
 });
 
-test("map filter, hex labels and badge say Reachable", () => {
+test("map state link, list labels and badge say Reachable", () => {
   const model = buildMapModel({
     servers: [{ ...server(), remotes: [{ host: "mcp.example.com", url: "https://mcp.example.com/mcp" }], uptime_7d: 100, latency_ms: 12 }],
     nowMs: NOW,
   });
   const html = renderMap({ model, nowMs: NOW }).html;
-  assert.match(html, /data-state="up" aria-pressed="false">Reachable <span>1<\/span>/);
-  assert.match(html, /· Reachable · 7-day uptime/);
+  assert.match(html, /data-state="up">Reachable<b>1/);
+  assert.match(html, /aria-label="1 Reachable/);
   assert.doesNotMatch(text(html), /\bUp\b/);
-  // The map tooltip and drawer label the state in the browser script.
-  assert.match(html, /signal\.textContent = data\.state === "up" \? "Reachable"/);
+  assert.match(html, /"up":"Reachable"/);
+  assert.match(html, /labels\[s.state\]/);
 
   assert.equal(STATE_LABEL.up, "Reachable");
   assert.match(badgeSvg("up"), /MCP status: reachable/);

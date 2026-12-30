@@ -31,9 +31,10 @@ import { keyIdFromPublicKey, publicKeyFromPem, signatureHeaders } from "./feed-s
 import { changesAtom, changesFeed, changesRss, feedNextUrl, historyFeed } from "./feeds.mjs";
 import { esc } from "./html.mjs";
 import { WEBMCP_ORIGIN_TRIAL, webmcpResponse } from "../../remote/webmcp.mjs";
-import { buildMapModel, publicMapJson } from "./map-data.mjs";
+import { MAP_CATEGORY_IDS } from "./map-categories.mjs";
+import { addCount, emptyCounts, buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
-import { MAP_JS, renderMap } from "./map-page.mjs";
+import { displayName, MAP_JS, renderMap } from "./map-page.mjs";
 import { LOCK_COPY_JS, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderPricing, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -303,6 +304,64 @@ function parseFeedCursor(url) {
 
 // --- router ------------------------------------------------------------------------
 
+const SLICE_PATH = "/status/api/map/slice.json";
+const PAGE_SIZE = 50;
+let snapshot;
+
+function parseSlice(params) {
+  const key = params.has("category") ? "category" : "state";
+  const value = params.get(key);
+  if (!(key === "category" ? MAP_CATEGORY_IDS : ["up", "degraded", "down", "unknown"]).includes(value)) return null;
+  if (params.size !== (params.has("page") ? 2 : 1)) return null;
+  const raw = params.get("page") ?? "1";
+  if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) return null;
+  return { key, value, page: Number(raw) };
+}
+
+async function mapSnapshot(db, nowMs, { reuse = false } = {}) {
+  const lastRun = await getLastRun(db);
+  const age = nowMs - snapshot?.time;
+  if (reuse && snapshot?.db === db && snapshot.model.lastRunAt === (lastRun?.finished_at ?? null)
+      && age >= 0 && age < CACHE_TTL.page * 1000) return snapshot.model;
+
+  const rows = await loadServers(db, nowMs, { descriptions: true });
+  const { total, counts, categories, lastRunAt, servers } = buildMapModel({ servers: rows, lastRun, nowMs });
+  // Stable sort keeps official and alphabetical order within each state.
+  const priority = { down: 0, degraded: 1, up: 2, unknown: 3 };
+  const compact = servers.map(({ slug, name, title, state, category, official }) =>
+    ({ slug, name, title, state, category, official })).sort((a, b) => priority[a.state] - priority[b.state]);
+  const model = { total, counts, categories, lastRunAt, servers: compact };
+  snapshot = { db, time: nowMs, model };
+  return model;
+}
+
+async function mapSlice(db, nowMs, slice) {
+  if (!slice) return json({ error: "bad_request" }, { status: 400, maxAge: 0 });
+  const { key, value, page } = slice;
+  const model = await mapSnapshot(db, nowMs, { reuse: true });
+  const matches = model.servers.filter(s => s[key] === value);
+  const counts = emptyCounts();
+  const frequencies = new Map();
+  for (const s of matches) {
+    addCount(counts, s.state);
+    const label = displayName(s);
+    frequencies.set(label, (frequencies.get(label) ?? 0) + 1);
+  }
+  const items = matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const health = items.length ? await summaryHealth(db, items.map(s => s.name), nowMs) : new Map();
+  const servers = items.map(s => {
+    const metrics = health.get(s.name);
+    const label = displayName(s);
+    const title = frequencies.get(label) > 1 ? `${label} (${s.name})` : label;
+    return { ...s, title, uptime_7d: metrics?.uptime_7d ?? null, latency_ms: metrics?.latency_ms ?? null };
+  });
+  return respond(JSON.stringify({
+    notice: UNTRUSTED_THIRD_PARTY_LABEL, generatedAt: new Date(nowMs).toISOString(),
+    lastRunAt: model.lastRunAt, filter: { [key]: value }, page, pageSize: PAGE_SIZE,
+    pages: Math.ceil(matches.length / PAGE_SIZE), total: matches.length, counts, servers,
+  }), { type: "application/json; charset=utf-8", cors: true, maxAge: 0 });
+}
+
 export async function route(request, env, { now = () => Date.now(), registryLookup } = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -417,7 +476,15 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       "origin-trial": WEBMCP_ORIGIN_TRIAL,
     });
   }
-  if (path === "/status/map" || path === "/status/api/map.json") {
+  if (path === SLICE_PATH) return mapSlice(db, nowMs, parseSlice(url.searchParams));
+  if (path === "/status/map") {
+    const [model, changes] = await Promise.all([
+      mapSnapshot(db, nowMs),
+      listToolChanges(db, { sinceIso: new Date(nowMs - 7 * 86400000).toISOString(), limit: 5 }),
+    ]);
+    return html(renderMap({ model, nowMs, changes: changes.rows }).html, CACHE_TTL.page, { "content-security-policy": await mapCsp() });
+  }
+  if (path === "/status/api/map.json") {
     const [servers, lastRun] = await Promise.all([loadServers(db, nowMs, { descriptions: true }), getLastRun(db)]);
     const visible = servers.filter((s) => !s.opted_out);
     const health = await summaryHealth(
@@ -426,8 +493,7 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       nowMs,
     );
     const model = buildMapModel({ servers, health, lastRun, nowMs });
-    if (path === "/status/api/map.json") return json(publicMapJson(model, UNTRUSTED_THIRD_PARTY_LABEL));
-    return html(renderMap({ model, nowMs }).html, CACHE_TTL.page, { "content-security-policy": await mapCsp() });
+    return json(publicMapJson(model, UNTRUSTED_THIRD_PARTY_LABEL));
   }
   if (path === "/status/api/summary.json") {
     const { page, pageSize } = parseSummaryPage(url);
@@ -600,8 +666,10 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   if (url.pathname.startsWith("/status/feeds/")) cachePath = `${url.pathname}${feedCacheSuffix(url, nowMs)}`;
   else if (url.pathname === "/status/api/summary.json") cachePath = `${url.pathname}${summaryCacheSuffix(url)}`;
   else if (url.pathname === "/status/api/provenance.json") cachePath = `${url.pathname}${provenanceCacheSuffix(url)}`;
+  // The map snapshot already accounts for the full freshness window.
+  else if (url.pathname === SLICE_PATH) cachePath = null;
   const cacheKey = `${ORIGIN}${cachePath}`;
-  const cacheable = cache && (method === "GET" || method === "HEAD");
+  const cacheable = cachePath && cache && (method === "GET" || method === "HEAD");
   try {
     if (cacheable) {
       const hit = await cache.match(new Request(cacheKey));
