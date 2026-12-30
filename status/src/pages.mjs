@@ -375,17 +375,24 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
 .overview tr>:nth-child(4),.overview tr>:nth-child(5){text-align:right}
 .overview td:last-child{white-space:nowrap}
-.vendors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start;justify-items:start}
-.compact table{width:auto;max-width:100%}
+.compact{display:flex;justify-content:space-between;align-items:start;gap:16px}
+.compact table{width:auto;max-width:32%;min-width:0}
+.vendors table{max-width:23%}
+.compact tr>:last-child{padding-right:0}
+@media(max-width:1199px){
+.compact{flex-wrap:wrap}
+.compact table{max-width:48%}
+}
 .compact tr>:first-child{width:auto;min-width:0;max-width:28rem}
 .key{display:grid;grid-template-columns:max-content 1fr;gap:8px 20px}
 .key dd{margin:0;color:var(--soft)}
 @media(max-width:760px){
-.vendors,.key{grid-template-columns:1fr}
-.vendors{grid-template-columns:minmax(0,max-content) max-content max-content;justify-content:start;gap:0}
-.vendors table,.vendors thead,.vendors tbody,.vendors tr{display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
-.vendors th,.vendors td{min-width:0;max-width:none}
-.vendors>table+table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.key{grid-template-columns:1fr}
+.compact{display:grid;grid-template-columns:minmax(0,max-content) max-content;justify-content:start;gap:0}
+.vendors{grid-template-columns:minmax(0,max-content) max-content max-content}
+.compact table,.compact thead,.compact tbody,.compact tr{display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
+.compact th,.compact td{min-width:0;max-width:none}
+.compact>table+table thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 .key dd{margin-bottom:8px}
 }
 .overview tbody tr:hover{background:#121a26}
@@ -560,11 +567,6 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a></td><td>${v.total}</td><td>${v.up}</td>`);
-  const vendorTables = [];
-  const chunk = Math.ceil(vendorRows.length / 3);
-  for (let i = 0; i < vendorRows.length; i += chunk) {
-    vendorTables.push(`<table><thead><tr><th>Vendor</th><th>Servers</th><th>Reachable</th></thead><tbody>${vendorRows.slice(i, i + chunk).join("")}</tbody></table>`);
-  }
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
   const body = `${statusTop("table")}
@@ -585,17 +587,17 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 <dl class="key">
 <dt>${stateBadge("up", "Reachable")}<dd>The server answered our check.
 <dt>${stateBadge("up", "Reachable, sign-in required")}<dd>The server answered, but you'll need to sign in or have permission to use it.
-<dt>${stateBadge("degraded", "Degraded")}<dd>Something looks off. A check failed, answers were slow or unexpected, the server is still recovering, or one of its addresses has a problem.
-<dt>${stateBadge("down", "Not reachable")}<dd>At least 3 checks in a row failed over 15 minutes or more.
-<dt>${stateBadge("unknown", "Unknown")}<dd>We haven't checked this server recently, or our checker blocked the check.
+<dt>${stateBadge("degraded", "Degraded")}<dd>Checks are failing or slow, but the server isn't confirmed down. Answers may also be unexpected, or the server may still be recovering.
+<dt>${stateBadge("down", "Not reachable")}<dd>At least 3 checks in a row failed over 15 minutes or more. Recovery usually takes 2 good checks in a row.
+<dt>${stateBadge("unknown", "Unknown")}<dd>We haven't checked this server recently, or our checker blocked the check. Servers marked "Not checked" are counted here.
 </dl>
-<p class="muted state-note">Answered a basic request, including sign-in responses. We don't call tools.</p>
+<p class="muted state-note">We check that a server answers and read its list of tools. We never run its tools. If a server asks us to wait, we keep showing its last status, even if that status is old.</p>
 ${mcpLockFunnel()}
 ${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
 ${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
-${vendorTables.length ? `<div class="vendors compact">${vendorTables.join("")}</div>` : "<p>No vendor servers tracked yet.</p>"}
+${vendorRows.length ? `<div class="vendors compact">${groupTables(vendorRows, 4, "<th>Vendor</th><th>Servers</th><th>Reachable</th>")}</div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
 ${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}
@@ -761,13 +763,22 @@ function pinnedOverviewLabel(server) {
   return isPinnedXAds(server) ? "<br><small>" + esc(PINNED_X_ADS.label) + "</small>" : "";
 }
 
+function groupTables(rows, limit, headers) {
+  const tables = [];
+  for (let i = 0; i < rows.length; limit--) {
+    const size = Math.ceil((rows.length - i) / limit);
+    tables.push(`<table><thead><tr>${headers}</tr></thead><tbody>${rows.slice(i, i + size).join("")}</tbody></table>`);
+    i += size;
+  }
+  return tables.join("");
+}
+
 function breakingSection(servers) {
-  const rows = servers.filter((s) => s.breakingChange).slice(0, 25);
+  const rows = servers.filter((s) => s.breakingChange).slice(0, 25)
+    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}</td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`);
   if (!rows.length) return "";
   return `<h2>Breaking tool-list changes</h2>
-<div class="compact"><table><thead><tr><th>Server</th><th>Status</th></thead><tbody>${rows
-    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}</td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`)
-    .join("")}</tbody></table></div>`;
+<div class="compact">${groupTables(rows, 3, "<th>Server</th><th>Status</th>")}</div>`;
 }
 
 function toolWatchSection(server, remotes, changes = []) {

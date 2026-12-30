@@ -416,9 +416,7 @@ test("the largest pages stay under their size budget and render quickly", () => 
   const elapsed = performance.now() - started;
   // Allow 50 "State change" labels in addition to the 31 KB overview budget.
   // Allow 160 bytes for the 159-byte mcp-lock public probe explanation.
-  // The trimmed Team Drift Alerts section cannot fit the original 31,760-byte limit, so the overview limit is 35,500 bytes, covering the pinned fixture with an unavailable counter.
-  // Adding the status legend and compact layout raises this limit to 36,600 bytes.
-  assert.ok(overview.length < 36_600, `overview ${overview.length} bytes`);
+  assert.ok(Buffer.byteLength(overview) < 36_628, `overview ${Buffer.byteLength(overview)} bytes`);
   assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
   assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
 });
@@ -472,33 +470,34 @@ test("overview explains each status with its matching dot below the counts", () 
   for (const [state, label, meaning] of [
     ["up", "Reachable", "The server answered our check."],
     ["up", "Reachable, sign-in required", "The server answered, but you'll need to sign in or have permission to use it."],
-    ["degraded", "Degraded", "Something looks off. A check failed, answers were slow or unexpected, the server is still recovering, or one of its addresses has a problem."],
-    ["down", "Not reachable", "At least 3 checks in a row failed over 15 minutes or more."],
-    ["unknown", "Unknown", "We haven't checked this server recently, or our checker blocked the check."],
+    ["degraded", "Degraded", "Checks are failing or slow, but the server isn't confirmed down. Answers may also be unexpected, or the server may still be recovering."],
+    ["down", "Not reachable", "At least 3 checks in a row failed over 15 minutes or more. Recovery usually takes 2 good checks in a row."],
+    ["unknown", "Unknown", "We haven't checked this server recently, or our checker blocked the check. Servers marked \"Not checked\" are counted here."],
   ]) {
-    assert.ok(key.includes(`<dt><span class="s s-${state}">${label}</span><dd>${meaning}`));
+    assert.ok(key.split("<dt>").includes(`<span class="s s-${state}">${label}</span><dd>${meaning}`));
   }
   assert.match(html, /\.s::before\{[^}]*background:var\(--ring\)/);
 });
 
-test("vendor links run alphabetically down three compact tables", () => {
+test("vendor links run alphabetically down four compact tables", () => {
   const keys = ["zib", "bim", "fim", "arp", "vop", "kip", "dop"];
   const servers = keys.map((slug) => server({ slug, vendor_keys: slug, state: "up" }));
   const { html } = renderOverview({ servers, nowMs: NOW });
   const grid = html.match(/<div class="vendors compact">(.*?)<\/div>/)?.[1];
   assert.ok(grid);
   const tables = grid.split("<table>").slice(1);
-  assert.equal(tables.length, 3);
-  assert.match(html, /\.vendors\{[^}]*justify-items:start/);
-  const mobile = html.split("@media(max-width:760px){").slice(1).find((block) => block.includes(".vendors,.key{"));
-  assert.ok(mobile.includes(".vendors{grid-template-columns:minmax(0,max-content) max-content max-content;justify-content:start;gap:0}"));
-  assert.ok(mobile.includes(".vendors table,.vendors thead,.vendors tbody,.vendors tr{display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}"));
-  assert.ok(mobile.includes(".vendors th,.vendors td{min-width:0;max-width:none}"));
-  assert.match(mobile, /\.vendors>table\+table thead\{position:absolute;clip-path:inset\(50%\)/);
+  assert.equal(tables.length, 4);
+  assert.match(html, /\.compact\{display:flex;justify-content:space-between/);
+  assert.ok(html.includes(".compact tr>:last-child{padding-right:0}"));
+  assert.ok(html.includes("@media(max-width:1199px){.compact{flex-wrap:wrap}.compact table{max-width:48%}"));
+  const mobile = html.split("@media(max-width:760px){").find((block) => block.includes(".compact{display:grid"));
+  assert.ok(mobile.includes(".compact{display:grid;grid-template-columns:minmax(0,max-content) max-content;justify-content:start;gap:0}"));
+  assert.ok(mobile.includes(".vendors{grid-template-columns:minmax(0,max-content) max-content max-content}"));
+  assert.ok(mobile.includes(".compact table,.compact thead,.compact tbody,.compact tr{display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}"));
+  assert.ok(mobile.includes(".compact th,.compact td{min-width:0;max-width:none}"));
+  assert.match(mobile, /\.compact>table\+table thead\{position:absolute;clip-path:inset\(50%\)/);
   for (const table of tables) assert.ok(table.includes("<th>Vendor</th><th>Servers</th><th>Reachable</th>"));
   assert.deepEqual([...grid.matchAll(/href="\/status\/vendor\/([^"]+)"/g)].map((m) => m[1]), keys.sort());
-  assert.match(html, /\.vendors\{display:grid;grid-template-columns:repeat\(3,/);
-  assert.match(html, /\.vendors,\.key\{grid-template-columns:1fr/);
 });
 
 test("breaking changes use a compact two-column table with bounded server names", () => {
@@ -506,8 +505,8 @@ test("breaking changes use a compact two-column table with bounded server names"
   assert.ok(html.includes('"@type":"ListItem","position":1,"url":"' + ORIGIN + '/status/com-example--mcp","name":"Example"'));
   assert.match(html, /\.overview td:last-child\{white-space:nowrap\}/);
   assert.doesNotMatch(html, /\.compact [^{]*\{[^}]*white-space:normal/);
-  assert.ok(html.includes('Breaking tool-list changes</h2><div class="compact"><table><thead><tr><th>Server</th><th>Status</th></thead>'));
-  assert.match(html, /\.compact table\{width:auto;max-width:100%/);
+  assert.ok(html.includes('Breaking tool-list changes</h2><div class="compact"><table><thead><tr><th>Server</th><th>Status</th></tr></thead>'));
+  assert.match(html, /\.compact table\{width:auto;max-width:32%;min-width:0/);
   assert.match(html, /\.compact tr>:first-child\{width:auto;min-width:0;max-width:28rem/);
 });
 

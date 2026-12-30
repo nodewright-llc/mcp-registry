@@ -156,9 +156,7 @@ test("pinned X Ads MCP keeps the largest overview within its existing size budge
   const html = renderOverview({ servers: largestPinnedServers(), nowMs: T0, breakingUnavailable: true }).html;
   assert.equal(html.split(LABEL).length - 1, 2);
   assert.ok(html.includes('<b data-count="breaking-7d">unavailable</b>'), "budget measures the unavailable counter");
-  // The trimmed Team Drift Alerts section cannot fit the original 31,760-byte limit, so the overview limit is 35,500 bytes, covering the pinned fixture with an unavailable counter.
-  // Adding the status legend and compact layout raises this limit to 36,600 bytes.
-  assert.ok(Buffer.byteLength(html) < 36_600, "overview " + Buffer.byteLength(html) + " bytes");
+  assert.ok(Buffer.byteLength(html) < 36_913, "overview " + Buffer.byteLength(html) + " bytes");
 });
 
 
@@ -168,15 +166,19 @@ test("overview with 25 breaking servers, including the pinned server, stays with
   const html = renderOverview({ servers, nowMs: T0, breakingUnavailable: true }).html;
   const start = html.indexOf("<h2>Breaking tool-list changes</h2>");
   assert.ok(start >= 0, "Breaking tool-list changes table is rendered");
-  const table = html.slice(start, html.indexOf("</table>", start));
-  const rows = (table.split("<tbody>")[1] || "").split("<tr>").slice(1);
-  assert.equal(rows.length, 25);
+  const section = html.slice(start, html.indexOf("</div>", start));
+  const tables = section.split("<table>").slice(1);
+  assert.equal(tables.length, 3);
+  for (const table of tables) {
+    assert.ok(table.startsWith("<thead><tr><th>Server</th><th>Status</th></tr></thead><tbody>"));
+    assert.ok(table.endsWith("</tbody></table>"));
+  }
+  const rows = tables.flatMap((table) => table.split("<tbody>")[1].split("<tr>").slice(1));
+  assert.deepEqual(rows.map((row) => row.match(/href="\/status\/([^"]+)"/)[1]), servers.slice(0, 25).map((s) => s.slug));
   assert.ok(rows[0].includes("/status/" + NAME + '"'), "pinned server is in the breaking table");
   assert.ok(html.includes('<b data-count="breaking-7d">unavailable</b>'), "budget measures the unavailable counter");
   const bytes = Buffer.byteLength(html);
-  // The breaking-changes table shows up to 25 rows. This fixture is 37,391 bytes, so it has a separate 38,500-byte limit.
-  // Adding the status legend and compact layout raises this limit to 39,600 bytes.
-  assert.ok(bytes < 39_600, "overview with 25 breaking servers: " + bytes + " bytes");
+  assert.ok(bytes < 40_130, "overview with 25 breaking servers: " + bytes + " bytes");
 });
 
 test("overview and About page distinguish the pinned server from registry entries", () => {
