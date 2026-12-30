@@ -4,7 +4,7 @@ import { MCP_ENDPOINT, ORIGIN, REPO_URL } from "./config.mjs";
 import { attr, communityInstallStrip, relativeTime, esc, layout, safeHref } from "./html.mjs";
 import { STATE_LABEL } from "./state.mjs";
 
-function displayName(server) {
+export function displayName(server) {
   return server.title && String(server.title).trim() ? String(server.title).trim() : server.name;
 }
 
@@ -195,9 +195,11 @@ async function show() {
       return;
     }
     if (!response.ok) throw Error();
-    const {servers, page, pages} = await response.json();
+    const {servers, page, pages, pageSize, total} = await response.json();
     if (current !== version) return;
-    message.textContent = servers.length ? servers.length + (servers.length === 1 ? " server" : " servers") : "No servers on this page.";
+    const first = (page - 1) * pageSize + 1;
+    const range = servers.length === 1 ? first : first + " to " + (first + servers.length - 1);
+    message.textContent = servers.length ? "Showing " + range + " of " + total : "No servers on this page.";
     const header = element("div", "");
     header.className = "server head";
     for (const label of ["Server","State","7-day uptime","Latency"]) header.append(element("b", label));

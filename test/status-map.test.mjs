@@ -560,3 +560,35 @@ test("map returns to summary when pagination lands back on the original deep lin
   assert.equal(nodes.summary.hidden, true);
   assert.equal(calls, 2);
 });
+
+test("map distinguishes trimmed titles across pages and shows the slice range", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  for (let i = 0; i <= 50; i++) {
+    const n = String(i).padStart(2, "0");
+    addServer(d, { name: "com.example/" + n, slug: "example-" + n,
+      title: i === 0 ? " Stripe " : i === 50 ? "Stripe" : " Stripe " + n + " ",
+      remotes: ["https://example.com/" + n] });
+  }
+  const link = { hash: "#category=finance", dataset: { name: "Finance" } };
+  const location = { hash: "" };
+  const events = {};
+  const rows = [];
+  const nodes = { summary: { querySelectorAll: () => [link] }, list: {}, back: {},
+    heading: { focus() {} }, message: {}, results: { append(row) {
+      if (row.className === "server") rows.push(row.children[0].textContent);
+    } } };
+  const document = { getElementById: id => nodes[id], querySelectorAll: () => [],
+    createElement: () => ({ dataset: {}, children: [], prepend() {}, append(...items) { this.children.push(...items); } }) };
+  const fetch = async path => ({ ok: true, json: async () => JSON.parse((await get(d, path)).body) });
+  new Function("document", "location", "fetch", "addEventListener", MAP_JS)(
+    document, location, fetch, (name, handler) => { events[name] = handler; });
+  location.hash = link.hash;
+  await events.hashchange();
+  assert.equal(nodes.message.textContent, "Showing 1 to 50 of 51");
+  assert.equal(rows[0], "Stripe (com.example/00)");
+  assert.equal(rows[1], "Stripe 01");
+  location.hash += "&page=2";
+  await events.hashchange();
+  assert.equal(nodes.message.textContent, "Showing 51 of 51");
+  assert.equal(rows[50], "Stripe (com.example/50)");
+});

@@ -34,7 +34,7 @@ import { WEBMCP_ORIGIN_TRIAL, webmcpResponse } from "../../remote/webmcp.mjs";
 import { MAP_CATEGORY_IDS } from "./map-categories.mjs";
 import { addCount, emptyCounts, buildMapModel, publicMapJson } from "./map-data.mjs";
 import { faviconResponse } from "./map-favicon.mjs";
-import { MAP_JS, renderMap } from "./map-page.mjs";
+import { displayName, MAP_JS, renderMap } from "./map-page.mjs";
 import { LOCK_COPY_JS, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderPricing, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -341,12 +341,19 @@ async function mapSlice(db, nowMs, slice) {
   const model = await mapSnapshot(db, nowMs, { reuse: true });
   const matches = model.servers.filter(s => s[key] === value);
   const counts = emptyCounts();
-  for (const s of matches) addCount(counts, s.state);
+  const frequencies = new Map();
+  for (const s of matches) {
+    addCount(counts, s.state);
+    const label = displayName(s);
+    frequencies.set(label, (frequencies.get(label) ?? 0) + 1);
+  }
   const items = matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const health = items.length ? await summaryHealth(db, items.map(s => s.name), nowMs) : new Map();
   const servers = items.map(s => {
     const metrics = health.get(s.name);
-    return { ...s, uptime_7d: metrics?.uptime_7d ?? null, latency_ms: metrics?.latency_ms ?? null };
+    const label = displayName(s);
+    const title = frequencies.get(label) > 1 ? `${label} (${s.name})` : label;
+    return { ...s, title, uptime_7d: metrics?.uptime_7d ?? null, latency_ms: metrics?.latency_ms ?? null };
   });
   return respond(JSON.stringify({
     notice: UNTRUSTED_THIRD_PARTY_LABEL, generatedAt: new Date(nowMs).toISOString(),
