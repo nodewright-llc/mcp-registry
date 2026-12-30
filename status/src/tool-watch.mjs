@@ -819,6 +819,11 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
     }
     // A later challenge means an incomplete list, not sign-in at entry.
     if (ctx && page === 0) ctx.listStatus = res.status;
+    if (res.status === 429 && ctx?.captureRetryAfter) {
+      ctx.toolListRateLimit = {
+        retryAfterSeconds: parseRetryAfterSeconds(res.headers.get("retry-after"), ctx.now()),
+      };
+    }
     const budget = bodyBudget(ctx ?? { timeoutMs, signal }, reqStarted);
     if (res.status < 200 || res.status >= 300) {
       const errorBody = res.status >= 400 ? await readErrorBody(res, budget) : (await cancelBody(res, budget), "");
@@ -1071,6 +1076,7 @@ async function watchOne(url, transport, options) {
     }
   }
   const outcome = await modernFlow(url, ctx, started);
+  if (ctx.toolListRateLimit) outcome.toolListRateLimit = ctx.toolListRateLimit;
   if (outcome.httpStatus === 401 || outcome.httpStatus === 403) {
     ctx.handshakeStatus = outcome.httpStatus;
     const oauth = await checkOAuthDiscovery(url, {
