@@ -199,13 +199,37 @@ test("map HTML escapes hostile titles, and keeps social tags", () => {
   assert.match(overview, /Ecosystem Map/);
 });
 
+function mapLinks(html) {
+  const anchors = /<a(?=\s|>)((?:[^>"']|"[^"]*"|'[^']*')*)>(.*?)<\/a\s*>/gis;
+  const attributes = /([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/g;
+  const links = [];
+  for (const [, attrs, content] of html.matchAll(anchors)) {
+    const label = content.replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, "").replace(/\s+/g, " ").trim();
+    for (const [, name, double, single, bare] of attrs.matchAll(attributes)) {
+      if (name.toLowerCase() === "href") links.push([label, double ?? single ?? bare ?? ""]);
+    }
+  }
+  return links;
+}
+
+function checkMapLink(label, href) {
+  assert.notEqual(label, "All tool changes");
+  const path = new URL(href, ORIGIN).pathname;
+  const feed = path.match(/\.(json|atom|rss)\/?$/i);
+  if (feed) {
+    const labels = { json: "Tool-change JSON", atom: "Atom", rss: "RSS" };
+    assert.equal(label, labels[feed[1].toLowerCase()], href);
+  }
+}
+
 test("map navigation opens readable pages except for labeled footer feeds", () => {
   const model = buildMapModel({ servers: [], nowMs: NOW });
   const changes = ["fern", "moss"].map(slug => ({
     slug, server_name: slug, change_type: "added", tool_name: "sprout", seen_at: NOW,
   }));
   const { html } = renderMap({ model, nowMs: NOW, changes });
-  assert.ok(html.includes('<h2>Recent changes</h2><a href="/status">All tool changes</a>'));
+  assert.ok(html.includes('<h2>Recent changes</h2>'));
+  for (const [label, href] of mapLinks(html)) checkMapLink(label, href);
   for (const { slug } of changes) {
     assert.ok(html.includes(`<div class="change"><a href="/status/${slug}">${slug}</a>`));
   }
@@ -214,8 +238,7 @@ test("map navigation opens readable pages except for labeled footer feeds", () =
   assert.ok(html.includes('<a href="/status">View all server statuses</a>'));
 
   const footer = html.match(/<footer>(.*?)<\/footer>/s)[1];
-  const links = [...footer.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
-  assert.deepEqual(links.map(([, href, label]) => [label, href]), [
+  assert.deepEqual(mapLinks(footer), [
     ["Methodology and opt-out", `${ORIGIN}/status/about`],
     ["Correction log", "/status/corrections"],
     ["Pricing", "/status/pricing"],
@@ -619,14 +642,21 @@ function drillIn(json) {
     heading: { focus() {} }, message: {}, results: { append(row) {
       if (row.className.startsWith("server")) rows.push(row.children.map(cell => cell.textContent));
     } } };
+  const anchors = [];
   const document = { getElementById: id => nodes[id], querySelectorAll: () => [],
-    createElement: () => ({ dataset: {}, children: [], prepend() {}, append(...items) { this.children.push(...items); } }) };
+    createElement(tag) {
+      const node = { dataset: {}, children: [], prepend() {}, append(...items) { this.children.push(...items); } };
+      if (tag === "a") anchors.push(node);
+      return node;
+    } };
   new Function("document", "location", "fetch", "addEventListener", MAP_JS)(
     document, location, path => ({ ok: true, json: () => json(path) }), (name, fn) => { events[name] = fn; });
   const render = async page => {
+    anchors.length = 0;
     rows.length = 0;
     location.hash = link.hash + "&page=" + page;
     await events.hashchange();
+    for (const anchor of anchors) checkMapLink(anchor.textContent, anchor.href);
     return rows.slice();
   };
   render.message = nodes.message;
