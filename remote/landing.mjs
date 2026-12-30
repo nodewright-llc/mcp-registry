@@ -98,23 +98,47 @@ function landingHtml({ endpoint, version }) {
 <meta name="twitter:description" content="Finds MCP servers from the official registry and shows whether they are reachable. Look at live status without installing.">
 <meta name="twitter:image" content="https://nodewright.com/og/nodewright-og.png">
 <style>
-:root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
-body{max-width:46rem;margin:2rem auto;padding:0 1rem}
-code,pre{font-family:ui-monospace,monospace;font-size:.9em}
-pre{padding:.75rem;overflow-x:auto;border:1px solid #8884;border-radius:6px}
+:root{color-scheme:dark;--line:#293343;--soft:#a2b0c4;--mint:#72efc5}
+body{font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:60rem;margin:0 auto;padding:1rem}
+body.landing{max-width:84rem;background:#090d14;color:#eef3fa;font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+a{color:var(--mint);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.view-tabs{display:flex;align-items:center;gap:20px;border-bottom:1px solid var(--line)}
+.view-tabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);padding:6px 0 8px;margin-bottom:-1px;font-size:13px;text-decoration:none}
+.view-tabs a[aria-current]{color:#eef3fa;border-bottom-color:var(--mint)}
+.view-tabs a:hover{background:none;color:#eef3fa}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.top{border-bottom:1px solid var(--line)}
+.top .view-tabs{border:0}
+@media(max-width:760px){.top{padding-bottom:8px}}
+header{padding:14px 0}
+h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.04em;margin:0}
+h2{font-size:17px;margin:28px 0 8px}
+p{max-width:85ch}
+code,pre{background:#121a26;color:#eef3fa;font:.85rem/1.5 ui-monospace,Menlo,Consolas,monospace}
+pre{padding:.6rem .75rem;overflow-x:auto;border:1px solid var(--line);border-radius:3px}
 .buttons{display:flex;flex-wrap:wrap;gap:.5rem}
-.buttons a{display:inline-block;padding:.5rem .9rem;border-radius:6px;border:1px solid #8888;text-decoration:none;font-weight:600}
+.buttons a,.primary{display:inline-block;padding:9px 14px;border-radius:6px;border:1px solid var(--line);text-decoration:none;font:650 14px/1.4 system-ui}
+.buttons a{background:#121a26;color:#eef3fa}
+.primary{background:var(--mint);color:#06231d}
+.buttons a:hover,.primary:hover{border-color:var(--mint);color:var(--mint)}
+.primary:hover{background:#16342f}
 .lede{font-size:1.15rem;margin:.75rem 0}
 .try{margin:1rem 0 .5rem}
-.primary{display:inline-block;padding:.65rem 1.1rem;border-radius:6px;background:#0b57d0;color:#fff;text-decoration:none;font-weight:600}
-.install{border:1px solid #8884;border-radius:6px;padding:.75rem 1rem;margin:1rem 0}
+.install{border:1px solid var(--line);border-left:2px solid var(--mint);background:#0d131d;border-radius:0;padding:12px 16px;margin:1rem 0}
 .install p{margin:.4rem 0}
-.install code{word-break:break-all}
-@media (prefers-color-scheme:dark){.primary{background:#8ab4f8;color:#121212}}
+.install + p,footer{color:var(--soft)}
+footer{margin-top:3rem;border-top:1px solid var(--line);padding-top:1rem;font-size:.9rem}
 </style>
 </head>
-<body>
-<h1>NodeWright Registry</h1>
+<body class="landing">
+<div class="top">
+<nav class="view-tabs" aria-label="Status views">
+<a href="/status">Status Table</a>
+<a href="/status/map">Ecosystem Map</a>
+</nav>
+</div>
+<header><h1>NodeWright Registry</h1></header>
 <p class="lede">Finds MCP servers from the official registry and shows whether they are reachable.</p>
 <p class="try"><a class="primary" href="https://mcp.nodewright.com/status">Live MCP server status</a></p>
 <p>You can look at the live status page without installing anything. Install options are below if you want to search from an editor.</p>
