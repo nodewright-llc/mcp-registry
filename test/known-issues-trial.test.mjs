@@ -387,6 +387,15 @@ test("CLI reads only external SQLite files and rejects mixed inputs", async () =
   const result = await runTrial(args);
   assert.equal(result.code, 0);
   assert.deepEqual(JSON.parse(result.stdout), entries);
+  const emptyPath = join(dir, "empty.sqlite");
+  const emptyDb = new DatabaseSync(emptyPath);
+  emptyDb.exec(schema);
+  emptyDb.close();
+  const listPath = join(dir, "empty-list.json");
+  writeFileSync(listPath, "[]");
+  const emptyReport = await runTrial(["--sqlite", emptyPath, listPath]);
+  assert.equal(emptyReport.code, 0);
+  assert.deepEqual(JSON.parse(emptyReport.stdout), { matches: [], leads: [] });
   assert.match((await runTrial(["--sqlite", "package.json"])).stderr, /outside the repository/);
   assert.equal((await runTrial([...args, "--seed", seedPath])).code, 1);
   assert.equal((await runTrial(["--seed", seedPath, ...args])).code, 1);

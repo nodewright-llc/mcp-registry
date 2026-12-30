@@ -25,6 +25,9 @@ export async function runTrial(args = [], { seedFile = process.env.KNOWN_ISSUES_
       const db = new DatabaseSync(path, { readOnly: true });
       try {
         const result = await loadKnownIssuesFromD1(db);
+        if (result.available && result.entries.length === 0 && file) {
+          return { code: 0, stdout: JSON.stringify({ matches: [], leads: [] }) + "\n", stderr: "" };
+        }
         if (!result.available) {
           return { code: 0, stdout: JSON.stringify(result) + "\n", stderr: "" };
         }
