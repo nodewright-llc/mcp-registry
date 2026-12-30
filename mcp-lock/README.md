@@ -10,7 +10,7 @@ Live status: https://mcp.nodewright.com/status
 
 ## Quick Start
 
-Requires Node.js 18 or newer.
+Requires Node.js 22.13 or newer.
 
 ```bash
 # Create mcp-lock.json from remote servers in .cursor/mcp.json, .mcp.json,
@@ -94,7 +94,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - run: npx @nodewright/mcp-lock@0.2.0 check --lockfile mcp-lock.json
 ```
 
@@ -106,10 +106,12 @@ Or use the bundled composite action from this repo:
     lockfile: mcp-lock.json
 ```
 
+Requires GitHub Actions runner v2.327.1 or later (`actions/setup-node` v5+ runs on `node24`). GitHub-hosted runners meet this automatically; older self-hosted runners or GitHub Enterprise Server installations may need an upgrade.
+
 Action inputs:
 - `lockfile`: path to your lockfile (default: `mcp-lock.json`)
 - `api-url`: provenance API base URL (default: `https://mcp.nodewright.com`)
-- `node-version`: Node.js version 18 or newer (default: `20`)
+- `node-version`: Node.js version 22.13 or newer (default: `22`)
 - `json`: set to `true` for machine-readable JSON output (default: `false`)
 
 Commit `mcp-lock.json` to your repo so CI checks against the versions you approved.

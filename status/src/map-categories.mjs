@@ -100,10 +100,6 @@ const rules = Object.entries(KEYWORDS).map(([id, words]) => [
   id, words.map(word => ({ token: normalize(word), weight: word.includes(" ") ? 2 : 1 })),
 ]);
 
-export function categoryById(id) {
-  return CATEGORY_BY_ID.get(id) ?? CATEGORY_BY_ID.get("other");
-}
-
 export function classifyServer(server) {
   // The community registry prefix says nothing about the product.
   const name = String(server?.name ?? "").replace(/^io\.github\./i, "");

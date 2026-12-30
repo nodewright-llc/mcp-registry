@@ -10,9 +10,9 @@ inputs:
     required: false
     default: "https://mcp.nodewright.com"
   node-version:
-    description: "Node.js version to use (18+)"
+    description: "Node.js version to use (22.13+)"
     required: false
-    default: "20"
+    default: "22"
   json:
     description: "Emit JSON report output (true or false)"
     required: false
@@ -22,9 +22,10 @@ runs:
   using: "composite"
   steps:
     - name: Setup Node.js
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node-version }}
+        package-manager-cache: false
 
     - name: Run mcp-lock check
       shell: bash

@@ -1,6 +1,6 @@
 // Compare pinned mcp-lock.json entries against live provenance records.
 
-import { normalizeUrl, redactUrl, validatePublicRemoteUrl } from "./discover.mjs";
+import { redactUrl, validatePublicRemoteUrl } from "./discover.mjs";
 
 // Endpoint URLs that come from the API are untrusted. Unsafe ones (credentials,
 // query tokens, sensitive path segments) are redacted before they reach CI logs.
@@ -10,8 +10,7 @@ function safeDisplayUrl(v) {
 }
 
 function normUrl(v) {
-  // When normalizeUrl rejects a URL (for example one with a query string), keep
-  // the original case so case-only path or query changes are not masked.
+  // Keep the original case of path and query so case-only changes are not masked.
   if (typeof v !== "string") return null;
   const trimmed = v.trim();
   try {

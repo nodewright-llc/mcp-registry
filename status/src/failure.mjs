@@ -1,17 +1,6 @@
 // Plain failure reasons derived from the last stored probe columns. No extra
 // D1 fields: last_auth_hint and last_http_status already record the outcome.
 
-export const FAILURE_REASONS = Object.freeze([
-  "SSL expired",
-  "TLS / SSL error",
-  "HTTP 5xx",
-  "Broken OAuth config",
-  "MCP handshake error",
-  "Timeout",
-  "DNS / dead domain",
-  "Connection failed",
-]);
-
 export function failureReason(remote, state = remote?.state) {
   if (!remote) return null;
   const hint = remote.last_auth_hint ?? remote.authHint ?? null;
