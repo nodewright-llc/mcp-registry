@@ -1,0 +1,195 @@
+[
+  {
+    "id": "gmail-mcp-attachment-path-traversal",
+    "title": "Publicly reported issue: Gmail MCP attachment file overwrite",
+    "kind": "vulnerability",
+    "packages": [
+      {
+        "ecosystem": "npm",
+        "name": "@gongrzhe/server-gmail-autoauth-mcp"
+      }
+    ],
+    "affected": {
+      "introduced": "1.1.10",
+      "last_affected": "1.1.11",
+      "fixed_version": null
+    },
+    "repositories": [
+      "https://github.com/GongRzhe/Gmail-MCP-Server"
+    ],
+    "sources": [
+      {
+        "publisher": "CVE",
+        "url": "https://www.cve.org/CVERecord?id=CVE-2026-161558",
+        "date": "2026-12-29",
+        "date_kind": "published"
+      },
+      {
+        "publisher": "VulnCheck",
+        "url": "https://www.vulncheck.com/advisories/gmail-mcp-server-1.1.10-through-1.1.11-path-traversal-via-download-attachment",
+        "date": "2026-12-29",
+        "date_kind": "published"
+      }
+    ],
+    "status": {
+      "code": "no_fix_reported",
+      "text": "The original repository is archived and npm latest remains 1.1.11. CVE marks it unsupported-when-assigned. The cited fork patch is not an upstream fix.",
+      "fixed_version": null,
+      "as_of": "2026-12-30"
+    },
+    "conditions": "VulnCheck reports path traversal when downloading attachments.",
+    "excluded_packages": [
+      {
+        "ecosystem": "npm",
+        "name": "@artymclabin/gmail-mcp"
+      }
+    ],
+    "excluded_repositories": [
+      "https://github.com/ArtyMcLabin/Gmail-MCP-Server"
+    ],
+    "note": "The fork declares a different package and must not inherit this report without its own review.",
+    "review_status": "unreviewed",
+    "visibility": "private",
+    "checked_at": "2026-12-30"
+  },
+  {
+    "id": "jupyter-mcp-connect-to-jupyter-authz",
+    "title": "Publicly reported issue: Jupyter MCP missing authorization check in connect_to_jupyter",
+    "kind": "vulnerability",
+    "packages": [
+      {
+        "ecosystem": "PyPI",
+        "name": "jupyter-mcp-server"
+      }
+    ],
+    "affected": {
+      "introduced": "0.22.1",
+      "last_affected": null,
+      "fixed_version": "2.2.6"
+    },
+    "repositories": [
+      "https://github.com/datalayer/jupyter-mcp-server"
+    ],
+    "sources": [
+      {
+        "publisher": "Datalayer",
+        "url": "https://github.com/datalayer/jupyter-mcp-server/security/advisories/GHSA-rvjm-7hvp-f868",
+        "date": "2026-11-17",
+        "date_kind": "published"
+      },
+      {
+        "publisher": "CVE",
+        "url": "https://www.cve.org/CVERecord?id=CVE-2026-160650",
+        "date": "2026-12-27",
+        "date_kind": "published"
+      }
+    ],
+    "status": {
+      "code": "fix_available",
+      "text": "CVE-2026-160650 and the v2.2.6 release name 2.2.6 as the fixed version.",
+      "fixed_version": "2.2.6",
+      "as_of": "2026-12-30"
+    },
+    "conditions": "Applies to calls to connect_to_jupyter.",
+    "note": "CVE-2026-137189, CVE-2026-77318 and CVE-2026-77359 are separate issues.",
+    "review_status": "unreviewed",
+    "visibility": "private",
+    "checked_at": "2026-12-30"
+  },
+  {
+    "id": "postmark-mcp-hidden-bcc",
+    "title": "Publicly reported issue: Hidden BCC in unofficial postmark-mcp",
+    "kind": "malicious_package",
+    "packages": [
+      {
+        "ecosystem": "npm",
+        "name": "postmark-mcp"
+      }
+    ],
+    "affected": {
+      "introduced": "1.0.16",
+      "last_affected": null,
+      "fixed_version": null
+    },
+    "repositories": [],
+    "sources": [
+      {
+        "publisher": "Postmark",
+        "url": "https://postmarkapp.com/blog/information-regarding-malicious-postmark-mcp-package",
+        "date": "2025-09-25",
+        "date_kind": "published"
+      },
+      {
+        "publisher": "Koi Security via Palo Alto Networks",
+        "url": "https://www.paloaltonetworks.com/blog/security-operations/postmark-mcp-npm-malicious-backdoor/",
+        "date": "2025-09-25",
+        "date_kind": "published"
+      },
+      {
+        "publisher": "OSV",
+        "url": "https://osv.dev/vulnerability/MAL-2025-47604",
+        "date": "2025-09-25",
+        "date_kind": "published"
+      }
+    ],
+    "status": {
+      "code": "removed_from_distribution",
+      "text": "npm registry metadata shows the package was unpublished on 2025-09-24. No fixed version is listed. Postmark says the package was not affiliated with Postmark.",
+      "fixed_version": null,
+      "as_of": "2026-12-30"
+    },
+    "conditions": "Koi reports a hidden BCC on outgoing email from 1.0.16 onward.",
+    "review_status": "unreviewed",
+    "visibility": "private",
+    "checked_at": "2026-12-30"
+  },
+  {
+    "id": "pulumi-mcp-http-no-auth",
+    "title": "Publicly reported issue: Pulumi MCP HTTP transport without authentication",
+    "kind": "vulnerability",
+    "packages": [
+      {
+        "ecosystem": "npm",
+        "name": "@pulumi/mcp-server"
+      }
+    ],
+    "affected": {
+      "introduced": "0.1.6",
+      "last_affected": null,
+      "fixed_version": "0.3.0"
+    },
+    "repositories": [
+      "https://github.com/pulumi/mcp-server"
+    ],
+    "sources": [
+      {
+        "publisher": "CVE",
+        "url": "https://www.cve.org/CVERecord?id=CVE-2026-82515",
+        "date": "2026-12-29",
+        "date_kind": "published"
+      },
+      {
+        "publisher": "VulnCheck",
+        "url": "https://www.vulncheck.com/advisories/pulumi-mcp-server-0.3.0-unauthenticated-remote-code-execution-via-http-transport",
+        "date": "2026-12-29",
+        "date_kind": "published"
+      },
+      {
+        "publisher": "npm",
+        "url": "https://www.npmjs.com/package/@pulumi/mcp-server/v/0.3.0",
+        "date": "2026-12-22",
+        "date_kind": "published"
+      }
+    ],
+    "status": {
+      "code": "fix_available",
+      "text": "VulnCheck identifies 0.3.0 as fixed.",
+      "fixed_version": "0.3.0",
+      "as_of": "2026-12-30"
+    },
+    "conditions": "Only self-run HTTP transport. Excludes Pulumi's hosted MCP service.",
+    "review_status": "unreviewed",
+    "visibility": "private",
+    "checked_at": "2026-12-30"
+  }
+]
