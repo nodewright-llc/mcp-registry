@@ -196,6 +196,17 @@ export function applyOutcome(remote, result, { now, rng = Math.random } = {}) {
       break;
   }
 
+  // The handshake reached the server. Keep that record and back off further probes.
+  if (result?.toolListRateLimit && kind !== "rate_limited" && kind !== "blocked") {
+    const limited = applyOutcome(
+      remote,
+      { httpStatus: 429, retryAfterSeconds: result.toolListRateLimit.retryAfterSeconds },
+      { now: nowMs, rng },
+    ).update;
+    u.backoff_until = limited.backoff_until;
+    if (u.next_check_at < limited.next_check_at) u.next_check_at = limited.next_check_at;
+  }
+
   if (u.state !== prev) u.last_state_change_at = at;
   if (check) {
     check = {
