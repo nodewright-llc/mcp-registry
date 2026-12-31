@@ -72,7 +72,7 @@ export function smitheryResponse(request) {
   return new Response(request.method === "HEAD" ? null : js ? smitheryScript : page, {
     headers: {
       "content-type": (js ? "text/javascript" : "text/html") + "; charset=utf-8",
-      "content-security-policy": "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'unsafe-inline'; connect-src https://mcp.nodewright.com https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://mcp.nodewright.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",

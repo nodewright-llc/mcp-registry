@@ -5,13 +5,12 @@ import { handleMcpHttp } from "../remote/http.mjs";
 import { smitheryResponse } from "../remote/smithery-page.mjs";
 
 const origin = "https://mcp.nodewright.com";
-const script = "https://static.cloudflareinsights.com";
-const connect = "https://cloudflareinsights.com";
+const script = "https://static.cloudflareinsights.com/beacon.min.js/";
 const rum = "https://mcp.nodewright.com/cdn-cgi/rum";
 
 for (const [path, respond, scripts, connections] of [
-  ["/claude", claudeStartResponse, [script], [connect, rum]],
-  ["/smithery", smitheryResponse, ["'self'", script], [origin, connect]],
+  ["/claude", claudeStartResponse, [script], [rum]],
+  ["/smithery", smitheryResponse, ["'self'"], [origin]],
 ]) {
   test(`${path} CSP allows only the expected sources for each directive`, () => {
     const response = respond(new Request(origin + path));
@@ -23,6 +22,7 @@ for (const [path, respond, scripts, connections] of [
       assert.equal(token.includes("*"), false, token);
       assert.doesNotMatch(token, /^[a-z][a-z0-9+.-]*:$/i);
     }
+    if (path === "/smithery") assert.doesNotMatch(csp, /cloudflareinsights/i);
     assert.deepEqual(directives, [
       ["default-src", "'none'"],
       ["script-src", ...scripts],
@@ -43,6 +43,7 @@ for (const method of ["GET", "HEAD"]) {
     const response = await handleMcpHttp(request);
     assert.equal(response.status, 204);
     assert.equal(response.body, null);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=86400");
   });
 }
 

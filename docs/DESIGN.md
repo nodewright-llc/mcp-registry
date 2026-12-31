@@ -36,7 +36,7 @@ Tracked servers live in `status/tracked.json` and D1. The probe cron runs every 
 
 For streamable HTTP, the checker tries MCP `2026-07-28` (`server/discover`, then `tools/list`), then falls back to `initialize` with `2025-06-18`. It stores SHA-256 hashes of tool fields, not description text. Public feeds at `/status/feeds/changes.json`, `.atom`, and `.rss` carry hashes, tool names, change type, changed field names, and timestamps. Feeds also include newly required input names and changes to safety labels. Those labels are the server's own claims. Feeds are signed with Ed25519 when the Worker secret `FEED_SIGNING_PRIVATE_KEY` is set. Without that secret, the signature header is `unsigned`.
 
-Status pages are plain HTML strings. Every registry value is escaped. JSON-LD escapes `<`. Pages are cached. There are no cookies and no tracking scripts.
+Status pages are plain HTML strings. Every registry value is escaped. JSON-LD escapes `<`. Pages are cached. There are no cookies. Cloudflare Web Analytics (cookieless) counts page visits on the public status pages and /claude. It does not run on /smithery.
 
 ## Key tradeoffs
 

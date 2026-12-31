@@ -14,7 +14,7 @@ test("Claude setup page includes connector, prompts, limits and status", async (
   assert.equal(response.headers.get("cache-control"), "public, max-age=3600");
   assert.equal(
     response.headers.get("content-security-policy"),
-    "default-src 'none'; script-src https://static.cloudflareinsights.com; style-src 'unsafe-inline'; connect-src https://cloudflareinsights.com https://mcp.nodewright.com/cdn-cgi/rum; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "default-src 'none'; script-src https://static.cloudflareinsights.com/beacon.min.js/; style-src 'unsafe-inline'; connect-src https://mcp.nodewright.com/cdn-cgi/rum; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   );
   assert.equal(response.headers.get("x-content-type-options"), "nosniff");
   const html = await response.text();
