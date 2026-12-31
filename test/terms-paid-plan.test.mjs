@@ -88,7 +88,7 @@ test("paid plan terms contain only the intended text", () => {
     paidSection().html.trim(),
     [
       '<h2 id="paid">Paid plan</h2>',
-      "<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are not sending yet. This plan is for business use. Buyers must be 18 or older and authorized to buy for their organization.</p>",
+      "<p>Team Drift Alerts early access costs $49 per month, starting at checkout. Alerts are sending now. This plan is for business use. Buyers must be 18 or older and authorized to buy for their organization.</p>",
       "<p>The subscription renews monthly until canceled. You can cancel anytime. Canceling stops the next charge. To cancel or ask for a refund, email " + MAIL + ". You can also cancel in the " + PORTAL + ".</p>",
       "<p>" + CAP + "</p>",
       "<p>" + LAW + "</p>",

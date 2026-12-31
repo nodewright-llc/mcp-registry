@@ -58,15 +58,15 @@ test("primary CTA is the exact live Stripe payment link with $49/month", () => {
   assert.match(sec, /month/);
 });
 
-test("copy near the button says early access, alerts rolling out, cancel anytime, and the limits", () => {
+test("copy near the button says early access, alerts are sending, cancel anytime, and the limits", () => {
   const sec = section(renderOverview({ servers: [srv(1)], nowMs: NOW }).html);
   const cta = sec.slice(sec.indexOf('class="drift-cta"'));
   assert.match(cta, /early-access subscription/i);
-  assert.match(cta, /alerts are rolling out/i);
+  assert.match(cta, /alerts are sending now/i);
   assert.match(cta, /cancel anytime/i);
   assert.match(cta, /billing starts today at \$49 a month/i);
-  assert.match(cta, /not sending yet/i);
-  assert.match(cta, /only public servers with no sign-in/i);
+  assert.doesNotMatch(cta, /not sending yet/i);
+  assert.match(cta, /we only read tools that need no sign-in/i);
   assert.ok(cta.indexOf("Billing starts today") < cta.indexOf("drift-buy"), "billing disclosure comes before the checkout button");
   assert.match(sec, /Limit:/);
   assert.doesNotMatch(sec, /billing starts when alerts launch|founding|refundable/i, "no stale mockup billing promise");
@@ -225,7 +225,7 @@ test("terms page describes the paid plan, and both checkout buttons link to that
   const paid = terms.slice(start, next < 0 ? terms.indexOf("<footer", start) : next);
   assert.match(paid, /\$49 per month/);
   assert.match(paid, /starting at checkout/i);
-  assert.match(paid, /alerts are not sending yet/i);
+  assert.match(paid, /alerts are sending now/i);
   assert.match(paid, /cancel anytime/i);
   assert.match(paid, /To cancel or ask for a refund, email <a href="mailto:support@nodewright.com">support@nodewright.com<\/a>/);
   assert.doesNotMatch(paid, /\u2013|\u2014|&ndash;|&mdash;|full refund|guarantee/i);
