@@ -56,7 +56,7 @@ td:nth-child(3):before{content:"Confidence"}td:nth-child(4):before{content:"Stat
 <textarea id="output" autocomplete="off" spellcheck="false" readonly></textarea>
 <button id="copy" disabled>Copy config</button></div>
 </div>
-<p>Smithery keys are also removed from unmatched Smithery entries. Their URLs stay as pasted, including any key in the URL. Review headers and environment variables before connecting to a new host.</p>
+<p>Smithery keys are also removed from unmatched Smithery entries. Their URLs stay as pasted, including any key in the URL. Review headers and environment variables before connecting to a new host. pnpm dlx, yarn dlx, cmd /c and mcp-remote commands aren't recognized yet and stay as pasted.</p>
 <section id="report" hidden><h2>Changes</h2>
 <small>Status is the latest NodeWright check for the matched server. High confidence means the smithery.ai page for that slug lists the same vendor URL. Medium means the match uses the vendor name or a guessed spelling, or the smithery.ai page lists a different URL.</small>
 <table><colgroup><col style="width:24%"><col style="width:22%"><col style="width:9%"><col style="width:9%"><col style="width:8%"><col></colgroup><thead><tr><th>Old reference</th><th>New URL</th><th>Confidence</th><th>Status</th><th>Official</th><th>Why</th></tr></thead>
@@ -66,6 +66,7 @@ td:nth-child(3):before{content:"Confidence"}td:nth-child(4):before{content:"Stat
 export function smitheryResponse(request) {
   if (request.method !== "GET" && request.method !== "HEAD") return;
   const path = new URL(request.url).pathname;
+  if (path === "/smithery/") return Response.redirect(new URL("/smithery", request.url), 301);
   if (path !== "/smithery" && path !== "/smithery.js") return;
   const js = path === "/smithery.js";
   return new Response(request.method === "HEAD" ? null : js ? smitheryScript : page, {

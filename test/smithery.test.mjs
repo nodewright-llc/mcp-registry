@@ -347,7 +347,13 @@ test("the page separates a failed status lookup from a server that is not tracke
   assert.deepEqual(await statuses(() => new Response("{}", { status: 503 })), none);
   assert.deepEqual(await statuses(() => new Response("oops")), none);
   assert.deepEqual(await statuses(() => Response.json({})), none);
-  assert.deepEqual(await statuses(() => Response.json({ servers: [{ name: "com.stripe/mcp", status: "up" }] })), ["up", "Not tracked"]);
+  assert.deepEqual(await statuses(() => Response.json({ servers: [{ name: "com.stripe/mcp", status: "up" }] })), ["Reachable", "Not tracked"]);
+  for (const [status, auth_mode, label] of [
+    ["up", "oauth", "Reachable (sign-in required)"], ["up", "auth_required", "Reachable (sign-in required)"],
+    ["degraded", "oauth", "Degraded"], ["down", null, "Not reachable"], ["unknown", null, "Unknown"],
+  ]) {
+    assert.deepEqual(await statuses(() => Response.json({ servers: [{ name: "com.stripe/mcp", status, auth_mode }] })), [label, "Not tracked"]);
+  }
   const { rows } = await (await openPage(() => Response.json({ servers: [] }))).convert(config);
   assert.equal(rows[0][0], "https://stripe.run.tools (Headers with keys removed. Review before connecting.)");
   assert.equal(rows[1][0], "https://exa.run.tools (Smithery key removed)");
@@ -379,5 +385,58 @@ test("the page never writes HTML, and its headers stay locked down", async () =>
     assert.deepEqual(csp["form-action"], ["'none'"]);
     assert.equal(Object.keys(csp).some(name => /^(script-src-|img-src|frame-src|worker-src)/.test(name)), false);
     assert.equal(headers.get("x-content-type-options"), "nosniff");
+  }
+});
+
+test("only the executed package counts as Smithery", () => {
+  for (const args of [
+    ["-y", "other-server", "--label", "@smithery/cli", "run", "stripe"],
+    ["--unknown", "@smithery/cli", "run", "stripe"],
+    ["-p", "other-server", "@smithery/cli", "run", "stripe"],
+    ["--package=other-server", "@smithery/cli", "run", "stripe"],
+    ["--package", "@smithery/cli", "other-server", "run", "stripe"],
+    ["-p", "@smithery/cli", "run", "stripe"],
+  ]) {
+    const config = JSON.stringify({ mcpServers: { a: { command: "npx", args } } }, null, 2);
+    const { changes, fixed } = matchSmithery({ config }, smitheryMap, true);
+    assert.deepEqual(changes, []);
+    assert.equal(fixed, config);
+  }
+  for (const prefix of [["--yes", "@smithery/cli"], ["-p", "@smithery/cli", "smithery"],
+    ["--package", "@smithery/cli@latest", "smithery"], ["--package=@smithery/cli", "smithery"]]) {
+    const { entry } = run([], { args: [...prefix, "run", "stripe"] });
+    assert.equal(entry.url, "https://mcp.stripe.com");
+  }
+});
+
+test("client -keep survives while separate and attached keys are removed", () => {
+  const args = ["run", "ziggle", "--client", "-keep"];
+  const plain = run(args);
+  assert.ok(!plain.change.keyRemoved);
+  assert.deepEqual(plain.entry.args.slice(2), args);
+  for (const key of [["-k", "quibble"], ["-kquibble"], ["-k=quibble"]]) {
+    const { change, entry, text } = run([...args, ...key]);
+    assert.equal(change.keyRemoved, true);
+    assert.deepEqual(entry.args, plain.entry.args);
+    assert.doesNotMatch(text, /quibble/);
+  }
+});
+
+test("long and dotted slug parts stay out of CLI and URL reports", () => {
+  for (const part of ["z-".repeat(32) + "z", "zig.zag.zug"]) {
+    for (const slug of [part, "stripe/" + part, part + "/stripe"]) {
+      for (const change of [run(["run", slug]).change, one("https://server.smithery.ai/" + slug)]) {
+        assert.equal(change.result, "no_match");
+        assert.ok(!change.old.includes(part));
+      }
+    }
+  }
+});
+
+test("the trailing slash redirects to /smithery", () => {
+  for (const method of ["GET", "HEAD"]) {
+    const response = smitheryResponse(new Request("https://example.test/smithery/", { method }));
+    assert.equal(response.status, 301);
+    assert.equal(response.headers.get("location"), "https://example.test/smithery");
   }
 });

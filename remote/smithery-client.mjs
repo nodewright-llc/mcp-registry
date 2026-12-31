@@ -1,7 +1,14 @@
 import { smitheryMap } from "../lib/smithery-map.mjs";
 import { matchSmithery } from "../lib/smithery.mjs";
+import { STATE_LABEL } from "../status/src/state.mjs";
 
-function start(match, catalog) {
+function start(match, catalog, labels) {
+  function statusLabel(server) {
+    if (typeof server?.status !== "string") return "Not tracked";
+    if (server.status === "up" && ["oauth", "auth_required"].includes(server.auth_mode)) return "Reachable (sign-in required)";
+    return Object.hasOwn(labels, server.status) ? labels[server.status] : labels.unknown;
+  }
+
   const byId = id => document.getElementById(id);
   const input = byId("input");
   const output = byId("output");
@@ -30,7 +37,7 @@ function start(match, catalog) {
     for (const { change, status, official } of matched) {
       const s = found?.get(change.name);
       status.textContent = !found || !asked.has(change.name) ? "Status unavailable" :
-        typeof s?.status === "string" ? s.status : "Not tracked";
+        statusLabel(s);
       if (s && s.official === true) official.textContent = "Yes";
     }
   }
@@ -93,4 +100,4 @@ function start(match, catalog) {
 // Wrangler can insert esbuild name annotations into serialized functions.
 // The browser only needs the function value, not its debugging name.
 export const smitheryScript = `const __name = fn => fn;
-(${start})(${matchSmithery}, ${JSON.stringify(smitheryMap)});`;
+(${start})(${matchSmithery}, ${JSON.stringify(smitheryMap)}, ${JSON.stringify(STATE_LABEL)});`;
