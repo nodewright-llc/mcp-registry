@@ -93,6 +93,7 @@ function paidSession({ id = "cs_test_12345678", created = Math.floor(T0 / 1000),
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    customer_details: { email: "payer@example.com" },
     livemode: true,
     created,
     customer: "cus_1",
@@ -110,7 +111,7 @@ function form(path, fields, headers = {}) {
 }
 
 async function claim(d, session = paidSession(), nowMs = T0) {
-  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, { now: () => nowMs, fetch: stripeFetch(session) });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, { now: () => nowMs, fetch: stripeFetch(session) });
   let res = post;
   if (post.status === 303 && post.headers.get("location")) {
     const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
@@ -235,10 +236,10 @@ test("claim rejects unpaid, other-product, and expired sessions, and cross-site 
   assert.equal((await claim(d, unpaid)).res.status, 400);
   assert.equal((await claim(d, paidSession({ price: "price_other" }))).res.status, 400);
   assert.equal((await claim(d, paidSession({ created: Math.floor((T0 - 2 * DAY) / 1000) }))).res.status, 400);
-  const cross = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }, { origin: "https://evil.example" }), env(d), {}, { now: () => T0, fetch: stripeFetch(paidSession()) });
+  const cross = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }, { origin: "https://evil.example" }), env(d), {}, { now: () => T0, fetch: stripeFetch(paidSession()) });
   assert.equal(cross.status, 403);
   assert.equal(teams(d).length, 0);
-  const noKey = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d, { STRIPE_ALERTS_API_KEY: "" }), {}, { now: () => T0 });
+  const noKey = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }), env(d, { STRIPE_ALERTS_API_KEY: "" }), {}, { now: () => T0 });
   assert.equal(noKey.status, 503);
 });
 

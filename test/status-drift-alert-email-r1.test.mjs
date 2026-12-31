@@ -91,6 +91,7 @@ function paidSession(extra = {}) {
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    customer_details: { email: "payer@example.com" },
     livemode: true,
     created: Math.floor(T0 / 1000),
     customer: "cus_r1_1",
@@ -309,7 +310,7 @@ test("r1-4: RFC 8058 cross-origin POST with ?token= unsubscribes, GET stays read
 // --- R1-5: Email confirmation link (2-step GET->POST, max 3/day, gated by ALERTS_SENDING, no self-confirm, reset on change) ---
 test("r1-5: email destination requires 2-step confirmation link, max 3/day, gated by ALERTS_SENDING, no self-confirm", { skip }, async () => {
   const d = db();
-  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_live_r1test123456" }), env(d), {}, { now: () => T0, fetch: stripeFetch() });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_live_r1test123456", email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch() });
   const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
   const claimed = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/claimed", { headers: { cookie } }), env(d), {}, { now: () => T0 });
   const manage = (await claimed.text()).match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1];
@@ -375,16 +376,16 @@ test("r1-shiftleft: cross-session and cross-team claim cookie replay are rejecte
   const s1 = paidSession({ id: "cs_live_sess1aaaaaaa", subscription: { ...paidSession().subscription, id: "sub_r1_s1" } });
   const s2 = paidSession({ id: "cs_live_sess2bbbbbbb", subscription: { ...paidSession().subscription, id: "sub_r1_s2" } });
 
-  const p1 = await handleStatusRequest(form("/status/alerts/claim", { session_id: s1.id }), env(d), {}, { now: () => T0, fetch: stripeFetch(s1) });
+  const p1 = await handleStatusRequest(form("/status/alerts/claim", { session_id: s1.id, email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch(s1) });
   assert.equal(p1.status, 303);
   const cookie1 = (p1.headers.get("set-cookie") ?? "").split(";")[0];
 
-  const p2 = await handleStatusRequest(form("/status/alerts/claim", { session_id: s2.id }), env(d), {}, { now: () => T0, fetch: stripeFetch(s2) });
+  const p2 = await handleStatusRequest(form("/status/alerts/claim", { session_id: s2.id, email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch(s2) });
   assert.equal(p2.status, 303);
 
   // Cross-team replay: presenting team 1's cookie while re-POSTing team 2's session_id must return 409
   const crossTeam = await handleStatusRequest(
-    form("/status/alerts/claim", { session_id: s2.id }, { cookie: cookie1 }),
+    form("/status/alerts/claim", { session_id: s2.id, email: "payer@example.com" }, { cookie: cookie1 }),
     env(d),
     {},
     { now: () => T0, fetch: stripeFetch(s2) },
@@ -398,7 +399,7 @@ test("r1-shiftleft: cross-session and cross-team claim cookie replay are rejecte
   assert.equal(crossSessGet.status, 400, "GET /claimed must verify receipt.sessionId matches team.stripe_checkout_session_id");
   const s1Alt = paidSession({ id: "cs_live_other9999999", subscription: { ...paidSession().subscription, id: "sub_r1_s1" } });
   const crossSessPost = await handleStatusRequest(
-    form("/status/alerts/claim", { session_id: s1Alt.id }, { cookie: cookie1 }),
+    form("/status/alerts/claim", { session_id: s1Alt.id, email: "payer@example.com" }, { cookie: cookie1 }),
     env(d),
     {},
     { now: () => T0, fetch: stripeFetch(s1Alt) },

@@ -67,6 +67,7 @@ function paidSession(extra = {}) {
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    customer_details: { email: "payer@example.com" },
     livemode: true,
     created: Math.floor(T0 / 1000),
     customer: "cus_1",
@@ -85,7 +86,7 @@ function form(path, fields, headers = { origin: ORIGIN }) {
 }
 
 async function claim(d, session = paidSession(), extraEnv = {}) {
-  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
   let res = post;
   if (post.status === 303 && post.headers.get("location")) {
     const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
@@ -99,7 +100,7 @@ test("1: private pages send Referrer-Policy same-origin, and Origin null is reje
   const d = db();
   const res = await handleStatusRequest(new Request(ORIGIN + "/status/alerts"), env(d), {}, { now: () => T0 });
   assert.equal(res.headers.get("referrer-policy"), "same-origin");
-  const nul = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }, { origin: "null" }), env(d), {}, { now: () => T0, fetch: async () => Response.json(paidSession()) });
+  const nul = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }, { origin: "null" }), env(d), {}, { now: () => T0, fetch: async () => Response.json(paidSession()) });
   assert.equal(nul.status, 403);
   const ok = await claim(d);
   assert.equal(ok.res.status, 200);
@@ -116,7 +117,7 @@ test("2: Stripe errors and malformed responses during claim return 503 and creat
   for (const handler of cases) {
     const d = db();
     const session = paidSession();
-    const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+    const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, {
       now: () => T0,
       fetch: async (url, init) => String(url).includes("/subscriptions/") ? handler(url, init) : Response.json(session),
     });
@@ -140,7 +141,7 @@ test("2: stripeGet aborts a hung Stripe request", { skip }, async () => {
   const keepAlive = setInterval(() => {}, 1000);
   let res;
   try {
-    res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
+    res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
   } finally {
     clearInterval(keepAlive);
   }
@@ -153,7 +154,7 @@ test("2: stripeGet aborts a hung Stripe request", { skip }, async () => {
 test("2: Stripe 404 during claim refuses the claim", { skip }, async () => {
   const d = db();
   const session = paidSession();
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, {
     now: () => T0,
     fetch: async (url) => String(url).includes("/subscriptions/") ? new Response("missing", { status: 404 }) : Response.json(session),
   });
@@ -282,9 +283,9 @@ test("10: landing token input is type=password", { skip }, async () => {
 
 test("11: claim returns 503 when secrets are missing or Stripe fails", { skip }, async () => {
   const d = db();
-  const noKey = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d, { STRIPE_ALERTS_API_KEY: "" }), {}, { now: () => T0 });
+  const noKey = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }), env(d, { STRIPE_ALERTS_API_KEY: "" }), {}, { now: () => T0 });
   assert.equal(noKey.status, 503);
-  const down = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: async () => new Response("no", { status: 502 }) });
+  const down = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: async () => new Response("no", { status: 502 }) });
   assert.equal(down.status, 503);
 });
 
@@ -322,7 +323,7 @@ test("r2 2: claim requires the current subscription to have the Drift Alerts pri
   assert.equal(res.res.status, 400);
   assert.equal(res.manage, undefined);
   assert.equal(teams(d).length, 0);
-  const missing = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, {
+  const missing = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }), env(d), {}, {
     now: () => T0,
     fetch: async (url) => String(url).includes("/subscriptions/") ? new Response("missing", { status: 404 }) : Response.json(paidSession({ subscription: "sub_1" })),
   });
@@ -398,7 +399,7 @@ function r5Fetch(state, hook = async () => {}) {
 }
 
 async function r5Claim(d, fetchImpl) {
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: "cs_test_12345678", email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: fetchImpl });
   const html = await res.text();
   return { status: res.status, manage: html.match(/<code>([A-Za-z0-9_-]{40,50})<\/code>/)?.[1] };
 }
@@ -511,18 +512,28 @@ test("r5: daily reconcile cancels a non-entitled team and skips teams on a Strip
   assert.deepEqual(after[2], before[2]);
 });
 
-test("r5: daily reconcile checks at most 100 active teams", { skip }, async () => {
-  const { reconcileAlertTeams } = await import("../status/src/alerts-setup.mjs");
+test("r5: daily reconcile caps one run and covers every team over consecutive days", { skip }, async () => {
+  const { reconcileAlertTeams, RECONCILE_MAX_TEAMS } = await import("../status/src/alerts-setup.mjs");
+  const run = async (d, nowMs) => {
+    const seen = [];
+    await reconcileAlertTeams(env(d), nowMs, async (url) => {
+      const id = decodeURIComponent(String(url).split("/subscriptions/")[1]);
+      seen.push(id);
+      return Response.json({ ...paidSession().subscription, id });
+    });
+    return seen;
+  };
+  const small = db();
+  for (let i = 0; i < 150; i++) seed(small, "sub_small_" + i);
+  assert.equal(new Set(await run(small, T0)).size, 150, "every team is checked daily below the cap");
+
   const d = db();
-  for (let i = 0; i < 101; i++) seed(d, "sub_many_" + i);
-  let calls = 0;
-  await reconcileAlertTeams(env(d), T0, async (url) => {
-    calls++;
-    const id = decodeURIComponent(String(url).split("/subscriptions/")[1]);
-    return Response.json({ ...paidSession().subscription, id });
-  });
-  assert.equal(calls, 100);
-  assert.equal(teams(d).length, 101);
+  const total = RECONCILE_MAX_TEAMS + 25;
+  for (let i = 0; i < total; i++) seed(d, "sub_many_" + i);
+  const days = [await run(d, T0), await run(d, T0 + DAY)];
+  for (const seen of days) assert.ok(seen.length <= RECONCILE_MAX_TEAMS);
+  assert.equal(new Set(days.flat()).size, total);
+  assert.equal(teams(d).length, total);
 });
 
 async function r6Reconcile(d, respond) {
@@ -592,7 +603,7 @@ test("r7: a temporarily past_due subscription removes the unclaimed team, and a 
   const d = db();
   const session = paidSession();
   let calls = 0;
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, {
     now: () => T0,
     fetch: async (url) => {
       if (String(url).includes("/checkout/sessions/")) return Response.json(session);
@@ -692,7 +703,7 @@ test("r7: claimed team stores the time of the re-fetch", { skip }, async () => {
   let clock = T0;
   let calls = 0;
   const session = paidSession();
-  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, {
+  const res = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, {
     now: () => clock,
     fetch: r5Fetch({ sub: session.subscription }, async () => {
       calls++;

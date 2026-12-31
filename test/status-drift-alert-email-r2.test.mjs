@@ -108,6 +108,7 @@ function paidSession() {
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    customer_details: { email: "payer@example.com" },
     livemode: true,
     created: Math.floor(T0 / 1000),
     customer: "cus_r2_1",
@@ -125,7 +126,7 @@ function paidSession() {
 const stripeFetch = async (url) => Response.json(String(url).includes("/subscriptions/") ? paidSession().subscription : paidSession());
 
 async function claimedManageToken(d) {
-  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: paidSession().id }), env(d), {}, { now: () => T0, fetch: stripeFetch });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: paidSession().id, email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch });
   const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
   const claimed = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/claimed", { headers: { cookie } }), env(d), {}, { now: () => T0 });
   const html = await claimed.text();

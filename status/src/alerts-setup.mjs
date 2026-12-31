@@ -26,6 +26,13 @@ const CLAIM_COOKIE_NAME = "nw_alerts_claim";
 const CLAIM_COOKIE_MAX_AGE_S = 600;
 const MAX_CONFIRM_EMAILS_PER_DAY = 3;
 const CONFIRM_TTL_MS = 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+// Teams re-read from Stripe per daily run. Keeps the cron inside its
+// subrequest budget; larger lists rotate by day (see reconcileAlertTeams).
+export const RECONCILE_MAX_TEAMS = 300;
+// Refunds of a charge made this long before the current period do not count
+// against the current period.
+const REFUND_PERIOD_SLACK_S = 3600;
 
 const te = new TextEncoder();
 const iso = (ms) => new Date(ms).toISOString();
@@ -59,9 +66,11 @@ async function hmacHex(secret, text) {
   return hex(await webcrypto.subtle.sign("HMAC", key, te.encode(text)));
 }
 
-// Verifies a Stripe-Signature header against the raw body.
-export async function verifyStripeSignature(rawBody, header, secret, nowMs, toleranceS = STRIPE_TOLERANCE_S) {
-  if (typeof secret !== "string" || secret.length < 8 || typeof header !== "string") return false;
+// Parses a Stripe-Signature header. Returns null when it is malformed or its
+// timestamp is outside the tolerance, so such a request can be refused before
+// its body is read.
+function parseStripeSignature(header, nowMs, toleranceS) {
+  if (typeof header !== "string") return null;
   let t = null;
   const v1 = [];
   for (const part of header.split(",")) {
@@ -72,10 +81,18 @@ export async function verifyStripeSignature(rawBody, header, secret, nowMs, tole
     if (k === "t") t = v;
     else if (k === "v1") v1.push(v);
   }
-  if (!t || !/^\d+$/.test(t) || !v1.length) return false;
-  if (!(Math.abs(nowMs / 1000 - Number(t)) <= toleranceS)) return false;
-  const expected = await hmacHex(secret, t + "." + rawBody);
-  return v1.some((sig) => timingSafeEqualHex(sig.toLowerCase(), expected));
+  if (!t || !/^\d+$/.test(t) || !v1.length) return null;
+  if (!(Math.abs(nowMs / 1000 - Number(t)) <= toleranceS)) return null;
+  return { t, v1 };
+}
+
+// Verifies a Stripe-Signature header against the raw body.
+export async function verifyStripeSignature(rawBody, header, secret, nowMs, toleranceS = STRIPE_TOLERANCE_S) {
+  if (typeof secret !== "string" || secret.length < 8) return false;
+  const parsed = parseStripeSignature(header, nowMs, toleranceS);
+  if (!parsed) return false;
+  const expected = await hmacHex(secret, parsed.t + "." + rawBody);
+  return parsed.v1.some((sig) => timingSafeEqualHex(sig.toLowerCase(), expected));
 }
 
 export function esc(value) {
@@ -195,13 +212,52 @@ async function setupReady(db) {
 
 const idOf = (v) => (typeof v === "string" ? v : v && typeof v.id === "string" ? v.id : null);
 
-function subscriptionMatches(sub) {
+// The Drift Alerts item. Quantity 0 bills nothing, so it does not count. A
+// quantity above 1 still gives one team.
+function driftAlertsItem(sub) {
   const items = sub?.items?.data;
-  if (!Array.isArray(items)) return false;
-  return items.some((it) => {
-    const price = it?.price;
-    return price?.id === DRIFT_ALERTS_PRICE_ID;
-  });
+  if (!Array.isArray(items)) return null;
+  return items.find((it) => it?.price?.id === DRIFT_ALERTS_PRICE_ID && it.quantity !== 0) ?? null;
+}
+
+function subscriptionMatches(sub) {
+  return driftAlertsItem(sub) !== null;
+}
+
+// While collection is paused Stripe takes no payment, but the status can stay active.
+const collectionPaused = (sub) => Boolean(sub?.pause_collection);
+
+// Start of the current billing period in unix seconds, or 0 when unknown.
+// Newer Stripe API versions put it on the item, older ones on the subscription.
+function periodStart(sub) {
+  const start = driftAlertsItem(sub)?.current_period_start ?? sub?.current_period_start;
+  return Number.isInteger(start) ? start : 0;
+}
+
+// --- billing holds ------------------------------------------------------------
+//
+// A refund or dispute does not change the subscription status in Stripe, so a
+// later "active" event or the daily reconcile would undo a plain status change.
+// The hold is therefore kept in pause_reason, which needs no migration:
+//   billing_refund:<period start>  ends when a later billing period starts
+//   billing_dispute:<dispute id>   ends when that dispute is won or withdrawn
+// A held team is 'inactive', and inactive teams cannot change settings, so the
+// manage page cannot clear a hold. paused_at is left alone.
+const REFUND_HOLD = "billing_refund:";
+const DISPUTE_HOLD = "billing_dispute:";
+const CLEARED_PAUSE_SQL = "CASE WHEN paused_at IS NULL THEN NULL ELSE 'manual' END";
+
+// SQL for the status and pause_reason columns. status and start are numbered
+// placeholders for the status Stripe reports and the current period start.
+function holdAwareSql(status, start) {
+  const held =
+    "(pause_reason GLOB '" + DISPUTE_HOLD + "*' OR (pause_reason GLOB '" + REFUND_HOLD + "*'" +
+    " AND CAST(substr(pause_reason, " + (REFUND_HOLD.length + 1) + ") AS INTEGER) >= " + start + "))";
+  return (
+    " status = CASE WHEN " + status + " = 'active' AND " + held + " THEN 'inactive' ELSE " + status + " END," +
+    " pause_reason = CASE WHEN " + status + " = 'active' AND pause_reason GLOB 'billing_*' AND NOT " + held +
+    " THEN " + CLEARED_PAUSE_SQL + " ELSE pause_reason END,"
+  );
 }
 
 // Maps a Stripe subscription status to alert_teams.status.
@@ -216,15 +272,16 @@ export function teamStatusFor(subStatus) {
 // - An event older than the newest applied event is ignored.
 // - At the same event.created second, inactive does not replace active unless the price changed.
 // - A canceled subscription stays canceled.
+// - A refund or dispute hold keeps the team inactive (see billing holds).
 async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false } = {}) {
   const subId = typeof sub?.id === "string" ? sub.id : null;
   if (!subId) return "ignored";
   const matches = subscriptionMatches(sub);
-  const status = deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !matches ? "inactive" : teamStatusFor(sub.status);
+  const status = deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !matches || collectionPaused(sub) ? "inactive" : teamStatusFor(sub.status);
   const res = await db
     .prepare(
       "UPDATE alert_teams SET" +
-        " status = ?3," +
+        holdAwareSql("?3", "?7") +
         " stripe_customer_id = COALESCE(?2, stripe_customer_id)," +
         " stripe_event_created = ?5," +
         " canceled_at = CASE WHEN ?3 = 'canceled' THEN COALESCE(canceled_at, ?4) ELSE NULL END" +
@@ -234,7 +291,7 @@ async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false
         " OR (stripe_event_created = ?5" +
         " AND NOT (status = 'active' AND ?3 = 'inactive' AND ?6 = 1)))",
     )
-    .bind(subId, idOf(sub.customer), status, iso(nowMs), eventCreated, matches ? 1 : 0)
+    .bind(subId, idOf(sub.customer), status, iso(nowMs), eventCreated, matches ? 1 : 0, periodStart(sub))
     .run();
   if (Number(res?.meta?.changes ?? 0) === 0) {
     const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
@@ -244,15 +301,90 @@ async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false
   return "updated";
 }
 
-export async function handleStripeWebhook(request, env, { nowMs }) {
+// The one team a charge can belong to. A charge names a customer, not a
+// subscription. If the customer has several live teams, nothing is suspended
+// and the log asks for a manual check.
+async function teamForCharge(db, charge) {
+  const customer = idOf(charge?.customer);
+  if (!customer) return null;
+  const rows = (await db.prepare("SELECT * FROM alert_teams WHERE stripe_customer_id = ? AND status <> 'canceled' LIMIT 2").bind(customer).all()).results;
+  if (rows.length > 1) {
+    console.error("mcp-status: alerts refund or dispute matches several teams; check by hand");
+    return null;
+  }
+  return rows[0] ?? null;
+}
+
+// A full refund of the current period suspends the team. Partial refunds and
+// refunds of an earlier period do not.
+async function applyRefund(db, env, charge, fetchImpl) {
+  if (charge?.refunded !== true) return "ignored";
+  const team = await teamForCharge(db, charge);
+  if (!team) return "ignored";
+  const { sub } = await readTeamStatus(env, team, fetchImpl);
+  const start = periodStart(sub);
+  if (start && Number.isInteger(charge.created) && charge.created < start - REFUND_PERIOD_SLACK_S) return "ignored";
+  await db
+    .prepare(
+      "UPDATE alert_teams SET status = 'inactive', pause_reason = ? WHERE id = ? AND status <> 'canceled'" +
+        " AND (pause_reason IS NULL OR pause_reason NOT GLOB '" + DISPUTE_HOLD + "*')",
+    )
+    .bind(REFUND_HOLD + (start || (Number.isInteger(charge.created) ? charge.created : 0)), team.id)
+    .run();
+  return "suspended";
+}
+
+// A chargeback suspends the team. An inquiry (warning_*) has taken no money
+// back, so it does not; if it becomes a chargeback, funds_withdrawn follows.
+async function applyDispute(db, env, dispute, fetchImpl) {
+  const chargeId = idOf(dispute?.charge);
+  if (typeof dispute?.id !== "string" || !chargeId) return "ignored";
+  if (String(dispute.status ?? "").startsWith("warning_") || dispute.status === "won") return "ignored";
+  const charge = await stripeGet(env, "charges/" + encodeURIComponent(chargeId), fetchImpl);
+  const team = await teamForCharge(db, charge);
+  if (!team) return "ignored";
+  await db
+    .prepare("UPDATE alert_teams SET status = 'inactive', pause_reason = ? WHERE id = ? AND status <> 'canceled'")
+    .bind(DISPUTE_HOLD + dispute.id, team.id)
+    .run();
+  return "suspended";
+}
+
+// A won or withdrawn dispute lifts its own hold and restores what Stripe
+// reports now. A lost dispute keeps the hold.
+async function applyDisputeClosed(db, env, dispute, nowMs, fetchImpl) {
+  if (typeof dispute?.id !== "string" || (dispute.status !== "won" && dispute.status !== "warning_closed")) return "ignored";
+  const hold = DISPUTE_HOLD + dispute.id;
+  const team = await db.prepare("SELECT * FROM alert_teams WHERE pause_reason = ? AND status <> 'canceled'").bind(hold).first();
+  if (!team) return "ignored";
+  const { status } = await readTeamStatus(env, team, fetchImpl);
+  const res = await db
+    .prepare(
+      "UPDATE alert_teams SET status = ?1, pause_reason = " + CLEARED_PAUSE_SQL + "," +
+        " canceled_at = CASE WHEN ?1 = 'canceled' THEN COALESCE(canceled_at, ?2) ELSE NULL END" +
+        " WHERE id = ?3 AND pause_reason = ?4 AND status <> 'canceled' AND stripe_event_created IS ?5",
+    )
+    .bind(status, iso(nowMs), team.id, hold, team.stripe_event_created)
+    .run();
+  // A subscription event landed during the read. Fail so Stripe retries.
+  if (Number(res?.meta?.changes ?? 0) !== 1) throw stripeError("stripe_retry");
+  return "restored";
+}
+
+// The signature is checked before any database work, and a missing, malformed,
+// or old signature header is refused before the body is read. There is no
+// request limit here: a bad signature is only known after the check itself, so
+// a limit would save nothing, and refusing by address could drop a real event.
+export async function handleStripeWebhook(request, env, { nowMs, fetchImpl = (...args) => fetch(...args) }) {
   const secret = env?.STRIPE_WEBHOOK_SECRET;
   if (typeof secret !== "string" || !secret) return text("webhook not configured", 503);
-  const db = env?.STATUS_DB;
-  if (!db || !(await setupReady(db))) return text("not ready", 503);
+  const signature = request.headers.get("stripe-signature");
+  if (!parseStripeSignature(signature, nowMs, STRIPE_TOLERANCE_S)) return text("bad signature", 400);
   const raw = await readBody(request);
   if (raw === null) return text("too large", 413);
-  const ok = await verifyStripeSignature(raw, request.headers.get("stripe-signature"), secret, nowMs);
-  if (!ok) return text("bad signature", 400);
+  if (!(await verifyStripeSignature(raw, signature, secret, nowMs))) return text("bad signature", 400);
+  const db = env?.STATUS_DB;
+  if (!db || !(await setupReady(db))) return text("not ready", 503);
   let event;
   try {
     event = JSON.parse(raw);
@@ -282,13 +414,23 @@ export async function handleStripeWebhook(request, env, { nowMs }) {
       case "customer.subscription.deleted":
         outcome = await applySubscription(db, obj, created, nowMs, { deleted: true });
         break;
+      case "charge.refunded":
+        outcome = await applyRefund(db, env, obj, fetchImpl);
+        break;
+      case "charge.dispute.created":
+      case "charge.dispute.funds_withdrawn":
+        outcome = await applyDispute(db, env, obj, fetchImpl);
+        break;
+      case "charge.dispute.closed":
+        outcome = await applyDisputeClosed(db, env, obj, nowMs, fetchImpl);
+        break;
       default:
         outcome = "ignored";
     }
     // Record the event only after it was handled, so Stripe retries failures.
     await db.prepare("INSERT OR IGNORE INTO alert_stripe_events (id, received_at) VALUES (?, ?)").bind(event.id, iso(nowMs)).run();
   } catch (err) {
-    console.error("mcp-status: alerts webhook failed:", err instanceof Error ? err.name : "error");
+    console.error("mcp-status: alerts webhook failed:", err instanceof Error ? err.code ?? err.name : "error");
     return text("error", 500);
   }
   return text(outcome, 200);
@@ -332,8 +474,8 @@ async function stripeGet(env, path, fetchImpl) {
   return data;
 }
 
-// A subscription gives access only when it is live, has the Drift Alerts price,
-// and is active or trialing.
+// A subscription gives access only when it is live, has the Drift Alerts price
+// with a quantity above 0, is active or trialing, and collection is not paused.
 function entitled(sub, subId) {
   return Boolean(
     sub &&
@@ -341,6 +483,7 @@ function entitled(sub, subId) {
       sub.deleted !== true &&
       sub.livemode === true &&
       subscriptionMatches(sub) &&
+      !collectionPaused(sub) &&
       (sub.status === "active" || sub.status === "trialing"),
   );
 }
@@ -367,7 +510,12 @@ async function recheckTeam(db, env, team, nowMs, fetchImpl, clock = () => nowMs)
 
 // --- setup claim ------------------------------------------------------------
 
-async function claimFromSession(db, env, sessionId, nowMs, fetchImpl, clock = () => nowMs) {
+const normalizeEmail = (value) => (typeof value === "string" ? value.trim().toLowerCase() : "");
+
+// The session id travels in a URL, so holding it does not prove payment. The
+// caller must also give the email address used at checkout. That address is
+// never shown, and a wrong one is refused before any database work.
+async function claimFromSession(db, env, sessionId, email, nowMs, fetchImpl, clock = () => nowMs) {
   if (!/^cs_[A-Za-z0-9_]{8,200}$/.test(sessionId)) return { error: "This setup link is not valid." };
   if (typeof env?.STRIPE_ALERTS_API_KEY !== "string" || !env.STRIPE_ALERTS_API_KEY) {
     return { error: "Setup is not available yet. Please try again later.", unavailable: true };
@@ -375,6 +523,7 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl, clock = ()
   if (typeof env?.ALERTS_SECRET_KEY !== "string" || env.ALERTS_SECRET_KEY.length < 16) {
     return { error: "Setup is not available yet. Please try again later.", unavailable: true };
   }
+  if (!normalizeEmail(email)) return { error: "Enter the email address used at checkout.", askEmail: true };
   let session;
   try {
     session = await stripeGet(
@@ -395,6 +544,11 @@ async function claimFromSession(db, env, sessionId, nowMs, fetchImpl, clock = ()
   }
   if (!Number.isFinite(session.created) || nowMs - session.created * 1000 > CLAIM_WINDOW_MS) {
     return { error: "This setup link has expired. Contact support@nodewright.com to get access." };
+  }
+  const payerEmail = normalizeEmail(session.customer_details?.email ?? session.customer_email);
+  if (!payerEmail) return { error: "This setup link could not be matched to a payer. Contact support@nodewright.com to get access." };
+  if (normalizeEmail(email) !== payerEmail) {
+    return { error: "That is not the email address used at checkout. Check your Stripe receipt, or contact support@nodewright.com.", askEmail: true };
   }
   const subId = idOf(session.subscription);
   if (!subId) return { error: "This setup link is not for a subscription." };
@@ -542,14 +696,20 @@ async function renderManage(db, team, token, { message = "", unsub = null, statu
   return page("Team Drift Alerts setup", html, status);
 }
 
+function refuseChange(db, team, token) {
+  const message =
+    team.status === "canceled"
+      ? "This subscription is canceled, so settings cannot be changed."
+      : "This subscription is not active, so settings cannot be changed. Fix the payment in the Stripe customer portal linked below, or email support@nodewright.com. Settings open again when Stripe reports the subscription as active.";
+  return renderManage(db, team, token, { message, status: 409 });
+}
+
 async function handleManage(db, env, form, nowMs) {
   const token = form.get("token") ?? "";
   const team = await teamByManageToken(db, token);
   if (!team) return page("Team Drift Alerts", "<h1>Team Drift Alerts</h1><p>That private token is not valid.</p>", 403);
   const action = form.get("action") ?? "";
-  if (team.status === "canceled" && action !== "" && action !== "view") {
-    return renderManage(db, team, token, { message: "This subscription is canceled, so settings cannot be changed.", status: 409 });
-  }
+  if (team.status !== "active" && action !== "" && action !== "view") return refuseChange(db, team, token);
   if (action === "add") {
     const server = await findServer(db, form.get("server"));
     if (!server) return renderManage(db, team, token, { message: "That server is not a tracked public server.", status: 400 });
@@ -589,11 +749,12 @@ async function handleManage(db, env, form, nowMs) {
       .prepare(
         "UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = NULL, paused_at = NULL, pause_reason = NULL, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL" +
           (replacing ? ", unsubscribe_token_hash = ?, unsubscribe_token_enc = ?, unsubscribe_token_hash_alt = NULL" : "") +
-          " WHERE id = ?",
+          " WHERE id = ? AND status = 'active'",
       )
       .bind(channel, enc, ...(replacing ? [unsubHash, unsubEnc] : []), team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
+    if (fresh.status !== "active") return refuseChange(db, fresh, token);
     const msg =
       channel === "email"
         ? "Email destination saved. Send a confirmation email below and press Confirm from the link."
@@ -673,18 +834,20 @@ async function handleManage(db, env, form, nowMs) {
   }
   if (action === "pause") {
     await db
-      .prepare("UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = 'manual' WHERE id = ?")
+      .prepare("UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = 'manual' WHERE id = ? AND status = 'active'")
       .bind(iso(nowMs), team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
+    if (fresh.status !== "active") return refuseChange(db, fresh, token);
     return renderManage(db, fresh, token, { message: "Alerts paused for this destination." });
   }
   if (action === "resume") {
     await db
-      .prepare("UPDATE alert_teams SET paused_at = NULL, pause_reason = NULL WHERE id = ?")
+      .prepare("UPDATE alert_teams SET paused_at = NULL, pause_reason = NULL WHERE id = ? AND status = 'active'")
       .bind(team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
+    if (fresh.status !== "active") return refuseChange(db, fresh, token);
     return renderManage(db, fresh, token, { message: "Alerts resumed for this destination." });
   }
   return renderManage(db, team, token);
@@ -735,9 +898,9 @@ function unsubPage(token, message, withButton, status = 200) {
 
 // --- reconciliation ---------------------------------------------------------
 
-// Daily backstop for missed webhooks. Reads Stripe and never deletes a team.
-// Random selection keeps every active and inactive team eligible when there are more than 100.
-async function reconcileTeam(db, env, team, nowMs, fetchImpl) {
+// Reads a team's subscription and maps it to the status it should have now,
+// before any billing hold. Throws on anything unexpected.
+async function readTeamStatus(env, team, fetchImpl) {
   const sub = await stripeGet(env, "subscriptions/" + encodeURIComponent(team.stripe_subscription_id), fetchImpl);
   if (sub && (sub.id !== team.stripe_subscription_id || typeof sub.status !== "string" || !Array.isArray(sub.items?.data))) {
     throw stripeError("stripe_retry");
@@ -752,13 +915,22 @@ async function reconcileTeam(db, env, team, nowMs, fetchImpl) {
   } else {
     throw stripeError("stripe_retry");
   }
+  return { sub, status };
+}
+
+// Daily backstop for missed webhooks. Reads Stripe and never deletes a team.
+async function reconcileTeam(db, env, team, nowMs, fetchImpl) {
+  const { sub, status } = await readTeamStatus(env, team, fetchImpl);
+  if (status === team.status) return status;
   await db
     .prepare(
-      "UPDATE alert_teams SET status = ?, canceled_at = CASE WHEN ? = 'canceled' THEN COALESCE(canceled_at, ?) ELSE NULL END" +
-        " WHERE id = ? AND status IN ('active', 'inactive')" +
-        " AND status = ? AND stripe_event_created IS ?",
+      "UPDATE alert_teams SET" +
+        holdAwareSql("?1", "?6") +
+        " canceled_at = CASE WHEN ?1 = 'canceled' THEN COALESCE(canceled_at, ?2) ELSE NULL END" +
+        " WHERE id = ?3 AND status IN ('active', 'inactive')" +
+        " AND status = ?4 AND stripe_event_created IS ?5",
     )
-    .bind(status, status, iso(nowMs), team.id, team.status, team.stripe_event_created)
+    .bind(status, iso(nowMs), team.id, team.status, team.stripe_event_created, periodStart(sub))
     .run();
   return status;
 }
@@ -767,7 +939,15 @@ export async function reconcileAlertTeams(env, nowMs, fetchImpl = (...args) => f
   const db = env?.STATUS_DB;
   if (!db || !(await setupReady(db))) return { checked: 0, canceled: 0, skipped: 0 };
   if (typeof env.STRIPE_ALERTS_API_KEY !== "string" || !env.STRIPE_ALERTS_API_KEY) return { checked: 0, canceled: 0, skipped: 0 };
-  const rows = (await db.prepare("SELECT id, stripe_subscription_id, status, stripe_event_created FROM alert_teams WHERE status IN ('active', 'inactive') AND stripe_subscription_id IS NOT NULL ORDER BY RANDOM() LIMIT 100").all()).results;
+  // Up to RECONCILE_MAX_TEAMS teams are all checked every day. Above that, the
+  // list is split into pages and each day takes the next one, so every team is
+  // checked once per rotation instead of depending on a random sample.
+  const from = " FROM alert_teams WHERE status IN ('active', 'inactive') AND stripe_subscription_id IS NOT NULL";
+  const total = Number((await db.prepare("SELECT COUNT(*) AS n" + from).first())?.n ?? 0);
+  const pages = Math.max(1, Math.ceil(total / RECONCILE_MAX_TEAMS));
+  const offset = (Math.floor(nowMs / DAY_MS) % pages) * RECONCILE_MAX_TEAMS;
+  const rows = (await db.prepare("SELECT id, stripe_subscription_id, status, stripe_event_created" + from + " ORDER BY id LIMIT ? OFFSET ?").bind(RECONCILE_MAX_TEAMS, offset).all()).results;
+  if (pages > 1) console.warn("mcp-status: alerts reconcile takes several days per rotation", pages);
   let canceled = 0;
   let skipped = 0;
   for (let i = 0; i < rows.length; i += 10) {
@@ -855,6 +1035,19 @@ function landing(message = "", status = 200) {
   return page("Team Drift Alerts", html, status);
 }
 
+function claimForm(sessionId, message = "", status = 200) {
+  return page(
+    "Continue Team Drift Alerts setup",
+    "<h1>Continue Team Drift Alerts setup</h1>" +
+      (message ? "<p><strong>" + esc(message) + "</strong></p>" : "") +
+      "<p>Enter the email address you used at checkout, then press the button to open your private setup page. Limit: only completed paid Team Drift Alerts subscriptions can be claimed.</p>" +
+      "<form method=\"post\" action=\"/status/alerts/claim\"><input type=\"hidden\" name=\"session_id\" value=\"" + esc(sessionId) + "\">" +
+      "<label>Checkout email address <input type=\"email\" name=\"email\" autocomplete=\"email\" maxlength=\"320\" required></label>" +
+      "<button type=\"submit\">Verify and continue</button></form>",
+    status,
+  );
+}
+
 export async function handleAlertsRequest(request, env, options = {}) {
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
@@ -865,7 +1058,7 @@ export async function handleAlertsRequest(request, env, options = {}) {
 
   if (path === "/status/alerts/stripe") {
     if (method !== "POST") return text("method not allowed", 405);
-    return handleStripeWebhook(request, env, { nowMs });
+    return handleStripeWebhook(request, env, { nowMs, fetchImpl });
   }
 
   if (method !== "GET" && method !== "HEAD" && method !== "POST") return text("method not allowed", 405);
@@ -878,13 +1071,7 @@ export async function handleAlertsRequest(request, env, options = {}) {
     if (!/^cs_[A-Za-z0-9_]{8,200}$/.test(sessionId)) {
       return landing("This setup link is not valid.", 400);
     }
-    return page(
-      "Continue Team Drift Alerts setup",
-      "<h1>Continue Team Drift Alerts setup</h1>" +
-        "<p>Press the button below to verify your checkout session and open your private setup page. Limit: only completed paid Team Drift Alerts subscriptions can be claimed.</p>" +
-        "<form method=\"post\" action=\"/status/alerts/claim\"><input type=\"hidden\" name=\"session_id\" value=\"" + esc(sessionId) + "\">" +
-        "<button type=\"submit\">Verify and continue</button></form>",
-    );
+    return claimForm(sessionId);
   }
 
   if (path === "/status/alerts/claim") {
@@ -894,7 +1081,8 @@ export async function handleAlertsRequest(request, env, options = {}) {
     if (claimBody === null) return landing("This request is too large.", 413);
     const form = new URLSearchParams(claimBody);
     const sessionId = String(form.get("session_id") ?? "");
-    const result = await claimFromSession(db, env, sessionId, nowMs, fetchImpl, options.currentTime ?? options.now ?? Date.now);
+    const result = await claimFromSession(db, env, sessionId, form.get("email"), nowMs, fetchImpl, options.currentTime ?? options.now ?? Date.now);
+    if (result.askEmail) return claimForm(sessionId, result.error, 403);
     if (result.error) {
       if (result.claimed && result.teamId) {
         const existing = await decodeClaimCookie(env?.ALERTS_SECRET_KEY, request, nowMs);
