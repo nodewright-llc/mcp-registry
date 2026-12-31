@@ -1159,7 +1159,7 @@ test("GET /status renders the overview with counts, vendors and install box", { 
   assert.match(type, /text\/html/);
   assert.equal(res.headers.get("cache-control"), "public, max-age=300");
   assert.match(res.headers.get("content-security-policy"), /default-src 'none'/);
-  assert.match(body, /<title>MCP Server Status: Live Uptime for 4 Remote Servers \| NodeWright<\/title>/);
+  assert.match(body, /<title>MCP Server Status: 4 Tracked, 4 Checked in 24 Hours \| NodeWright<\/title>/);
   assert.match(body, /href="\/status\/vendor\/stripe"/);
   assert.match(body, /Add to Cursor/);
   assert.match(body, /content="index,follow"/);

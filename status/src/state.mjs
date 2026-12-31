@@ -29,7 +29,9 @@ import {
   STALE_FACTOR,
   TIER_INTERVAL_MS,
   UNEXPECTED_DEGRADED_AFTER,
+  TIER_LABEL,
 } from "./config.mjs";
+import { isLegacyEndpoint } from "./endpoints.mjs";
 
 export function classify(result) {
   const hint = result?.authHint;
@@ -255,21 +257,76 @@ export function pickMutable(remote) {
   };
 }
 
+// A repeated plain 403 is rechecked after FORBIDDEN_BACKOFF_MS, not after the
+// tier interval. Such a remote keeps its state until that planned recheck is
+// this much overdue. Same rule in SQL: visibleServersSql() in db.mjs.
+export const FORBIDDEN_GRACE_MS = STALE_FACTOR * TIER_INTERVAL_MS[1];
+
+const isPlainForbidden = (remote) => remote.last_http_status === 403 && remote.last_auth_hint === "auth_required";
+
+// The last check time caps the wait, so a run that keeps claiming the remote
+// (which moves next_check_at) but never finishes a check still goes stale.
+function awaitsForbiddenRecheck(remote, nowMs) {
+  const due = Math.min(Date.parse(remote.next_check_at), Date.parse(remote.last_checked_at) + FORBIDDEN_BACKOFF_MS);
+  return nowMs <= due + FORBIDDEN_GRACE_MS;
+}
+
+// How often a server is really checked: its tier interval, or 24 hours when
+// every endpoint behind its headline keeps answering a plain 403.
+export function checkIntervalLabel(remotes, tier) {
+  const main = mainRemotes(remotes);
+  const slowed = (r) =>
+    isPlainForbidden(r) &&
+    Date.parse(r.next_check_at) - Date.parse(r.last_checked_at) > STALE_FACTOR * intervalFor(tier);
+  if (main.length > 0 && main.every(slowed)) return TIER_LABEL[3];
+  return TIER_LABEL[tier] ?? TIER_LABEL[3];
+}
+
 // The state to show for a remote right now. A remote our checker has not
 // checked for 3x its tier interval is "unknown" (our checker stalled), never
-// "down". A remote in 429 backoff keeps its last state.
+// "down". A remote in 429 backoff, or waiting for its planned recheck after
+// repeated 403s, keeps its last state.
 export function effectiveState(remote, tier, nowMs = Date.now()) {
   const state = remote.state || "unknown";
   if (state === "blocked") return "blocked";
   if (!remote.last_checked_at) return "unknown";
   const backoff = remote.backoff_until ? Date.parse(remote.backoff_until) : 0;
   if (backoff > nowMs) return state;
+  if (isPlainForbidden(remote) && remote.next_check_at) {
+    return awaitsForbiddenRecheck(remote, nowMs) ? state : "unknown";
+  }
   const age = nowMs - Date.parse(remote.last_checked_at);
   if (age > STALE_FACTOR * intervalFor(tier)) return "unknown";
   return state;
 }
 
-// One server's state from its remotes' effective states.
+// The endpoints that stand for the server: every endpoint except legacy ones,
+// or all of them when only legacy endpoints are listed.
+export function mainRemotes(remotes) {
+  const main = remotes.filter((r) => !isLegacyEndpoint(r));
+  return main.length ? main : remotes;
+}
+
+// The endpoints that decide the headline state. A legacy endpoint never drags
+// down a working server. It counts only when the main endpoints have no known
+// state, or when they are down and it still answers (then the server is
+// degraded: not plain "up", and not "down"). Same rule in SQL:
+// visibleServersSql() in db.mjs. remotes need .effective.
+export function headlineRemotes(remotes) {
+  const main = mainRemotes(remotes);
+  if (main.length === remotes.length) return remotes;
+  const state = serverState(main.map((r) => r.effective));
+  if (state === "up" || state === "degraded") return main;
+  const legacyAnswers = remotes.some((r) => isLegacyEndpoint(r) && (r.effective === "up" || r.effective === "degraded"));
+  return state === "down" && !legacyAnswers ? main : remotes;
+}
+
+// One server's state from its remotes, legacy rule included.
+export function serverStateOf(remotes) {
+  return serverState(headlineRemotes(remotes).map((r) => r.effective));
+}
+
+// Combines effective states that count equally.
 export function serverState(states) {
   const list = states.filter(Boolean);
   if (list.length === 0) return "unknown";
