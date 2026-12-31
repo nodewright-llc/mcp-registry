@@ -39,7 +39,7 @@ function installLinks(endpoint) {
     vscodeWeb: `https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}`,
     vscodeInsidersWeb: `https://vscode.dev/redirect?url=${encodeURIComponent(vscodeInsiders)}`,
     claudeCode: `claude mcp add --transport http ${SERVER_NAME} ${endpoint}`,
-    claudeDesktop: `Settings > Connectors > Add custom connector, then paste ${endpoint}`,
+    claudeDesktop: `In Claude, open Connectors, choose Add custom connector, then paste this URL: ${endpoint}`,
     mcpRemote: `npx -y mcp-remote ${endpoint}`,
   };
 }
@@ -141,6 +141,7 @@ footer{margin-top:3rem;border-top:1px solid var(--line);padding-top:1rem;font-si
 <header><h1>NodeWright Registry</h1></header>
 <p class="lede">Finds MCP servers from the official registry and shows whether they are reachable.</p>
 <p class="try"><a class="primary" href="https://mcp.nodewright.com/status">Live MCP server status</a></p>
+<p class="claude-start"><a href="/claude">Using this from Claude?</a> See how to connect it and try it.</p>
 <p>You can look at the live status page without installing anything. Install options are below if you want to search from an editor.</p>
 ${communityStrip()}
 <p>NodeWright Registry is a read-only downstream client of the open official MCP Registry at registry.modelcontextprotocol.io, which publishes its index for clients like this one. Official MCP Registry metadata is published under the <a href="https://modelcontextprotocol.io/registry/terms-of-service">CC0 1.0 public-domain dedication</a> and the registry is <a href="https://modelcontextprotocol.io/registry/registry-aggregators">built for registry aggregators</a>. On that open index, NodeWright Registry adds its own live health checks, auth hints, verified-vendor flags, and status feeds, plus verified vendor ranking (known publisher namespaces are labeled official and listed first) and SSRF-guarded endpoint checks. Hosted on Cloudflare Workers: nothing to install, no API key, no sign-in. Version ${e(version)}.</p>
@@ -155,7 +156,7 @@ ${communityStrip()}
 <ul>
 <li>Find the official Stripe MCP server and tell me who publishes it.</li>
 <li>What versions of com.stripe/mcp have been published?</li>
-<li>List the latest MCP servers published under the com.cloudflare namespace.</li>
+<li>List the latest MCP servers published under the com.cloudflare.mcp namespace.</li>
 <li>Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.</li>
 </ul>
 
@@ -168,7 +169,7 @@ ${communityStrip()}
 <p>Each client shows the server and asks you to confirm before it is added.</p>
 
 <h2>Claude Desktop and Claude.ai</h2>
-<p>Settings &gt; Connectors &gt; Add custom connector, then paste <code>${e(endpoint)}</code>.</p>
+<p>In Claude, open Connectors, choose Add custom connector, then paste this URL: <code>${e(endpoint)}</code></p>
 
 <h2>Claude Code</h2>
 <pre><code>${e(links.claudeCode)}</code></pre>

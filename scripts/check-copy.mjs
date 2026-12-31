@@ -16,6 +16,7 @@ export const COPY_FILES = [
   "mcp-lock/README.md",
   "status/README.md",
   "remote/landing.mjs",
+  "remote/claude-start.mjs",
   "remote/site-pages.mjs",
   "remote/llms-txt.mjs",
   "status/src/html.mjs",

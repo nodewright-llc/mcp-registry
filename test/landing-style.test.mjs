@@ -17,12 +17,13 @@ function normalize(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-test("only the two status tabs add text to the original landing page", () => {
+test("landing page text matches the expected content, including the Claude start link", () => {
   const body = html.match(/<body class="landing">([\s\S]*?)<\/body>/)[1];
   const text = body.replace(/<[^>]*>/g, "");
   const original = `NodeWright Registry
 Finds MCP servers from the official registry and shows whether they are reachable.
 Live MCP server status
+Using this from Claude? See how to connect it and try it.
 You can look at the live status page without installing anything. Install options are below if you want to search from an editor.
 Add to Cursor
 Install in VS Code
@@ -41,7 +42,7 @@ Rate limit: 600 requests per minute per client IP. Anonymous aggregate operation
 Example prompts
 Find the official Stripe MCP server and tell me who publishes it.
 What versions of com.stripe/mcp have been published?
-List the latest MCP servers published under the com.cloudflare namespace.
+List the latest MCP servers published under the com.cloudflare.mcp namespace.
 Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.
 One-click install
 Add to Cursor
@@ -49,7 +50,7 @@ Install in VS Code
 Install in VS Code Insiders
 Each client shows the server and asks you to confirm before it is added.
 Claude Desktop and Claude.ai
-Settings &gt; Connectors &gt; Add custom connector, then paste https://example.com/mcp.
+In Claude, open Connectors, choose Add custom connector, then paste this URL: https://example.com/mcp
 Claude Code
 claude mcp add --transport http nodewright-mcp-registry https://example.com/mcp
 Config files
