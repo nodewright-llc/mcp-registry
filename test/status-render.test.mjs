@@ -577,6 +577,31 @@ function checkChangeTypes(changes, expected) {
   assert.deepEqual(changesFeed(changes, ago(0)).events[0].changeTypes, expected);
 }
 
+test("missing safety hints compare using MCP defaults in both directions", () => {
+  const missing = { name: "notes_read" };
+  for (const [key, value] of Object.entries({
+    readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true,
+  })) {
+    const explicit = { ...missing, annotations: { [key]: value } };
+    const other = { ...missing, annotations: { [key]: !value } };
+    for (const [before, after] of [[missing, explicit], [explicit, missing]]) {
+      const { changes } = scan(after, scan(before).state);
+      for (const row of changes) {
+        const data = JSON.parse(row.fields_json);
+        assert.equal(data.safetyChanges, undefined);
+        assert.ok(!data.changeTypes?.includes("safety_label_changed"));
+      }
+    }
+    for (const [before, after, previous] of [[missing, other, value], [other, missing, !value]]) {
+      const { changes } = scan(after, scan(before).state);
+      checkChangeTypes(changes, ["safety_label_changed"]);
+      assert.deepEqual(JSON.parse(changes[0].fields_json).safetyChanges, {
+        [key]: { previous, current: !previous },
+      });
+    }
+  }
+});
+
 test("readOnlyHint true to false records a safety label change", () => {
   const after = { ...readTool, annotations: { readOnlyHint: false } };
   checkChangeTypes(scan(after, scan(readTool).state).changes, ["safety_label_changed"]);
@@ -614,7 +639,7 @@ test("unchanged scans preserve existing hashes and silently fill legacy safety b
   const result = scan(edit, fill.state);
   assert.deepEqual(JSON.parse(result.changes[0].fields_json).safetyChanges.readOnlyHint, { previous: true, current: false });
   const html = page({}, result.state, { toolChanges: result.changes });
-  assert.match(html, /Safety label changed: notes_read: read-only to can change things/);
+  assert.match(html, /The server changed its label for notes_read from read-only to can change things\./);
   assert.doesNotMatch(html, /<b>Breaking changes/);
 });
 
@@ -637,8 +662,9 @@ test("both labels survive one changed row in every feed and on the detail page",
     changesAtom(changes, ago(0)), changesRss(changes, ago(0)),
     renderMap({ model, nowMs: NOW, changes }).html, page({}, state, { toolChanges: changes }),
   ]) {
-    assert.match(output, /Safety label changed: notes_search: only adds data to can overwrite or delete data/);
-    assert.match(output, /repeating can have extra effects/);
+    assert.match(output, /The server changed its label for notes_search from only adds data to can overwrite or delete data\./);
+    assert.doesNotMatch(output, /outside systems\.\./);
+    assert.match(output, /The server changed its label for notes_search from repeating has no extra effect to repeating can have extra effects\./);
     assert.match(output, /can interact with outside systems/);
     assert.match(output, /Breaking input change: notes_search now requires tenant_id, zone/);
     assert.doesNotMatch(output, /discardme/);

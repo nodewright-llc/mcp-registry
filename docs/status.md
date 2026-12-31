@@ -139,7 +139,8 @@ discarded. These extra values do not affect hashes. An unchanged scan
 fills in missing baseline data without emitting an event.
 
 For existing tools, `tool_changes.fields_json` can hold `safetyChanges`
-(previous and current booleans, with null for unspecified), `addedRequired`
+(previous and current booleans using MCP defaults for missing hints,
+with null for unspecified values in older rows), `addedRequired`
 (up to five publishable names or name hashes) and `addedCount`. Both
 changes share one `changed` row. The `change_type` column stays the same.
 For these changes, `fields_json.changeTypes` and the JSON feed event's

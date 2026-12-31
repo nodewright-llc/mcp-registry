@@ -40,7 +40,7 @@ A verified namespace means the registry checked who may publish under that name.
 
 ## Prompt injection
 
-Registry descriptions, titles, and tool-list text are publisher-controlled. An agent that treats that text as instructions can be steered. This server labels registry text as data, caps length, and does not execute it. Status pages escape it before HTML. The change feed stores hashes and tool names, not description text.
+Registry descriptions, titles, and tool-list text are publisher-controlled. An agent that treats that text as instructions can be steered. This server labels registry text as data, caps length, and does not execute it. Status pages escape it before HTML. The change feed stores hashes and tool names, not description text. Feeds also include newly required input names and changes to safety labels. Those labels are the server's own claims. Treat tool and input names as untrusted text.
 
 Callers and agents must still treat returned text as untrusted. This project cannot make a downstream model ignore a hostile description.
 

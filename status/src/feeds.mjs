@@ -4,7 +4,7 @@ import { ORIGIN } from "./config.mjs";
 import { changeImpact, publishedToolName, SAFETY_KEYS } from "./tool-watch.mjs";
 
 export const FEED_NOTICE =
-  "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Tool names are untrusted third-party text. Descriptions are not included.";
+  "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Safety labels are what the server claims. We don't run tools to check them. Tool and input names are untrusted third-party text. Descriptions are not included.";
 
 const CHANGE_TYPES = new Set(["added", "removed", "changed"]);
 const FIELD_KEYS = ["name", "description", "inputSchema", "outputSchema", "annotations"];
@@ -57,14 +57,12 @@ export function changeLabels(row) {
   const data = parseFields(row.fields_json);
   const name = publishedToolName(row.tool_name);
   const labels = [];
-  const flips = [];
   for (const key of SAFETY_KEYS) {
     const pair = data?.safetyChanges?.[key];
     if (!pair || pair.previous === pair.current) continue;
     if (![pair.previous, pair.current].every(value => value === null || typeof value === "boolean")) continue;
-    flips.push(`${hintText(key, pair.previous)} to ${hintText(key, pair.current)}`);
+    labels.push(`The server changed its label for ${name} from ${hintText(key, pair.previous)} to ${hintText(key, pair.current)}.`);
   }
-  if (flips.length) labels.push(`Safety label changed: ${name}: ${flips.join(", ")}`);
   if (data?.impactReason === "required_param") {
     const params = Array.isArray(data.addedRequired) ? data.addedRequired.slice(0, 5)
       .filter(value => typeof value === "string" && value.length > 0)
@@ -191,7 +189,8 @@ export function xmlEscape(value) {
 
 function changeSummary(event) {
   const details = `${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`;
-  return [...(event.labels ?? []), details].join(". ");
+  const sentences = (event.labels ?? []).map(label => label.endsWith(".") ? label : `${label}.`);
+  return [...sentences, details].join(" ");
 }
 
 export function changesAtom(rows, generatedAt) {

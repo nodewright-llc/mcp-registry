@@ -110,7 +110,14 @@ export function sanitizeFields(fields) {
   return out;
 }
 
-export const SAFETY_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
+// MCP ToolAnnotations defaults apply only when comparing observed snapshots.
+const SAFETY_DEFAULTS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};
+export const SAFETY_KEYS = Object.keys(SAFETY_DEFAULTS);
 
 function safetyFlags(source) {
   return Object.fromEntries(SAFETY_KEYS.filter(key => typeof source?.[key] === "boolean").map(key => [key, source[key]]));
@@ -122,8 +129,8 @@ function safetyDiff(before, after) {
   if (!before || !after) return undefined;
   const changes = {};
   for (const key of SAFETY_KEYS) {
-    const previous = typeof before[key] === "boolean" ? before[key] : null;
-    const current = typeof after[key] === "boolean" ? after[key] : null;
+    const previous = typeof before[key] === "boolean" ? before[key] : SAFETY_DEFAULTS[key];
+    const current = typeof after[key] === "boolean" ? after[key] : SAFETY_DEFAULTS[key];
     if (previous !== current) changes[key] = { previous, current };
   }
   return Object.keys(changes).length ? changes : undefined;
