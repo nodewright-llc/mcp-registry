@@ -22,6 +22,7 @@ async function incomplete(t, pages, expected) {
 for (const [label, body] of [
   ["failure", { ok: false }],
   ["failure with servers", { ok: false, ...page("1") }],
+  ["error with servers", { error: "mistpear unavailable", ...page("1") }],
   ["null", null],
   ["missing servers", {}],
   ["missing version", { servers: [{ name, version: "1" }, { server: { name } }] }],
