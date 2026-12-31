@@ -416,8 +416,8 @@ function museChallengeResponse(method) {
 // resolve to private addresses (remote/node.mjs passes one).
 // options.ownEndpoint, when set by the hosted Worker, makes a health probe of
 // that exact URL an in-process success instead of a same-zone self-fetch.
-// options.statusFetch, when set by the hosted Worker, reads the status summary
-// through the STATUS_WORKER Service Binding. Without it, status-index uses
+// options.statusFetch, when set by the hosted Worker, reads per-server status
+// JSON through the STATUS_WORKER Service Binding. Without it, status-index uses
 // global fetch.
 async function handleMcpHttp(request, options = {}) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : REQUEST_DEADLINE_MS;
