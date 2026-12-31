@@ -84,7 +84,7 @@ function withMockFetch(mock, fn) {
 test("every read-only registry tool advertises readOnlyHint and openWorldHint", () => {
   assert.deepEqual(
     TOOLS.map((tool) => tool.name).sort(),
-    ["check_server_health", "get_server", "list_server_versions", "list_servers", "search_servers"],
+    ["check_server_health", "get_server", "list_server_versions", "list_servers", "replace_smithery_url", "search_servers"],
   );
   for (const tool of TOOLS) {
     assert.equal(tool.annotations.readOnlyHint, true, tool.name);
@@ -408,7 +408,7 @@ test("stdio server answers initialize and tools/list", async () => {
   assert.equal(lines[0].result.protocolVersion, "2025-06-18");
   assert.deepEqual(
     lines[1].result.tools.map((tool) => tool.name),
-    ["search_servers", "get_server", "list_server_versions", "list_servers", "check_server_health"],
+    ["search_servers", "get_server", "list_server_versions", "list_servers", "check_server_health", "replace_smithery_url"],
   );
   for (const tool of lines[1].result.tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
@@ -495,6 +495,9 @@ test("npm pack lists only the server files", () => {
     "lib/redact-secrets.mjs",
     "lib/skill-markdown.mjs",
     "lib/skills.mjs",
+    "lib/smithery-map.mjs",
+    "lib/smithery-tool.mjs",
+    "lib/smithery.mjs",
     "lib/status-index.mjs",
     "lib/trust.mjs",
     "llms-install.md",

@@ -22,6 +22,7 @@ const TOOL_NAMES = [
   "list_server_versions",
   "list_servers",
   "check_server_health",
+  "replace_smithery_url",
 ];
 
 function sha256Digest(text) {

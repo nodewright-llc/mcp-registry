@@ -203,13 +203,14 @@ test("public responses contain no trial markers", async (t) => {
   assert.ok(tools.length);
   for (const tool of tools) {
     for (const name of names) {
-      const args = tool.name === "search_servers" ? { query: name } : tool.name === "list_servers" ? {} : { name };
+      const args = tool.name === "replace_smithery_url" ? { urls: ["https://server.smithery.ai/ziggle"] } : tool.name === "search_servers" ? { query: name } : tool.name === "list_servers" ? {} : { name };
       const hosted = await rpc("tools/call", { name: tool.name, arguments: args });
       const stdio = await executeToolCall(tool.name, args);
       checkMarkers(JSON.stringify(stdio), tool.name);
       for (const result of [hosted, stdio.result]) {
         assert.ok(result && !result.isError, tool.name);
-        assert.ok(JSON.stringify(result).includes(name), tool.name + " missing listing");
+        if (tool.name === "replace_smithery_url") assert.match(JSON.stringify(result), /no_match/);
+        else assert.ok(JSON.stringify(result).includes(name), tool.name + " missing listing");
       }
     }
   }

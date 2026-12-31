@@ -35,7 +35,7 @@ node remote/node.mjs
 # GET  http://127.0.0.1:8787/health
 ```
 
-`initialize` then `tools/list` should return the five read-only tools. Live `search_servers` calls the official registry.
+`initialize` then `tools/list` should return the six read-only tools. Live `search_servers` calls the official registry.
 
 Status Worker logic is covered by `npm test`. Do not run live D1 commands. Do not deploy.
 

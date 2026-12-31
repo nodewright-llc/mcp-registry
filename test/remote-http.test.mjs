@@ -161,7 +161,7 @@ test("remote tools/list returns exactly the stdio server's tools", async () => {
   assert.deepEqual(body.result.tools, JSON.parse(JSON.stringify(TOOLS)));
   assert.deepEqual(
     body.result.tools.map((tool) => tool.name),
-    ["search_servers", "get_server", "list_server_versions", "list_servers", "check_server_health"],
+    ["search_servers", "get_server", "list_server_versions", "list_servers", "check_server_health", "replace_smithery_url"],
   );
 });
 
@@ -502,7 +502,7 @@ test("end to end over HTTP: initialize, initialized, tools/list, and search_serv
 
       const list = await httpRequest(port, { headers: versioned, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) });
       assert.equal(list.status, 200);
-      assert.deepEqual(JSON.parse(list.text).result.tools.map((tool) => tool.name), ["search_servers", "get_server", "list_server_versions", "list_servers", "check_server_health"]);
+      assert.deepEqual(JSON.parse(list.text).result.tools.map((tool) => tool.name), ["search_servers", "get_server", "list_server_versions", "list_servers", "check_server_health", "replace_smithery_url"]);
 
       const call = await httpRequest(port, {
         headers: versioned,
