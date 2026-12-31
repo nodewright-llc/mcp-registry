@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { encryptDestination, runAlertBatch } from "../status/src/alerts.mjs";
 import { DRIFT_ALERTS_PRICE_ID, DRIFT_ALERTS_PRODUCT_ID, sha256Hex } from "../status/src/alerts-setup.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
+import { withCleanPayment } from "./fixtures/stripe-mock.mjs";
 
 let DatabaseSync = null;
 try {
@@ -108,6 +109,7 @@ function paidSession() {
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    customer_details: { email: "payer@example.com" },
     livemode: true,
     created: Math.floor(T0 / 1000),
     customer: "cus_r2_1",
@@ -122,10 +124,10 @@ function paidSession() {
   };
 }
 
-const stripeFetch = async (url) => Response.json(String(url).includes("/subscriptions/") ? paidSession().subscription : paidSession());
+const stripeFetch = withCleanPayment(async (url) => Response.json(String(url).includes("/subscriptions/") ? paidSession().subscription : paidSession()));
 
 async function claimedManageToken(d) {
-  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: paidSession().id }), env(d), {}, { now: () => T0, fetch: stripeFetch });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: paidSession().id, email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch });
   const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
   const claimed = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/claimed", { headers: { cookie } }), env(d), {}, { now: () => T0 });
   const html = await claimed.text();
