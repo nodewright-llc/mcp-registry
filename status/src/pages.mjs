@@ -515,7 +515,7 @@ function driftAlertsSection(visible, nowMs, tracked, breakingUnavailable) {
 <li>Server back up</li>
 </ul></div>
 <div class="drift-cta"><p class="price">$49 / month</p>
-<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are sending now. We only read tools that need no sign-in. Cancel anytime. <a href="/terms#paid">Terms</a></p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are sending now. We only read tools that need no sign-in. Cancel anytime. Limits: up to 10 servers, one email or Slack destination, and at most 20 alerts a day. <a href="/terms#paid">Terms</a></p>
 <a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a>
 <a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></div>
 </section>`;
@@ -694,7 +694,7 @@ export function renderPricing() {
 <li>Email or Slack alerts when a remote server your team approved changes, between CI runs.</li>
 <li>Tool-change alerts show which tool changed and which fields changed.</li>
 </ul>
-<p class="tier-limit">Get alerts when a server you watch changes its tools, goes down, or comes back up. Limits: this is an early-access plan for up to 10 servers. We only read tools that need no sign-in. Choose one email address or one Slack webhook. Alerts are already on for added, removed and changed tools. After we spot a change, we send the alert with the next batch, about every 15 minutes. Some servers get checked only once a day. Your team gets at most 20 alert messages per day (UTC). An alert is not a security audit.</p>
+<p class="tier-limit">Get alerts when a server you watch changes its tools, goes down, or comes back up. Limits: this is an early-access plan for up to 10 servers. We only read tools that need no sign-in. Choose one email address or one Slack webhook. Alerts are on for added, removed and changed tools, plus server down and back up. After we spot a change, we send the alert with the next batch, usually about every 15 minutes. Some servers get checked only once a day. Your team gets at most 20 alert messages per day (UTC). An alert is not a security audit.</p>
 <p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are sending now. Cancel anytime. <a href="/terms#paid">Terms</a></p>
 <p><a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a><a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></p>
 </article>

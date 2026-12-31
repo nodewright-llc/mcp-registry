@@ -1282,7 +1282,7 @@ function landing(message = "", status = 200) {
     "<p>Paste your private management token to change watched servers or your alert destination.</p>" +
     "<form method=\"post\" action=\"/status/alerts/manage\"><label>Private token <input type=\"password\" name=\"token\" autocomplete=\"off\"></label>" +
     "<input type=\"hidden\" name=\"action\" value=\"view\"><button type=\"submit\">Open setup</button></form>" +
-    "<p class=\"note\">Get alerts when a server you watch changes its tools, goes down, or comes back up. Limits: you can watch up to 10 servers on our status board, and we only read tools that need no sign-in. Choose one email address or one Slack webhook. We flag added, removed and changed tools. After we spot a change, your alert goes out in the next batch, about every 15 minutes. Some servers get checked only once a day, so we may notice late.</p>";
+    "<p class=\"note\">Get alerts when a server you watch changes its tools, goes down, or comes back up. Limits: you can watch up to 10 servers on our status board, and we only read tools that need no sign-in. Choose one email address or one Slack webhook. We flag added, removed and changed tools. After we spot a change, your alert goes out in the next batch, usually about every 15 minutes. Some servers get checked only once a day, so we may notice late.</p>";
   return page("Team Drift Alerts", html, status);
 }
 
