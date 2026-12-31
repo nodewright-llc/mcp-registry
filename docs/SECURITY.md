@@ -50,9 +50,16 @@ Callers and agents must still treat returned text as untrusted. This project can
 
 A remote is blocked unless it is `https` on port 443 or 8443, with no user or password in the URL. Localhost, `.local`, `.internal`, cloud metadata hostnames, single-label names, and non-public IP literals are refused, including encoded forms that WHATWG `URL` normalizes. The Node stdio server and the Node HTTP runner also resolve the hostname and refuse private answers, and they fail closed if lookup fails.
 
-Known limit, already documented in the README: plain `fetch` resolves the hostname again when it connects, so a DNS answer that changes between the check and the connection (DNS rebinding) can still slip through on Node. The hosted Worker's requests leave from Cloudflare's network, which cannot reach private networks. The Worker does not run the Node DNS check.
+On Node, the connection is then pinned to the addresses that were checked. The probe is a `node:https` request whose lookup returns only those addresses and refuses a private one, so the name is not resolved a second time and a DNS answer that changes after the check (DNS rebinding) is not used. The hostname is still used for the `Host` header, SNI, and certificate verification. Each probe opens its own direct connection, and redirects are not followed.
+
+Known limit on the Workers: neither the hosted Worker nor the status Worker resolves hostnames before connecting, and neither pins an address. They refuse blocked URLs, blocked hostnames, and private IP literals only. A public hostname whose DNS points at a private address passes our checks, and we rely on Cloudflare's network, where these requests leave from, to have no route to private networks. We have not tested how Cloudflare handles such an answer.
 
 The status checker uses the same URL guard. It also caps response bodies at 256 KiB and never calls `tools/call`.
+
+When a remote answers 401 or 403, the status checker also reads its public OAuth metadata, with at most 2 requests per remote, a 64 KiB body cap, and no redirects:
+
+- The protected-resource document is read only from the remote's own site (the same host, or a host under the same registrable domain). A `resource_metadata` URL on any other site is ignored, and the remote's own well-known URL is read instead. The site rule uses a short built-in list of shared hosting suffixes, not the full Public Suffix List, so on an unlisted shared suffix a neighbor's public host can count as the same site.
+- Authorization server metadata may be on another host, because many vendors use a hosted login provider. Every listed server must pass the same URL guard, and only the first one is contacted. A publisher can therefore still cause one GET to a public https host of its choice, at a path that starts with `/.well-known/oauth-authorization-server`.
 
 ## Rate limits and abuse
 

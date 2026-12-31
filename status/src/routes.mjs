@@ -7,7 +7,7 @@
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
 import { handleAlertsRequest, isAlertsPath } from "./alerts-setup.mjs";
-import { CACHE_TTL, DAILY_RETENTION_DAYS, ORIGIN, SUMMARY_MAX_PAGE_SIZE, SUMMARY_PAGE_SIZE, TIER_LABEL } from "./config.mjs";
+import { CACHE_TTL, DAILY_RETENTION_DAYS, ORIGIN, SUMMARY_MAX_PAGE_SIZE, SUMMARY_PAGE_SIZE } from "./config.mjs";
 import {
   getDaily,
   getLastRun,
@@ -41,7 +41,7 @@ import { LOCK_COPY_JS, renderAbout, renderCorrections, renderError, renderNotFou
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { clientKey, createRateLimiter } from "./rate-limit.mjs";
 import { isOptedOut } from "./scheduler.mjs";
-import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
+import { STATE_LABEL, checkIntervalLabel, effectiveState, headlineRemotes, mainRemotes, serverStateOf } from "./state.mjs";
 import { isValidSlug } from "./slug.mjs";
 
 const SECURITY_HEADERS = {
@@ -109,18 +109,19 @@ function decorate(server, nowMs, optouts) {
   const all = server.remotes.map((r) => ({ ...r, effective: effectiveState(r, server.tier, nowMs) }));
   const remotes = all.filter((r) => !isOptedOut(r.host, optouts));
   const hostOptedOut = all.length > 0 && remotes.length === 0;
-  const state = serverState(remotes.map((r) => r.effective));
-  const changes = remotes.map((r) => r.last_state_change_at).filter(Boolean).sort();
+  const state = serverStateOf(remotes);
+  const headline = headlineRemotes(remotes);
+  const changes = headline.map((r) => r.last_state_change_at).filter(Boolean).sort();
   const checked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort();
   return {
     ...server,
     remotes,
     opted_out: server.opted_out || hostOptedOut ? 1 : 0,
     state,
-    authHint: remotes.find((r) => r.effective === "up")?.last_auth_hint ?? null,
+    authHint: headline.find((r) => r.effective === "up")?.last_auth_hint ?? null,
     lastChange: changes.pop() ?? null,
     lastChecked: checked.pop() ?? null,
-    failureReason: remotes.map((r) => failureReason(r, r.effective)).find(Boolean) ?? null,
+    failureReason: headline.map((r) => failureReason(r, r.effective)).find(Boolean) ?? null,
     indexable: isIndexable(server, remotes, nowMs, { hostOptedOut }),
   };
 }
@@ -204,12 +205,16 @@ function publicRemote(r, stats) {
     lastStateChangeAt: r.last_state_change_at ?? null,
     failure_reason: failureReason(r, r.effective),
     latency_ms: r.last_latency_ms ?? null,
+    first_checked_at: r.first_checked_at ?? null,
     ...(s
       ? {
           uptime24h: s.checks24 ? s.ok24 / s.checks24 : null,
           uptime7d: s.checks7 ? s.ok7 / s.checks7 : null,
           uptime_7d: uptimePercent(s.ok7, s.checks7),
           uptime_30d: uptimePercent(s.ok30, s.checks30),
+          checks_24h: s.checks24,
+          checks_7d: s.checks7,
+          checks_30d: s.checks30,
           p50LatencyMs24h: s.p50,
         }
       : {}),
@@ -228,7 +233,7 @@ async function loadServerPage(db, slug, nowMs) {
   const ids = d.remotes.map((r) => r.id);
   const [stats, daily, related, history] = await Promise.all([
     getRemoteStats(db, ids, nowMs),
-    getDaily(db, ids, nowMs),
+    getDaily(db, mainRemotes(d.remotes).map((r) => r.id), nowMs),
     getRelated(db, server.vendor_keys, server.name),
     getToolHistory(db, server.name),
   ]);
@@ -399,7 +404,7 @@ async function mapSlice(db, nowMs, slice) {
     const metrics = health.get(s.name);
     const label = displayName(s);
     const title = frequencies.get(label) > 1 ? `${label} (${s.name})` : label;
-    return { ...s, title, uptime_7d: metrics?.uptime_7d ?? null, latency_ms: metrics?.latency_ms ?? null, timed_out: metrics?.failure_reason === "Timeout" };
+    return { ...s, title, uptime_7d: metrics?.uptime_7d ?? null, checks_7d: metrics?.checks_7d ?? 0, latency_ms: metrics?.latency_ms ?? null, timed_out: metrics?.failure_reason === "Timeout" };
   });
   return respond(JSON.stringify({
     notice: UNTRUSTED_THIRD_PARTY_LABEL, generatedAt: new Date(nowMs).toISOString(),
@@ -526,6 +531,8 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       const extra = health.get(server.name);
       server.uptime7d = extra?.uptime_7d ?? null;
       server.uptime30d = extra?.uptime_30d ?? null;
+      server.checks7d = extra?.checks_7d ?? null;
+      server.checks30d = extra?.checks_30d ?? null;
     }
     return html(renderOverview({ servers, nowMs, lastRun, counts: summary.overview, total: summary.total, breakingUnavailable: breaking.unavailable === true }).html.replace("</body>", '<script src="/status/webmcp.js" defer></script>\n</body>'), CACHE_TTL.page, {
       "content-security-policy": OVERVIEW_CSP,
@@ -587,6 +594,9 @@ export async function route(request, env, { now = () => Date.now(), registryLook
           url: `${ORIGIN}/status/${s.slug}`,
           uptime_7d: extra.uptime_7d ?? null,
           uptime_30d: extra.uptime_30d ?? null,
+          checks_7d: extra.checks_7d ?? 0,
+          checks_30d: extra.checks_30d ?? 0,
+          first_checked_at: extra.first_checked_at ?? null,
           latency_ms: extra.latency_ms ?? null,
           failure_reason: extra.failure_reason ?? null,
           breaking_change: !!extra.breaking_change,
@@ -623,7 +633,7 @@ export async function route(request, env, { now = () => Date.now(), registryLook
       official: !!s.official,
       version: s.version ?? null,
       repositoryUrl: s.repository_url ?? null,
-      checkInterval: TIER_LABEL[s.tier] ?? TIER_LABEL[3],
+      checkInterval: checkIntervalLabel(s.remotes, s.tier),
       state: s.state,
       failure_reason: s.failureReason ?? null,
       remotes: s.remotes.map((r) => publicRemote(r, data.stats)),

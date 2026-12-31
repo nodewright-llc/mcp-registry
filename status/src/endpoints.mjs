@@ -13,6 +13,17 @@ export const RETIRED_AT = "9999-12-31T23:59:59.999Z";
 // "<>" and not "<", so SQLite does not pick the next_check_at index for it.
 export const ACTIVE_REMOTE_SQL = (alias) => `${alias}.next_check_at <> '${RETIRED_AT}'`;
 
+// The old HTTP+SSE transport, or a URL whose path ends in /sse. When a server
+// also lists another endpoint, this one is secondary. The JS and SQL forms must
+// stay the same: the pages use the first, the counters and summary.json the second.
+export function isLegacyEndpoint(remote) {
+  const path = String(remote?.url ?? "").split("?")[0].replace(/\/+$/, "").toLowerCase();
+  return remote?.transport === "sse" || path.endsWith("/sse");
+}
+
+export const LEGACY_ENDPOINT_SQL = (alias) =>
+  `(${alias}.transport = 'sse' OR lower(rtrim(substr(${alias}.url, 1, instr(${alias}.url || '?', '?') - 1), '/')) LIKE '%/sse')`;
+
 // Every endpoint with what is needed to decide whether it still counts.
 export const ENDPOINT_ROWS_SQL = `SELECT r.id, r.server_name, r.url, r.next_check_at, s.tier, s.removed_at
 FROM remotes r JOIN servers s ON s.name = r.server_name`;

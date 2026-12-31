@@ -140,14 +140,16 @@ test("detail page meta description leads with live status and freshness", () => 
 test("overview /status title stays within the length bound and the description is factual", () => {
   const html = renderOverview({ servers: [], nowMs: NOW, total: 4 }).html;
   const title = titleOf(html);
-  assert.equal(title, "MCP Server Status: Live Uptime for 4 Remote Servers | NodeWright");
+  assert.equal(title, "MCP Server Status: 4 Tracked, 0 Checked in 24 Hours | NodeWright");
   assert.ok(title.length <= 65, title);
-  assert.equal(overviewSeoTitle(4), title);
-  assert.equal(overviewSeoTitle(1059), "MCP Server Status: Live Uptime for 1059 Remote Servers");
-  assert.ok(overviewSeoTitle(1059).length <= 65);
+  assert.equal(overviewSeoTitle(4, 0), title);
+  assert.equal(overviewSeoTitle(9060, 7071), "MCP Server Status: 9060 Tracked, 7071 Checked in 24 Hours");
+  assert.ok(overviewSeoTitle(40000, 39999).length <= 65);
 
   const description = descriptionOf(html);
-  assert.equal(description, overviewSeoDescription(4));
+  assert.equal(description, overviewSeoDescription(4, 0));
+  assert.ok(overviewSeoDescription(40000, 39999).length <= 160);
+  assert.match(description, /4 remote MCP servers tracked, 0 checked in the last 24 hours\./);
   assert.match(description, /Live uptime, latency, and tool-change tracking/);
   assert.match(description, /Cursor, VS Code, and Claude/);
   assert.ok(description.length >= 140 && description.length <= 155, `${description.length}: ${description}`);

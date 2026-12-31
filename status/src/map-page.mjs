@@ -215,7 +215,7 @@ async function show() {
       name.href = "/status/" + encodeURIComponent(s.slug);
       const state = element("span", labels[s.state]);
       state.dataset.state = s.state;
-      const uptime = s.uptime_7d == null ? "N/A" : s.uptime_7d + "%";
+      const uptime = s.uptime_7d == null ? "N/A" : s.uptime_7d + "%" + (s.checks_7d ? " (" + s.checks_7d + (s.checks_7d === 1 ? " check)" : " checks)") : "");
       const latency = s.timed_out ? "Timed out" : s.latency_ms == null ? "N/A" : s.latency_ms + " ms";
       row.append(name, state);
       function appendMetric(label, value) {

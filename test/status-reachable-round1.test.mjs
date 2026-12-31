@@ -182,6 +182,20 @@ const MAIN_OUTPUTS = {
   "/status/feeds/changes.rss": "c020a2be181070f15159a4a9136975228e752fd3a6902002358575e89d124e71",
 };
 
+// Uptime sample sizes were added to summary.json later. Without those three
+// fields the response must still match the recorded hash.
+function withoutSampleSizes(path, body) {
+  if (path !== "/status/api/summary.json") return body;
+  const data = JSON.parse(body);
+  for (const row of data.servers) {
+    for (const key of ["checks_7d", "checks_30d", "first_checked_at"]) {
+      assert.ok(key in row, key);
+      delete row[key];
+    }
+  }
+  return JSON.stringify(data, null, 2);
+}
+
 test("API summaries and all three change feeds are byte-identical to main", { skip }, async () => {
   const { request } = fixture();
   const actual = {};
@@ -189,7 +203,7 @@ test("API summaries and all three change feeds are byte-identical to main", { sk
     const { status, body } = await request(path);
     assert.equal(status, 200, path);
     if (path.startsWith("/status/feeds/")) assert.match(body, /search/, path + " contains the change event");
-    actual[path] = createHash("sha256").update(body).digest("hex");
+    actual[path] = createHash("sha256").update(withoutSampleSizes(path, body)).digest("hex");
   }
   assert.deepEqual(actual, MAIN_OUTPUTS);
 });
