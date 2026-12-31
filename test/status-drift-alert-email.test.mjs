@@ -12,6 +12,7 @@ import { DRIFT_ALERTS_PRICE_ID, DRIFT_ALERTS_PRODUCT_ID, sha256Hex } from "../st
 import { scheduled } from "../status/src/cron.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
+import { withCleanPayment } from "./fixtures/stripe-mock.mjs";
 
 const sqlite = await loadSqlite();
 const skip = sqlite ? false : "node:sqlite is not available in this Node version";
@@ -48,6 +49,7 @@ function paidSession(extra = {}) {
     mode: "subscription",
     status: "complete",
     payment_status: "paid",
+    customer_details: { email: "payer@example.com" },
     livemode: true,
     created: Math.floor(T0 / 1000),
     customer: "cus_1",
@@ -64,7 +66,7 @@ function paidSession(extra = {}) {
 }
 
 function stripeFetch(session = paidSession()) {
-  return async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session);
+  return withCleanPayment(async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session));
 }
 
 function seedServer(d, name = "com.example/alpha") {
@@ -105,7 +107,7 @@ function extractCookie(res) {
 test("#108: /claim uses 303 + HttpOnly SameSite=Strict cookie so refresh and double-submit keep tokens", { skip }, async () => {
   const d = db();
   const session = paidSession();
-  const postRes = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, { now: () => T0, fetch: stripeFetch(session) });
+  const postRes = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch(session) });
   assert.equal(postRes.status, 303);
   assert.equal(postRes.headers.get("location"), "/status/alerts/claimed");
   const setCookie = postRes.headers.get("set-cookie") ?? "";
@@ -133,7 +135,7 @@ test("#108: /claim uses 303 + HttpOnly SameSite=Strict cookie so refresh and dou
 
   // Double-submit of POST /status/alerts/claim with the same cookie redirects cleanly instead of 409.
   const doubleSubmit = await handleStatusRequest(
-    form("/status/alerts/claim", { session_id: session.id }, { origin: ORIGIN, cookie }),
+    form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }, { origin: ORIGIN, cookie }),
     env(d),
     {},
     { now: () => T0 + MIN, fetch: stripeFetch(session) },
@@ -143,7 +145,7 @@ test("#108: /claim uses 303 + HttpOnly SameSite=Strict cookie so refresh and dou
 
   // A different browser without the cookie still gets 409.
   const stranger = await handleStatusRequest(
-    form("/status/alerts/claim", { session_id: session.id }),
+    form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }),
     env(d),
     {},
     { now: () => T0 + MIN, fetch: stripeFetch(session) },
@@ -446,7 +448,7 @@ test("cron runs email delivery even when probe cycle throws, and catches its own
 test("manage page saves, confirms, pauses, and resumes an email destination; unsubscribe token only stops alerts", { skip }, async () => {
   const d = db();
   const session = paidSession();
-  const postRes = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id }), env(d), {}, { now: () => T0, fetch: stripeFetch(session) });
+  const postRes = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d), {}, { now: () => T0, fetch: stripeFetch(session) });
   assert.equal(postRes.status, 303);
   const cookie = extractCookie(postRes);
   const claimed = await handleStatusRequest(new Request(ORIGIN + "/status/alerts/claimed", { headers: { cookie } }), env(d), {}, { now: () => T0 });

@@ -910,7 +910,9 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
           : [
               db
                 .prepare(
-                  "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = ? WHERE id = ? AND destination_enc = ?",
+                  "UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?)," +
+                    // Keep a refund or dispute hold set while this send ran.
+                    " pause_reason = CASE WHEN pause_reason GLOB 'billing_*' THEN pause_reason ELSE ? END WHERE id = ? AND destination_enc = ?",
                 )
                 .bind(nowIso, error, team.id, team.destination_enc),
             ]),
