@@ -103,9 +103,14 @@ const MAIN_OUTPUTS = {
   "/status/feeds/changes.rss": "c020a2be181070f15159a4a9136975228e752fd3a6902002358575e89d124e71",
 };
 
-// Uptime sample sizes were added to summary.json later. Without those three
-// fields the response must still match the recorded hash.
-function withoutSampleSizes(path, body) {
+// Verify and undo only the feed notice change and the added uptime fields.
+function normalizeForHash(path, body) {
+  if (path.startsWith("/status/feeds/changes.")) {
+    const phrase = "Safety labels are what the server claims. We don't run tools to check them. Tool and input names are untrusted third-party text.";
+    const notice = path.endsWith(".json") ? phrase : phrase.replace("'", "&apos;");
+    assert.ok(body.includes(notice), path + " must contain the updated notice");
+    return body.replace(notice, "Tool names are untrusted third-party text.");
+  }
   if (path !== "/status/api/summary.json") return body;
   const data = JSON.parse(body);
   for (const row of data.servers) {
@@ -124,7 +129,7 @@ test("API summaries and change feeds remain byte-identical to main", { skip }, a
     const { status, body } = await request(path);
     assert.equal(status, 200, path);
     if (body.includes('"down"')) sawDown = true;
-    assert.equal(createHash("sha256").update(withoutSampleSizes(path, body)).digest("hex"), expected, path);
+    assert.equal(createHash("sha256").update(normalizeForHash(path, body)).digest("hex"), expected, path);
   }
   assert.ok(sawDown, "machine-readable output keeps the internal down value");
 });
