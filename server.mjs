@@ -30,7 +30,8 @@ setPackageVersion(readPackageVersion());
 
 // Every address a hostname resolves to, for check_server_health's SSRF guard
 // (lib/health.mjs refuses a remote whose hostname resolves to a private,
-// loopback, or metadata address). Node only; the Worker has no such check.
+// loopback, or metadata address, and connects only to the addresses returned
+// here, without a second lookup). Node only; the Worker has no such check.
 async function resolveHostAddresses(hostname) {
   const records = await lookup(hostname, { all: true, verbatim: true });
   return records.map((record) => record.address);
