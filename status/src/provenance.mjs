@@ -10,7 +10,7 @@ import { OPTOUT_HOST_SQL, getOptouts } from "./db.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { registryFetch } from "./core-bridge.mjs";
 import { toolWatchReady } from "./schema.mjs";
-import { effectiveState, serverState } from "./state.mjs";
+import { effectiveState, serverStateOf } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 
 
@@ -213,7 +213,7 @@ const SERVER_COLUMNS = `
 function remoteColumnsSql(hasToolWatch) {
   const base = `
     id, server_name, url, transport, host, state,
-    last_checked_at, backoff_until, last_auth_hint, last_http_status,
+    last_checked_at, next_check_at, backoff_until, last_auth_hint, last_http_status,
     last_state_change_at, last_latency_ms
   `;
   return hasToolWatch
@@ -428,7 +428,7 @@ function serializeProvenance(server, rawRemotes, recentChanges, optouts, nowMs, 
   }
 
   const mismatch = repoOwnerMismatch(server.name, server.repository_url);
-  const status = serverState(visible.map((r) => r.effective));
+  const status = serverStateOf(visible);
   const preferredNorm = preferredUrl ? normalizeRemoteUrl(preferredUrl) : null;
   const primary =
     (preferredNorm && visible.find((r) => normalizeRemoteUrl(r.url) === preferredNorm)) ||

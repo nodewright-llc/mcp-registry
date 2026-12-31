@@ -103,6 +103,20 @@ const MAIN_OUTPUTS = {
   "/status/feeds/changes.rss": "c020a2be181070f15159a4a9136975228e752fd3a6902002358575e89d124e71",
 };
 
+// Uptime sample sizes were added to summary.json later. Without those three
+// fields the response must still match the recorded hash.
+function withoutSampleSizes(path, body) {
+  if (path !== "/status/api/summary.json") return body;
+  const data = JSON.parse(body);
+  for (const row of data.servers) {
+    for (const key of ["checks_7d", "checks_30d", "first_checked_at"]) {
+      assert.ok(key in row, key);
+      delete row[key];
+    }
+  }
+  return JSON.stringify(data, null, 2);
+}
+
 test("API summaries and change feeds remain byte-identical to main", { skip }, async () => {
   const { request } = fixture();
   let sawDown = false;
@@ -110,7 +124,7 @@ test("API summaries and change feeds remain byte-identical to main", { skip }, a
     const { status, body } = await request(path);
     assert.equal(status, 200, path);
     if (body.includes('"down"')) sawDown = true;
-    assert.equal(createHash("sha256").update(body).digest("hex"), expected, path);
+    assert.equal(createHash("sha256").update(withoutSampleSizes(path, body)).digest("hex"), expected, path);
   }
   assert.ok(sawDown, "machine-readable output keeps the internal down value");
 });

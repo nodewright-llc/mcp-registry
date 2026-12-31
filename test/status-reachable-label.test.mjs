@@ -68,7 +68,7 @@ test("overview counts, tables and vendor column say Reachable instead of Up", ()
   const html = renderOverview({ servers, nowMs: NOW }).html;
   assert.match(html, /<li><span class="s s-up">Reachable<\/span> <b>1<\/b><\/li>/);
   assert.match(html, /Reachable, sign-in required/);
-  assert.match(html, /<th>Vendor<\/th><th>Servers<\/th><th>Reachable<\/th>/);
+  assert.match(html, /<th>Vendor<\/th><th>Servers<\/th><th>Reachable<\/th><th>Sign-in<\/th>/);
   assert.doesNotMatch(text(html), /\bUp\b/);
 });
 

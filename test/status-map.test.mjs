@@ -530,7 +530,7 @@ test("slices are cached briefly per parsed filter and page, isolate filters and 
   assert.equal(first.headers.get("cache-control"), "public, max-age=60");
   const data = await first.json();
   assert.equal(data.servers.length, 3);
-  assert.deepEqual(Object.keys(data.servers[0]), ["slug","name","title","state","category","official","uptime_7d","latency_ms","timed_out"]);
+  assert.deepEqual(Object.keys(data.servers[0]), ["slug","name","title","state","category","official","uptime_7d","checks_7d","latency_ms","timed_out"]);
   assert.deepEqual(await (await request("page=1&state=up")).json(), data);
   assert.deepEqual(puts, ["?state=up&page=1", "?state=up&page=1"], "one entry whatever the parameter order");
   const empty = await (await request("state=down")).json();

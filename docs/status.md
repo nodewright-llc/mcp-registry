@@ -43,7 +43,9 @@ endpoints of a curated set of MCP Registry servers answer.
   the 5,500 checks/hour probe budget. Probe runs skip minutes 7, 17, 22, 37 and 52 so they never
   share a minute with discovery or the daily job. A tool-list
   read adds a few HTTP calls to that same host. An OAuth discovery read
-  adds at most two GETs after a 401 or 403. The account is on Workers
+  adds at most two GETs after a 401 or 403. An endpoint that keeps answering
+  a plain 403 (no OAuth challenge) is checked every 24 h whatever its tier,
+  and its page and `checkInterval` say 24 hours. The account is on Workers
   Paid, which is why a run can do 100 checks. Caps are 40,000 tracked remotes.
 
 ## What a check means
@@ -55,6 +57,11 @@ endpoints of a curated set of MCP Registry servers answer.
 | 429 | neither: back off ≥ 1 h (or `Retry-After`), not logged, not in uptime |
 | 404, 405, other 4xx, redirect | answered, unexpected: never "down"; 3 in a row = degraded |
 | URL refused by the SSRF guard | not checked |
+
+Uptime means "it answered". A 404, another unexpected 4xx or a redirect is
+stored as an answered check, so an endpoint can be Degraded with 100% uptime.
+This is on purpose for now: `daily` rows are kept permanently under this
+definition, and changing it would mix two meanings in one percentage.
 
 ## States
 
@@ -69,7 +76,28 @@ endpoints of a curated set of MCP Registry servers answer.
   including a confirmation re-check 5-10 min after the 2nd failure.
 - **Up again**: 2 consecutive oks after degraded or down (1 from unknown).
 - **Unknown**: never checked, or not checked for 3× its interval (our checker
-  stalled). Never shown as down.
+  stalled). Never shown as down. An endpoint waiting for its planned 24 h
+  recheck after repeated plain 403s, or in 429 backoff, keeps its last state.
+  A 403 recheck that is more than 30 minutes overdue does turn Unknown.
+
+A server with several endpoints gets one headline state. A legacy endpoint
+(SSE transport, or a URL path ending in `/sse`) is secondary when the server
+also lists another endpoint:
+
+| Main endpoints | Legacy endpoint | Headline |
+| --- | --- | --- |
+| up | anything | Reachable |
+| degraded | anything | Degraded |
+| down | up or degraded | Degraded, never plain Reachable |
+| down | down, unknown or blocked | Not reachable |
+| unknown or blocked | any | all endpoints count equally |
+
+Endpoints that count equally: all the same state gives that state, any down or
+degraded gives Degraded, otherwise any up gives Reachable. Server-level uptime,
+check counts and the daily chart cover the main endpoints only. The rule lives
+in `headlineRemotes()` (`status/src/state.mjs`) and, for the counters and
+`summary.json`, in SQL in `visibleServersSql()` (`status/src/db.mjs`). A test
+compares the two.
 
 Circuit breaker: if at least 30% of one run's probes of previously healthy
 remotes fail (up or degraded with no failure streak, minimum 5 such probes),
@@ -123,7 +151,11 @@ pages say the owner asked not to be monitored.
 - `/status` pages and `/status/api/summary.json` include `uptime_7d` and
   `uptime_30d` (0-100, or null when there is no history), `latency_ms`, and
   whether a recent tool-list change was breaking (tool removed, renamed, or
-  a new required input on an existing tool).
+  a new required input on an existing tool). `checks_7d`, `checks_30d` and
+  `first_checked_at` give the sample size and history length behind those
+  percentages. `/status/api/<slug>.json` has the same per endpoint, plus
+  `checks_24h`. A 100% from a handful of checks is not a long record, so read
+  the counts too. Pages show the count in brackets after each percentage.
 - `/status/api/summary.json` returns one page of servers (default 500, max
   1,000) plus aggregate counts.
 - `/status/map` is the live ecosystem map. `/status/api/map.json` returns every

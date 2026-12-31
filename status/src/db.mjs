@@ -1,11 +1,12 @@
 // Read queries used by the HTML and JSON routes. Each page does a fixed, small
 // number of queries (no per-server N+1). Rendered output is cached for 300 s.
 
-import { INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS, STALE_FACTOR, TIER_INTERVAL_MS } from "./config.mjs";
-import { ACTIVE_REMOTE_SQL } from "./endpoints.mjs";
+import { FORBIDDEN_BACKOFF_MS, INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS, STALE_FACTOR, TIER_INTERVAL_MS } from "./config.mjs";
+import { ACTIVE_REMOTE_SQL, LEGACY_ENDPOINT_SQL } from "./endpoints.mjs";
 import { failureReason, uptimePercent } from "./failure.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { isOptedOut } from "./scheduler.mjs";
+import { FORBIDDEN_GRACE_MS, effectiveState, headlineRemotes, mainRemotes } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 
 const MAX_REMOTES_PER_PAGE = 20;
@@ -21,7 +22,7 @@ export async function listTracked(db, { descriptions = true } = {}) {
     .prepare(
       `SELECT s.name, s.slug, s.title, ${description}, s.publisher, s.official, s.vendor_keys, s.tier,
               s.opted_out, s.indexable, s.registry_updated_at, s.meta_updated_at, s.version,
-              r.id AS remote_id, r.url, r.transport, r.host, r.state, r.last_checked_at, r.backoff_until,
+              r.id AS remote_id, r.url, r.transport, r.host, r.state, r.last_checked_at, r.next_check_at, r.backoff_until,
               r.last_auth_hint, r.last_http_status, r.last_state_change_at, r.first_checked_at, r.last_latency_ms
        FROM servers s LEFT JOIN remotes r ON r.server_name = s.name AND ${ACTIVE_REMOTE_SQL("r")}
        WHERE s.removed_at IS NULL
@@ -47,18 +48,33 @@ function staleCutoffIso(nowMs, tier) {
   return new Date(nowMs - STALE_FACTOR * interval).toISOString();
 }
 
+// serverState() as SQL over one group. NULL when the group has no such endpoint.
+const rollupSql = (value) => `CASE
+             WHEN COUNT(${value}) = 0 THEN NULL
+             WHEN MIN(${value}) = MAX(${value}) THEN MIN(${value})
+             WHEN SUM(CASE WHEN ${value} IN ('down', 'degraded') THEN 1 ELSE 0 END) > 0 THEN 'degraded'
+             WHEN SUM(CASE WHEN ${value} = 'up' THEN 1 ELSE 0 END) > 0 THEN 'up'
+             ELSE 'unknown'
+           END`;
+
 // Visible servers with a computed display state. Does not load descriptions.
-// Bindings: ?1 now, ?2/?3/?4 stale cutoffs for tiers 1/2/3.
+// Bindings: ?1 now, ?2/?3/?4 stale cutoffs for tiers 1/2/3, ?5/?6 the oldest
+// next_check_at and last_checked_at of a repeated 403 still in its planned wait.
+// Same rules as effectiveState() and headlineRemotes() in state.mjs.
 function visibleServersSql() {
+  const signIn = "effective = 'up' AND last_auth_hint IN ('oauth', 'auth_required')";
   return `WITH vis AS (
     SELECT s.name, s.slug, s.title, s.official, s.tier,
            r.id AS remote_id, r.last_checked_at, r.last_state_change_at, r.last_auth_hint,
+           ${LEGACY_ENDPOINT_SQL("r")} AS legacy,
            CASE
              WHEN r.id IS NULL THEN NULL
              WHEN r.state = 'blocked' THEN 'blocked'
              WHEN r.last_checked_at IS NULL THEN 'unknown'
              WHEN r.backoff_until IS NOT NULL AND r.backoff_until > ?1 THEN COALESCE(r.state, 'unknown')
-             WHEN r.last_checked_at < CASE s.tier WHEN 1 THEN ?2 WHEN 2 THEN ?3 ELSE ?4 END THEN 'unknown'
+             WHEN r.last_checked_at < CASE s.tier WHEN 1 THEN ?2 WHEN 2 THEN ?3 ELSE ?4 END
+               AND NOT (COALESCE(r.last_http_status, 0) = 403 AND COALESCE(r.last_auth_hint, '') = 'auth_required'
+                        AND r.next_check_at >= ?5 AND r.last_checked_at >= ?6) THEN 'unknown'
              ELSE COALESCE(r.state, 'unknown')
            END AS effective
     FROM servers s
@@ -71,20 +87,26 @@ function visibleServersSql() {
           WHERE ry.server_name = s.name AND ${ACTIVE_REMOTE_SQL("ry")} AND NOT (${OPTOUT_HOST_SQL("ry.host")})
         )
       )
-  ), agg AS (
+  ), rolled AS (
     SELECT name, slug, title, official, tier,
            MAX(last_checked_at) AS last_checked_at,
            MAX(last_state_change_at) AS last_state_change_at,
-           MAX(CASE WHEN effective = 'up' AND last_auth_hint IN ('oauth', 'auth_required') THEN 1 ELSE 0 END) AS up_auth,
-           CASE
-             WHEN COUNT(remote_id) = 0 THEN 'unknown'
-             WHEN MIN(effective) = MAX(effective) THEN MIN(effective)
-             WHEN SUM(CASE WHEN effective IN ('down', 'degraded') THEN 1 ELSE 0 END) > 0 THEN 'degraded'
-             WHEN SUM(CASE WHEN effective = 'up' THEN 1 ELSE 0 END) > 0 THEN 'up'
-             ELSE 'unknown'
-           END AS state
+           ${rollupSql("effective")} AS all_state,
+           ${rollupSql("CASE WHEN legacy = 0 THEN effective END")} AS main_state,
+           MAX(CASE WHEN legacy = 1 AND effective IN ('up', 'degraded') THEN 1 ELSE 0 END) AS legacy_answers,
+           MAX(CASE WHEN ${signIn} THEN 1 ELSE 0 END) AS all_auth,
+           MAX(CASE WHEN legacy = 0 AND ${signIn} THEN 1 ELSE 0 END) AS main_auth
     FROM vis
     GROUP BY name, slug, title, official, tier
+  ), agg AS (
+    SELECT name, slug, title, official, tier, last_checked_at, last_state_change_at,
+           CASE WHEN main_state = 'up' THEN main_auth ELSE all_auth END AS up_auth,
+           CASE
+             WHEN main_state IN ('up', 'degraded') THEN main_state
+             WHEN main_state = 'down' AND legacy_answers = 0 THEN 'down'
+             ELSE COALESCE(all_state, 'unknown')
+           END AS state
+    FROM rolled
   )`;
 }
 
@@ -94,6 +116,8 @@ function summaryBind(nowMs) {
     staleCutoffIso(nowMs, 1),
     staleCutoffIso(nowMs, 2),
     staleCutoffIso(nowMs, 3),
+    new Date(nowMs - FORBIDDEN_GRACE_MS).toISOString(),
+    new Date(nowMs - FORBIDDEN_BACKOFF_MS - FORBIDDEN_GRACE_MS).toISOString(),
   ];
 }
 
@@ -127,18 +151,21 @@ export async function listSummaryPage(db, nowMs, { page = 1, pageSize = 500 } = 
   const { results = [] } = await db
     .prepare(
       `${sql} SELECT slug, name, title, official, state, last_checked_at, last_state_change_at
-       FROM agg ORDER BY tier, name LIMIT ?5 OFFSET ?6`,
+       FROM agg ORDER BY tier, name LIMIT ?7 OFFSET ?8`,
     )
     .bind(...summaryBind(nowMs), pageSize, offset)
     .all();
   return results;
 }
 
+const NO_HEALTH = { uptime_7d: null, uptime_30d: null, checks_7d: 0, checks_30d: 0, first_checked_at: null, latency_ms: null, failure_reason: null, breaking_change: false };
+
 // Health extras for one summary.json page: remotes of those names, 7 d checks,
-// 30 d daily rollups, last latency, and recent breaking tool changes.
+// 30 d daily rollups, last latency, and recent breaking tool changes. Uptime and
+// its check counts cover the main endpoints, not a secondary legacy one.
 export async function summaryHealth(db, names, nowMs) {
   const list = (Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name);
-  const out = new Map(list.map((name) => [name, { uptime_7d: null, uptime_30d: null, latency_ms: null, failure_reason: null, breaking_change: false }]));
+  const out = new Map(list.map((name) => [name, { ...NO_HEALTH }]));
   if (list.length === 0) return out;
   const nameJson = JSON.stringify(list);
   const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
@@ -148,37 +175,38 @@ export async function summaryHealth(db, names, nowMs) {
   const [{ results: remotes = [] }, checks7, daily30, missingDaily] = await Promise.all([
     db
       .prepare(
-        `SELECT r.id, r.server_name, r.state, r.last_auth_hint, r.last_http_status, r.last_latency_ms
-         FROM remotes r WHERE ${visibleRemote}
+        `SELECT r.id, r.server_name, r.url, r.transport, r.state, r.last_auth_hint, r.last_http_status, r.last_latency_ms,
+                r.first_checked_at, r.last_checked_at, r.next_check_at, r.backoff_until, s.tier
+         FROM remotes r JOIN servers s ON s.name = r.server_name WHERE ${visibleRemote}
          ORDER BY r.server_name, r.id`,
       )
       .bind(nameJson)
       .all(),
     db
       .prepare(
-        `SELECT r.server_name, COUNT(*) AS checks7, SUM(c.ok) AS ok7
+        `SELECT r.id AS remote_id, COUNT(*) AS checks7, SUM(c.ok) AS ok7
          FROM remotes r JOIN checks c ON c.remote_id = r.id
          WHERE ${visibleRemote} AND c.checked_at >= ?2
-         GROUP BY r.server_name`,
+         GROUP BY r.id`,
       )
       .bind(nameJson, since7)
       .all(),
     db
       .prepare(
-        `SELECT r.server_name, SUM(d.checks) AS checks30, SUM(d.ok) AS ok30
+        `SELECT r.id AS remote_id, SUM(d.checks) AS checks30, SUM(d.ok) AS ok30
          FROM remotes r JOIN daily d ON d.remote_id = r.id
          WHERE ${visibleRemote} AND d.day >= ?2 AND d.day <= ?3
-         GROUP BY r.server_name`,
+         GROUP BY r.id`,
       )
       .bind(nameJson, since30, today)
       .all(),
     db
       .prepare(
-        `SELECT r.server_name, COUNT(*) AS checks, SUM(c.ok) AS ok
+        `SELECT r.id AS remote_id, COUNT(*) AS checks, SUM(c.ok) AS ok
          FROM remotes r JOIN checks c ON c.remote_id = r.id
          WHERE ${visibleRemote} AND c.checked_at >= ?2
            AND NOT EXISTS (SELECT 1 FROM daily d WHERE d.remote_id = c.remote_id AND d.day = substr(c.checked_at, 1, 10))
-         GROUP BY r.server_name`,
+         GROUP BY r.id`,
       )
       .bind(nameJson, `${since30}T00:00:00.000Z`)
       .all(),
@@ -186,11 +214,11 @@ export async function summaryHealth(db, names, nowMs) {
   const byServer = new Map();
   for (const remote of remotes) {
     if (!byServer.has(remote.server_name)) byServer.set(remote.server_name, []);
-    byServer.get(remote.server_name).push(remote);
+    byServer.get(remote.server_name).push({ ...remote, effective: effectiveState(remote, remote.tier, nowMs) });
   }
-  const roll7 = new Map((checks7.results ?? []).map((row) => [row.server_name, row]));
-  const roll30 = new Map((daily30.results ?? []).map((row) => [row.server_name, row]));
-  const rollMissing = new Map((missingDaily.results ?? []).map((row) => [row.server_name, row]));
+  const roll7 = new Map((checks7.results ?? []).map((row) => [row.remote_id, row]));
+  const roll30 = new Map((daily30.results ?? []).map((row) => [row.remote_id, row]));
+  const rollMissing = new Map((missingDaily.results ?? []).map((row) => [row.remote_id, row]));
   const since = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   let changes = [];
   try {
@@ -213,15 +241,24 @@ export async function summaryHealth(db, names, nowMs) {
   }
   for (const name of list) {
     const rows = byServer.get(name) ?? [];
-    const a = roll7.get(name) ?? {};
-    const d = roll30.get(name) ?? {};
-    const t = rollMissing.get(name) ?? {};
-    const representative = rows.find((remote) => failureReason(remote, remote.state)) ?? rows[0] ?? null;
+    if (!rows.length) {
+      out.set(name, { ...NO_HEALTH, breaking_change: breaking.has(name) });
+      continue;
+    }
+    const main = mainRemotes(rows);
+    const sum = (roll, key) => main.reduce((n, r) => n + (roll.get(r.id)?.[key] ?? 0), 0);
+    const checks7d = sum(roll7, "checks7");
+    const checks30d = sum(roll30, "checks30") + sum(rollMissing, "checks");
+    const shown = headlineRemotes(rows);
+    const representative = shown.find((remote) => failureReason(remote, remote.effective)) ?? shown[0];
     out.set(name, {
-      uptime_7d: uptimePercent(a.ok7, a.checks7),
-      uptime_30d: uptimePercent((d.ok30 ?? 0) + (t.ok ?? 0), (d.checks30 ?? 0) + (t.checks ?? 0)),
-      latency_ms: typeof representative?.last_latency_ms === "number" ? representative.last_latency_ms : null,
-      failure_reason: representative ? failureReason(representative, representative.state) : null,
+      uptime_7d: uptimePercent(sum(roll7, "ok7"), checks7d),
+      uptime_30d: uptimePercent(sum(roll30, "ok30") + sum(rollMissing, "ok"), checks30d),
+      checks_7d: checks7d,
+      checks_30d: checks30d,
+      first_checked_at: main.map((r) => r.first_checked_at).filter(Boolean).sort()[0] ?? null,
+      latency_ms: typeof representative.last_latency_ms === "number" ? representative.last_latency_ms : null,
+      failure_reason: failureReason(representative, representative.effective),
       breaking_change: breaking.has(name),
     });
   }
@@ -287,6 +324,7 @@ export function groupServers(rows) {
         host: row.host,
         state: row.state,
         last_checked_at: row.last_checked_at,
+        next_check_at: row.next_check_at,
         backoff_until: row.backoff_until,
         last_auth_hint: row.last_auth_hint,
         last_http_status: row.last_http_status,

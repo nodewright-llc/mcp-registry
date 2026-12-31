@@ -493,24 +493,24 @@ test("overview explains each status with its matching dot below the counts", () 
   assert.match(html, /\.s::before\{[^}]*background:var\(--ring\)/);
 });
 
-test("vendor links run alphabetically down four compact tables", () => {
+test("vendor links run alphabetically down three compact tables", () => {
   const keys = ["zib", "bim", "fim", "arp", "vop", "kip", "dop"];
   const servers = keys.map((slug) => server({ slug, vendor_keys: slug, state: "up" }));
   const { html } = renderOverview({ servers, nowMs: NOW });
   const grid = html.match(/<div class="vendors compact">(.*?)<\/div>/)?.[1];
   assert.ok(grid);
   const tables = grid.split("<table>").slice(1);
-  assert.equal(tables.length, 4);
-  assert.ok(html.includes(".compact{display:flex;align-items:start;gap:16px;--w:32%}.vendors{--w:23%}"));
-  assert.ok(html.includes("@media(min-width:1200px){.compact:not(.vendors):has(>:nth-child(3)),.vendors:has(>:nth-child(4)){justify-content:space-between;--s:auto}"));
+  assert.equal(tables.length, 3);
+  assert.ok(html.includes(".compact{display:flex;align-items:start;gap:16px;--w:32%}.compact table"));
+  assert.ok(html.includes("@media(min-width:1200px){.compact:has(>:nth-child(3)){justify-content:space-between;--s:auto}"));
   assert.ok(html.includes("@media(max-width:1199px){.compact{flex-wrap:wrap;--w:48%}"));
   assert.ok(html.includes(".compact tr>:last-child{padding-right:0}"));
   const mobile = html.split("@media(max-width:760px){").find((block) => block.includes(".compact{display:grid;grid-template-columns:1fr;gap:0}"));
   assert.ok(mobile.includes(".compact:not(.vendors) thead,.compact>table+table thead"));
-  assert.ok(mobile.includes(".vendors{grid-template-columns:minmax(0,max-content) max-content max-content}"));
+  assert.ok(mobile.includes(".vendors{grid-template-columns:minmax(0,max-content) repeat(3,max-content)}"));
   assert.ok(mobile.includes(".compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}"));
   assert.match(mobile, /\.compact>table\+table thead\{position:absolute;clip-path:inset\(50%\)/);
-  for (const table of tables) assert.ok(table.includes("<th>Vendor</th><th>Servers</th><th>Reachable</th>"));
+  for (const table of tables) assert.ok(table.includes("<th>Vendor</th><th>Servers</th><th>Reachable</th><th>Sign-in</th>"));
   assert.deepEqual([...grid.matchAll(/href="\/status\/vendor\/([^"]+)"/g)].map((m) => m[1]), keys.sort());
 });
 

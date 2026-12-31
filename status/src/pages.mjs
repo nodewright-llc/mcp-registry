@@ -1,13 +1,13 @@
 // Page renderers: pure functions from loaded data to { html, indexable }.
 // No D1 access here, so escaping, SEO and wording rules are unit-tested.
 
-import { ABOUT_URL, COVERAGE_WINDOW_HOURS, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT, TIER_LABEL } from "./config.mjs";
+import { ABOUT_URL, COVERAGE_WINDOW_HOURS, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT } from "./config.mjs";
 import { failureReason, uptimePercent } from "./failure.mjs";
 import { parseStoredTools } from "./feeds.mjs";
 import { attr, communityInstallStrip, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { ADD_SERVER_URL, statusViewTabs } from "./map-page.mjs";
-import { STATE_LABEL } from "./state.mjs";
+import { STATE_LABEL, checkIntervalLabel, headlineRemotes } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 import { isPinnedXAds, PINNED_X_ADS } from "./pinned.mjs";
 
@@ -46,8 +46,10 @@ export function serverSeoTitle(name) {
   ]);
 }
 
-export function overviewSeoTitle(count) {
-  const base = `MCP Server Status: Live Uptime for ${count} Remote Servers`;
+// "Tracked" is every listed server. The checked count is separate, because new
+// servers wait in a queue before their first check.
+export function overviewSeoTitle(count, checked) {
+  const base = `MCP Server Status: ${count} Tracked, ${checked} Checked in ${COVERAGE_WINDOW_HOURS} Hours`;
   const branded = `${base} | NodeWright`;
   return branded.length <= SEO_TITLE_MAX ? branded : base;
 }
@@ -62,8 +64,8 @@ export function serverSeoDescription(name, statusSummary, freshness) {
   return shortened.length <= SEO_DESCRIPTION_MAX ? shortened : shortened.slice(0, SEO_DESCRIPTION_MAX);
 }
 
-export function overviewSeoDescription(count) {
-  return `Live uptime, latency, and tool-change tracking for ${count} remote MCP servers. Checked from Cloudflare. One-click install for Cursor, VS Code, and Claude.`;
+export function overviewSeoDescription(count, checked) {
+  return `Live uptime, latency, and tool-change tracking. ${count} remote MCP servers tracked, ${checked} checked in the last ${COVERAGE_WINDOW_HOURS} hours. Install for Cursor, VS Code, and Claude.`;
 }
 
 export function vendorLabel(key) {
@@ -74,8 +76,10 @@ export function vendorKeysOf(server) {
   return String(server.vendor_keys || "").split(",").filter(Boolean);
 }
 
+const isSignIn = (authHint) => authHint === "oauth" || authHint === "auth_required";
+
 function upLabel(state, authHint) {
-  if (state === "up" && (authHint === "oauth" || authHint === "auth_required")) return "Reachable (sign-in required)";
+  if (state === "up" && isSignIn(authHint)) return "Reachable (sign-in required)";
   return STATE_LABEL[state] ?? "Unknown";
 }
 
@@ -170,6 +174,13 @@ function breadcrumbLd(items) {
   };
 }
 
+// An uptime percentage never stands alone: the number of checks behind it
+// follows in brackets, so 100% from one check does not look like a long record.
+function uptimeCell(percent, checks) {
+  if (percent == null) return "n/a";
+  return `${esc(percent)}%${checks == null ? "" : ` (${esc(checks)})`}`;
+}
+
 // --- Server page -----------------------------------------------------------
 
 // data: { server, remotes: [{...row, effective}], stats: Map, daily, related,
@@ -180,8 +191,9 @@ export function renderServerPage(data) {
   const heading = headingName(server);
   const path = `/status/${server.slug}`;
   const vendors = vendorKeysOf(server);
-  const interval = TIER_LABEL[server.tier] ?? TIER_LABEL[3];
-  const authHint = remotes.find((r) => r.effective === "up")?.last_auth_hint ?? remotes[0]?.last_auth_hint;
+  const interval = checkIntervalLabel(remotes, server.tier);
+  const headline = headlineRemotes(remotes);
+  const authHint = headline.find((r) => r.effective === "up")?.last_auth_hint ?? remotes[0]?.last_auth_hint;
   const label = upLabel(state, authHint);
 
   if (server.opted_out || data.hostOptedOut) {
@@ -201,6 +213,7 @@ ${installBox(server.name)}`,
   }
 
   const lastChecked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort().pop() ?? null;
+  const firstChecked = remotes.map((r) => r.first_checked_at).filter(Boolean).sort()[0] ?? null;
   let stateLine = "";
   if (state === "down") {
     const down = remotes.find((r) => r.effective === "down") ?? remotes[0];
@@ -214,7 +227,7 @@ ${installBox(server.name)}`,
   } else if (state === "degraded") {
     stateLine = `<p>Degraded: recent checks failed, were slow (p50 over 3 s), or the endpoint keeps answering with an unexpected HTTP status.</p>`;
   }
-  const reasons = remotes.map((r) => failureReason(r, r.effective)).filter(Boolean);
+  const reasons = headline.map((r) => failureReason(r, r.effective)).filter(Boolean);
   if (reasons.length) {
     stateLine += `<p>Failure reason: ${esc(reasons[0])}.</p>`;
   }
@@ -222,9 +235,8 @@ ${installBox(server.name)}`,
   const rows = remotes
     .map((r) => {
       const s = stats.get(r.id) ?? {};
-      const up30 = uptimePercent(s.ok30, s.checks30);
       const reason = failureReason(r, r.effective);
-      return `<tr><td><code>${esc(r.url)}</code></td><td>${esc(r.transport)}</td><td>${stateBadge(r.effective, upLabel(r.effective, r.last_auth_hint))}</td><td>${esc(authText(r.last_auth_hint))}</td><td>${esc(reason ?? "n/a")}</td><td>${esc(r.last_http_status ?? "n/a")}</td><td>${r.last_latency_ms != null ? `${esc(r.last_latency_ms)} ms` : "n/a"}</td><td>${s.p50 != null ? `${esc(s.p50)} ms` : "n/a"}</td><td>${esc(pct(s.ok24, s.checks24))}</td><td>${esc(pct(s.ok7, s.checks7))}</td><td>${up30 != null ? `${esc(up30)}%` : "n/a"}</td><td>${esc(relativeTime(r.last_checked_at, nowMs))}</td></tr>`;
+      return `<tr><td><code>${esc(r.url)}</code></td><td>${esc(r.transport)}</td><td>${stateBadge(r.effective, upLabel(r.effective, r.last_auth_hint))}</td><td>${esc(authText(r.last_auth_hint))}</td><td>${esc(reason ?? "n/a")}</td><td>${esc(r.last_http_status ?? "n/a")}</td><td>${r.last_latency_ms != null ? `${esc(r.last_latency_ms)} ms` : "n/a"}</td><td>${s.p50 != null ? `${esc(s.p50)} ms` : "n/a"}</td><td>${uptimeCell(uptimePercent(s.ok24, s.checks24), s.checks24)}</td><td>${uptimeCell(uptimePercent(s.ok7, s.checks7), s.checks7)}</td><td>${uptimeCell(uptimePercent(s.ok30, s.checks30), s.checks30)}</td><td>${esc(relativeTime(r.last_checked_at, nowMs))}</td></tr>`;
     })
     .join("\n");
 
@@ -266,6 +278,7 @@ ${toolFlagHtml({ remotes })}
 <tbody>
 ${rows || `<tr><td colspan="12">No remote endpoints are tracked.</td></tr>`}
 </tbody></table></div>
+${firstChecked ? `<p class="muted">First checked ${esc(relativeTime(firstChecked, nowMs))}. Uptime covers only checks since then, with the number of checks in brackets. Any answer counts as reachable here, including a 404 or a redirect.</p>` : ""}
 ${daily.length ? `<p class="muted">Daily uptime, last ${daily.length} days: ${sparkline(daily)}</p>` : ""}
 ${toolWatchSection(server, remotes, data.toolChanges ?? [])}
 <h2>${isPinnedXAds(server) ? "Pinned server data" : "Registry data"}</h2>
@@ -376,11 +389,10 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview tr>:nth-child(4),.overview tr>:nth-child(5){text-align:right}
 .overview td:last-child{white-space:nowrap}
 .compact{display:flex;align-items:start;gap:16px;--w:32%}
-.vendors{--w:23%}
 .compact table{width:var(--s,var(--w));max-width:var(--w);min-width:0}
 .compact tr>:last-child{padding-right:0}
 @media(min-width:1200px){
-.compact:not(.vendors):has(>:nth-child(3)),.vendors:has(>:nth-child(4)){justify-content:space-between;--s:auto}
+.compact:has(>:nth-child(3)){justify-content:space-between;--s:auto}
 }
 @media(max-width:1199px){
 .compact{flex-wrap:wrap;--w:48%}
@@ -391,7 +403,8 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 @media(max-width:760px){
 .key{grid-template-columns:1fr}
 .compact{display:grid;grid-template-columns:1fr;gap:0}
-.vendors{grid-template-columns:minmax(0,max-content) max-content max-content}
+.vendors{grid-template-columns:minmax(0,max-content) repeat(3,max-content)}
+.vendors :is(th,td){padding-inline:6px}
 .compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
 .compact:not(.vendors) thead,.compact>table+table thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
 .compact:not(.vendors) tbody td:first-child{border-bottom:0;padding-bottom:2px}
@@ -539,7 +552,7 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
     for (const s of servers) {
       if (s.opted_out) continue;
       if (s.state === "up") {
-        if (s.authHint === "oauth" || s.authHint === "auth_required") counts.upAuth++;
+        if (isSignIn(s.authHint)) counts.upAuth++;
         else counts.up++;
       } else if (s.state in counts) counts[s.state]++;
       else counts.unknown++;
@@ -555,28 +568,28 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
   const vendors = new Map();
   for (const s of visible) {
     for (const key of vendorKeysOf(s)) {
-      const v = vendors.get(key) ?? { total: 0, up: 0 };
+      const v = vendors.get(key) ?? { total: 0, up: 0, upAuth: 0 };
       v.total++;
-      if (s.state === "up") v.up++;
+      if (s.state === "up") v[isSignIn(s.authHint) ? "upAuth" : "up"]++;
       vendors.set(key, v);
     }
   }
-  const uptimeText = (value) => (value == null ? "n/a" : `${value}%`);
   // HTML closes each cell at the next td or the end of the row, and each
   // row at the next tr or the end of the section. Omit optional end tags
   // to keep the overview tables within the page budget.
   const row = (s) =>
-    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}${overviewBadge(s)}<td>${esc(s.failureReason ?? "n/a")}<td>${esc(uptimeText(s.uptime7d))}<td>${esc(uptimeText(s.uptime30d))}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
+    `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}${overviewBadge(s)}<td>${esc(s.failureReason ?? "n/a")}<td>${uptimeCell(s.uptime7d, s.checks7d)}<td>${uptimeCell(s.uptime30d, s.checks30d)}<td>${s.breakingChange ? "Breaking" : s.lastChange ? "State change" : "n/a"}<td>${esc(relativeTime(s.lastChange, nowMs))}`;
   const vendorRows = [...vendors.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a><td>${v.total}<td>${v.up}`);
+    .map(([key, v]) => `<tr><td><a href="/status/vendor/${attr(key)}">${esc(vendorLabel(key))}</a><td>${v.total}<td>${v.up}<td>${v.upAuth}`);
   const indexable = visible.filter((s) => s.indexable).slice(0, 100);
 
+  const coverage = checkCoverage(visible, nowMs);
   const body = `${statusTop("table")}
 <header>
 <div class="title"><h1>Live MCP server status</h1>
 <a class="btn" href="${safeHref(ADD_SERVER_URL)}" rel="noopener">+ Add a server</a></div>
-<p>${n} remote MCP servers from ${visible.some(isPinnedXAds) ? "the official MCP Registry and pinned entries" : "the official MCP Registry"}, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} ${esc(coverageSentence(checkCoverage(visible, nowMs)))} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
+<p>${n} remote MCP servers from ${visible.some(isPinnedXAds) ? "the official MCP Registry and pinned entries" : "the official MCP Registry"}, checked from Cloudflare's network as often as every 10 minutes. ${lastRun ? `Our checker last ran ${esc(relativeTime(lastRun.finished_at, nowMs))}.` : ""} ${esc(coverageSentence(coverage))} <a href="/status/about">How we check</a>. Tool-list changes: <a href="/status/feeds/changes.json">JSON</a> · <a href="/status/feeds/changes.atom">Atom</a>.</p>
 <p class="muted count-note">Since December 28, when this board listed 2,059 servers, automatic discovery has added servers from the official MCP Registry, and we added X Ads MCP separately.</p>
 </header>
 <ul class="metrics">
@@ -598,11 +611,11 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 ${mcpLockFunnel()}
 ${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
-${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
+${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
-${vendorRows.length ? `<div class="vendors compact">${groupTables(vendorRows, 4, "<th>Vendor</th><th>Servers</th><th>Reachable</th>")}</div>` : "<p>No vendor servers tracked yet.</p>"}
+${vendorRows.length ? `<div class="vendors compact">${groupTables(vendorRows, 3, "<th>Vendor</th><th>Servers</th><th>Reachable</th><th>Sign-in</th>")}</div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
-${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d</th><th>Uptime 30 d</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
+${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}
 <details class="policy"><summary>Provenance and neutrality</summary>
 <p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p></details>`;
@@ -612,8 +625,8 @@ ${breakingSection(visible)}
       bodyClass: "overview",
       inlineInstall: true,
       extraCss: OVERVIEW_CSS,
-      title: overviewSeoTitle(n),
-      description: overviewSeoDescription(n),
+      title: overviewSeoTitle(n, coverage.checked),
+      description: overviewSeoDescription(n, coverage.checked),
       canonical: "/status",
       indexable: true,
       jsonLd: [
@@ -848,13 +861,14 @@ ${keyBlock}
 <h2>What the states mean</h2>
 <ul>
 <li><b>Reachable</b>: the endpoint answered, including an authentication challenge (401/403). It does not mean the server's tools work.</li>
-<li><b>Degraded</b>: one or two recent failures, a p50 latency over 3 seconds, or three answers in a row with an unexpected status (for example 404 or 405, or a redirect). An answer like 404 or 405 is never counted as not reachable.</li>
+<li><b>Degraded</b>: one or two recent failures, a p50 latency over 3 seconds, or three answers in a row with an unexpected status (for example 404 or 405, or a redirect). An answer like 404 or 405 is never counted as not reachable, and it counts as an answer in the uptime numbers.</li>
 <li><b>Not reachable</b>: our checker could not reach it at least 3 times in a row over at least 15 minutes, including a confirmation re-check. The cause may be the network between Cloudflare and the server.</li>
 <li><b>Unknown</b>: not checked yet, or our checker has not run recently.</li>
 </ul>
+<p>When a server lists an old SSE endpoint next to its main one, the main endpoint decides the headline. If the main endpoint is not reachable but the SSE one answers, the server is degraded.</p>
 <p>If 30% or more of one run's checks fail, we treat it as our own network problem and record no failures for that run. HTTP 429 means we back off (at least 1 hour, longer if <code>Retry-After</code> says so) and it never counts against uptime.</p>
 <h2>How often</h2>
-<p>Tier 1 servers (vendors' own verified namespaces, at most 150 remotes) about every 10 minutes, tier 2 active servers (at most 1,500 remotes) every 60 minutes, and tier 3 long-tail servers every 24 hours, at most 2 remotes per host per run, 100 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
+<p>Tier 1 servers (vendors' own verified namespaces, at most 150 remotes) about every 10 minutes, tier 2 active servers (at most 1,500 remotes) every 60 minutes, and tier 3 long-tail servers every 24 hours. An endpoint that keeps answering a plain 403 is checked every 24 hours whatever its tier. Limits: at most 2 remotes per host per run, 100 checks per run, 12 at a time. A tool-list read adds a few requests to that same host and does not shorten the interval. An OAuth discovery read adds at most two GETs after a 401 or 403. Checks run from Cloudflare's network, usually from one location per run. The account is on the Workers Paid plan.</p>
 <h2>User-Agent</h2>
 <p><code>${esc(STATUS_USER_AGENT)}</code></p>
 <h2>Opt out</h2>
