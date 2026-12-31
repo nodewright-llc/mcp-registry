@@ -14,6 +14,11 @@ import { badgeSvg, feedCacheSuffix, robotsTxt, sitemapIndex, sitemapStatus, summ
 
 import { applyOutcome, effectiveState } from "../status/src/state.mjs";
 
+import { hashToolList, planToolWrite } from "../status/src/tool-watch.mjs";
+import { changesFeed, changesAtom, changesRss, historyFeed } from "../status/src/feeds.mjs";
+import { buildMapModel } from "../status/src/map-data.mjs";
+import { renderMap } from "../status/src/map-page.mjs";
+
 const NOW = Date.parse("2026-12-12T12:00:00Z");
 const ago = (h) => new Date(NOW - h * 3600_000).toISOString();
 const XSS = `"><script>alert(1)</script><img src=x onerror=alert(2)>'\`</title></script>`;
@@ -557,4 +562,122 @@ test("mobile overview keeps stacked non-vendor cells together", () => {
     block.includes(".compact:not(.vendors) tbody td:first-child{border-bottom:0;padding-bottom:2px}") &&
     block.includes(".compact:not(.vendors) tbody td:last-child{padding-left:0;padding-top:2px}")
   ));
+});
+
+function scan(tool, state = {}) {
+  return planToolWrite({ id: 1, server_name: server().name, ...state }, hashToolList([tool]), ago(1));
+}
+
+const readTool = { name: "notes_read", annotations: { readOnlyHint: true } };
+
+function checkChangeTypes(changes, expected) {
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].change_type, "changed");
+  assert.deepEqual(JSON.parse(changes[0].fields_json).changeTypes, expected);
+  assert.deepEqual(changesFeed(changes, ago(0)).events[0].changeTypes, expected);
+}
+
+test("missing safety hints compare using MCP defaults in both directions", () => {
+  const missing = { name: "notes_read" };
+  for (const [key, value] of Object.entries({
+    readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true,
+  })) {
+    const explicit = { ...missing, annotations: { [key]: value } };
+    const other = { ...missing, annotations: { [key]: !value } };
+    for (const [before, after] of [[missing, explicit], [explicit, missing]]) {
+      const { changes } = scan(after, scan(before).state);
+      for (const row of changes) {
+        const data = JSON.parse(row.fields_json);
+        assert.equal(data.safetyChanges, undefined);
+        assert.ok(!data.changeTypes?.includes("safety_label_changed"));
+      }
+    }
+    for (const [before, after, previous] of [[missing, other, value], [other, missing, !value]]) {
+      const { changes } = scan(after, scan(before).state);
+      checkChangeTypes(changes, ["safety_label_changed"]);
+      assert.deepEqual(JSON.parse(changes[0].fields_json).safetyChanges, {
+        [key]: { previous, current: !previous },
+      });
+    }
+  }
+});
+
+test("readOnlyHint true to false records a safety label change", () => {
+  const after = { ...readTool, annotations: { readOnlyHint: false } };
+  checkChangeTypes(scan(after, scan(readTool).state).changes, ["safety_label_changed"]);
+});
+
+test("destructiveHint false to true records a safety label change", () => {
+  const before = { name: "notes_edit", annotations: { destructiveHint: false } };
+  const after = { ...before, annotations: { destructiveHint: true } };
+  checkChangeTypes(scan(after, scan(before).state).changes, ["safety_label_changed"]);
+});
+
+test("a newly required parameter records a breaking input change", () => {
+  const before = { ...readTool, inputSchema: { properties: { zone: {} } } };
+  const after = { ...before, inputSchema: { ...before.inputSchema, required: ["zone"] } };
+  checkChangeTypes(scan(after, scan(before).state).changes, ["breaking_input_change"]);
+});
+
+test("an unchanged tool produces no change", () => {
+  assert.equal(scan(readTool, scan(readTool).state), null);
+});
+
+test("unchanged scans preserve existing hashes and silently fill legacy safety baselines once", () => {
+  const first = scan(readTool);
+  const [tool] = JSON.parse(first.state.tools_json);
+  assert.equal(first.state.list_hash, "9186eb0f6c57bf33d7adc8440c9f356bae6b3c64ead9b45d7b10cac489280f29");
+  assert.equal(tool.hash, "e7ae8cc2afe58a50e82cae3c0963dc38c552425b74db39a76bf105612936ede7");
+  delete tool.safety;
+  const legacy = { ...first.state, tools_json: JSON.stringify([tool]) };
+  const fill = scan(readTool, legacy);
+  assert.deepEqual(fill.changes, []);
+  assert.equal(fill.snapshot, null);
+  assert.equal(scan(readTool, fill.state), null);
+  const edit = { ...readTool, annotations: { readOnlyHint: false } };
+  assert.equal(JSON.parse(scan(edit, legacy).changes[0].fields_json).safetyChanges, undefined);
+  const result = scan(edit, fill.state);
+  assert.deepEqual(JSON.parse(result.changes[0].fields_json).safetyChanges.readOnlyHint, { previous: true, current: false });
+  const html = page({}, result.state, { toolChanges: result.changes });
+  assert.match(html, /The server changed its label for notes_read from read-only to can change things\./);
+  assert.doesNotMatch(html, /<b>Breaking changes/);
+});
+
+test("both labels survive one changed row in every feed and on the detail page", () => {
+  const before = { name: "notes_search", annotations: { destructiveHint: false, openWorldHint: false, idempotentHint: true },
+    inputSchema: { properties: { tenant_id: {} } } };
+  const after = { ...before, annotations: { destructiveHint: true, openWorldHint: true, idempotentHint: false, title: "discardme", readOnlyHint: "discardme" },
+    inputSchema: { properties: { tenant_id: {}, zone: {} }, required: ["zone", "tenant_id"] } };
+  const { changes, state } = scan(after, scan(before).state);
+  checkChangeTypes(changes, ["safety_label_changed", "breaking_input_change"]);
+  const data = JSON.parse(changes[0].fields_json);
+  assert.deepEqual(data.safetyChanges.destructiveHint, { previous: false, current: true });
+  assert.deepEqual(data.addedRequired, ["tenant_id", "zone"]);
+  assert.equal(data.impactReason, "required_param");
+  assert.equal(data.impact, "breaking");
+  assert.doesNotMatch(state.tools_json, /discardme/);
+  const model = buildMapModel({ servers: [], nowMs: NOW });
+  for (const output of [
+    JSON.stringify(changesFeed(changes, ago(0))), JSON.stringify(historyFeed({ changes })),
+    changesAtom(changes, ago(0)), changesRss(changes, ago(0)),
+    renderMap({ model, nowMs: NOW, changes }).html, page({}, state, { toolChanges: changes }),
+  ]) {
+    assert.match(output, /The server changed its label for notes_search from only adds data to can overwrite or delete data\./);
+    assert.doesNotMatch(output, /outside systems\.\./);
+    assert.match(output, /The server changed its label for notes_search from repeating has no extra effect to repeating can have extra effects\./);
+    assert.match(output, /can interact with outside systems/);
+    assert.match(output, /Breaking input change: notes_search now requires tenant_id, zone/);
+    assert.doesNotMatch(output, /discardme/);
+  }
+});
+
+test("newly required property alone breaks input and published names are bounded and safe", () => {
+  const tool = { name: XSS, inputSchema: { properties: {} } };
+  const next = { ...tool, inputSchema: { properties: { [XSS]: {} }, required: [XSS] } };
+  const { changes, state } = scan(next, scan(tool).state);
+  const labels = changesFeed(changes, ago(0)).events[0].labels;
+  assert.match(labels[0], /^Breaking input change: name-sha256:[a-f0-9]{64} now requires name-sha256:[a-f0-9]{64}$/);
+  assert.doesNotMatch(page({}, state, { toolChanges: changes }), /alert\(1\)/);
+  const many = scan({ ...readTool, inputSchema: { required: ["a","b","c","d","e","f"] } }, scan(readTool).state);
+  assert.match(changesFeed(many.changes).events[0].labels[0], /a, b, c, d, e and 1 more/);
 });

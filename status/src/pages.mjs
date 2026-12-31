@@ -3,7 +3,7 @@
 
 import { ABOUT_URL, COVERAGE_WINDOW_HOURS, MCP_ENDPOINT, ORIGIN, REPO_URL, STATUS_USER_AGENT } from "./config.mjs";
 import { failureReason, uptimePercent } from "./failure.mjs";
-import { parseStoredTools } from "./feeds.mjs";
+import { changeLabels, parseStoredTools } from "./feeds.mjs";
 import { attr, communityInstallStrip, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { ADD_SERVER_URL, statusViewTabs } from "./map-page.mjs";
@@ -817,15 +817,25 @@ function toolWatchSection(server, remotes, changes = []) {
 <ul>${names}${more}</ul>`;
     })
     .join("\n");
-  const breaking = (changes ?? []).filter((row) => changeImpact(row) === "breaking").slice(0, 10);
-  const breakingHtml = breaking.length
-    ? `<p><b>Breaking changes</b></p><ul>${breaking
-        .map((row) => `<li>${esc(row.change_type)} <code>${esc(row.tool_name || "(tool list)")}</code> · ${esc(row.seen_at ?? "")}</li>`)
-        .join("")}</ul>`
-    : "";
+  const breaking = [];
+  const safety = [];
+  for (const row of changes ?? []) {
+    const labels = changeLabels(row);
+    const isBreaking = changeImpact(row) === "breaking";
+    if (!isBreaking && !labels.length) continue;
+    const items = isBreaking ? breaking : safety;
+    if (items.length >= 10) continue;
+    const text = labels.length ? labels.map(esc).join("<br>")
+      : `${esc(row.change_type)} <code>${esc(row.tool_name || "(tool list)")}</code>`;
+    items.push(`<li>${text} · ${esc(row.seen_at ?? "")}</li>`);
+  }
+  function section(title, items) {
+    return items.length ? `<p><b>${title}</b></p><ul>${items.join("")}</ul>` : "";
+  }
   return `<h2>Tool list</h2>
 <p class="muted">What an anonymous client saw. Not a statement that the tools are safe. A breaking change is a removed tool, a renamed tool, or a new required input on an existing tool. <a href="/status/feeds/servers/${attr(server.slug)}.json">History JSON</a></p>
-${breakingHtml}
+${section("Breaking changes", breaking)}
+${section("Safety label changes", safety)}
 ${blocks}`;
 }
 
@@ -851,10 +861,11 @@ export function renderAbout({ publicKey = null } = {}) {
 <li>five SHA-256 hashes per tool: name and title together, the description, the input schema, the output schema, and the annotations (each missing value is hashed as null)</li>
 <li>a SHA-256 of those five hashes, and a SHA-256 of the full list in the order the server returned</li>
 <li>the tool count, the time, and the protocol version the server returned</li>
+<li>required input names and only four boolean annotation values when supplied: <code>readOnlyHint</code>, <code>destructiveHint</code>, <code>idempotentHint</code> and <code>openWorldHint</code></li>
 <li>the tool names, so a feed can say which name was added, removed or changed, and which of those five fields changed</li>
 </ul>
-<p>Description text, schemas and annotations are not stored and are not put in the feeds. Only the hashes are kept. A later check compares them. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded, and a changed tool names the fields whose hashes differ. A protocol error or a partial list does not count as tools disappearing.</p>
-<p>Feeds: <a href="/status/feeds/changes.json">JSON</a> (paged with a <code>next</code> link), <a href="/status/feeds/changes.atom">Atom</a>, <a href="/status/feeds/changes.rss">RSS</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type, the changed field names and timestamps only.</p>
+<p>We discard description text, full schemas and all other annotation values after hashing. Safety labels describe what the server claims. We do not run tools to verify those claims. The first complete list is a baseline and does not emit change events. After that, added, removed and changed tools are recorded, and a changed tool names the fields whose hashes differ. A protocol error or a partial list does not count as tools disappearing.</p>
+<p>Feeds: <a href="/status/feeds/changes.json">JSON</a> (paged with a <code>next</code> link), <a href="/status/feeds/changes.atom">Atom</a>, <a href="/status/feeds/changes.rss">RSS</a>, and a per-server history JSON linked from each status page. They carry hashes, tool names, the change type, the changed field names and timestamps. They also describe safety label changes and newly required inputs.</p>
 <h2>Signatures</h2>
 <p>Feed bodies are signed with Ed25519. The private key stays in the Worker secret <code>FEED_SIGNING_PRIVATE_KEY</code> and is not in the source repository. Pin the public key printed below, or the fingerprint in the repository README, before you trust a signature. Do not trust the <code>X-NodeWright-Public-Key</code> header on its own: a response can carry any key. <code>X-NodeWright-Key-Id</code> is the first 16 hex characters of the SHA-256 of the raw public key, and the same id is the <code>keyId</code> field inside a signed JSON feed. Check that it matches the pinned fingerprint, then verify the exact GET body. Also check <code>generatedAt</code> and reject a feed that is older than you accept. Steps: <a href="https://github.com/nodewright-llc/mcp-registry/blob/main/docs/feed-signing.md">docs/feed-signing.md</a>.</p>
 ${keyBlock}
