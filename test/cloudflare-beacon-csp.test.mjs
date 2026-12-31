@@ -7,17 +7,21 @@ import { smitheryResponse } from "../remote/smithery-page.mjs";
 const origin = "https://mcp.nodewright.com";
 const script = "https://static.cloudflareinsights.com";
 const connect = "https://cloudflareinsights.com";
+const rum = "https://mcp.nodewright.com/cdn-cgi/rum";
 
 for (const [path, respond, scripts, connections] of [
-  ["/claude", claudeStartResponse, [script], [connect]],
+  ["/claude", claudeStartResponse, [script], [connect, rum]],
   ["/smithery", smitheryResponse, ["'self'", script], [origin, connect]],
 ]) {
   test(`${path} CSP allows only the expected sources for each directive`, () => {
     const response = respond(new Request(origin + path));
     const csp = response.headers.get("content-security-policy");
     const directives = csp.split(";").map(part => part.trim().split(/\s+/));
+    const connectDirectives = directives.filter(([name]) => name === "connect-src");
+    assert.deepEqual(connectDirectives, [["connect-src", ...connections]]);
     for (const token of directives.flat()) {
-      assert.doesNotMatch(token, /^(?:https?:|\*)$/);
+      assert.equal(token.includes("*"), false, token);
+      assert.doesNotMatch(token, /^[a-z][a-z0-9+.-]*:$/i);
     }
     assert.deepEqual(directives, [
       ["default-src", "'none'"],
