@@ -238,27 +238,77 @@ function periodStart(sub) {
 //
 // A refund or dispute does not change the subscription status in Stripe, so a
 // later "active" event or the daily reconcile would undo a plain status change.
-// The hold is therefore kept in pause_reason, which needs no migration:
-//   billing_refund:<period start>  ends when a later billing period starts
-//   billing_dispute:<dispute id>   ends when that dispute is won or withdrawn
-// A held team is 'inactive', and inactive teams cannot change settings, so the
-// manage page cannot clear a hold. paused_at is left alone.
+// Holds are therefore kept in pause_reason, separated by one space, which needs
+// no migration:
+//   billing_refund:<period start>:<charge id>  ends when a later period starts
+//   billing_dispute:<dispute id>               ends when that dispute is won or withdrawn
+// The older "billing_refund:<period start>" is still read. The team is active
+// again only when no hold is left. A held team is 'inactive', and inactive teams
+// cannot change settings, so the manage page cannot clear a hold. alerts.mjs
+// keeps any value that starts with "billing_". paused_at is left alone.
 const REFUND_HOLD = "billing_refund:";
 const DISPUTE_HOLD = "billing_dispute:";
-const CLEARED_PAUSE_SQL = "CASE WHEN paused_at IS NULL THEN NULL ELSE 'manual' END";
+const NOT_HELD_SQL = "(pause_reason IS NULL OR pause_reason NOT GLOB 'billing_*')";
+// Only the newest refund holds matter: they end when a later period starts, so
+// the one with the latest start always outlives the others.
+const MAX_REFUND_HOLDS = 5;
+const MAX_DISPUTE_HOLDS = 20;
+// Stands for every dispute above the limit. No Stripe id matches it, so it
+// stays until someone checks the team by hand.
+const DISPUTE_OVERFLOW = DISPUTE_HOLD + "overflow";
+const WRITE_ATTEMPTS = 5;
 
-// SQL for the status and pause_reason columns. status and start are numbered
-// placeholders for the status Stripe reports and the current period start.
-function holdAwareSql(status, start) {
-  const held =
-    "(pause_reason GLOB '" + DISPUTE_HOLD + "*' OR (pause_reason GLOB '" + REFUND_HOLD + "*'" +
-    " AND CAST(substr(pause_reason, " + (REFUND_HOLD.length + 1) + ") AS INTEGER) >= " + start + "))";
-  return (
-    " status = CASE WHEN " + status + " = 'active' AND " + held + " THEN 'inactive' ELSE " + status + " END," +
-    " pause_reason = CASE WHEN " + status + " = 'active' AND pause_reason GLOB 'billing_*' AND NOT " + held +
-    " THEN " + CLEARED_PAUSE_SQL + " ELSE pause_reason END,"
-  );
+const holdsOf = (reason) => (typeof reason === "string" && reason.startsWith("billing_") ? reason.split(" ").filter(Boolean) : []);
+
+// Period start of a refund hold, or null for any other hold. A refund hold
+// that cannot be read counts as "other", so it never ends by itself.
+function refundHoldStart(hold) {
+  const m = /^billing_refund:(\d+)(?::[A-Za-z0-9_]*)?$/.exec(hold);
+  return m ? Number(m[1]) : null;
 }
+
+function addHold(holds, hold) {
+  if (holds.includes(hold)) return holds;
+  if (hold.startsWith(REFUND_HOLD)) {
+    const others = holds.filter((h) => refundHoldStart(h) === null);
+    const refunds = holds.filter((h) => refundHoldStart(h) !== null).concat(hold);
+    refunds.sort((a, b) => refundHoldStart(b) - refundHoldStart(a));
+    return [...others, ...refunds.slice(0, MAX_REFUND_HOLDS)];
+  }
+  if (holds.filter((h) => h.startsWith(DISPUTE_HOLD)).length < MAX_DISPUTE_HOLDS) return [...holds, hold];
+  console.error("mcp-status: alerts team has too many disputes; check by hand");
+  return holds.includes(DISPUTE_OVERFLOW) ? holds : [...holds, DISPUTE_OVERFLOW];
+}
+
+// The team state for what Stripe reports now, after holds. Refund holds of an
+// earlier period end only while Stripe reports the subscription as active.
+function withHolds(status, start, holds) {
+  if (status !== "active") return { status, holds };
+  const left = holds.filter((h) => refundHoldStart(h) === null || refundHoldStart(h) >= start);
+  return { status: left.length ? "inactive" : "active", holds: left };
+}
+
+// Writes status and holds only if the row is unchanged since it was read, so
+// two webhooks at once cannot drop each other's holds. Returns false when the
+// row changed; the caller reads it again.
+async function writeTeamState(db, row, next, nowMs, { customer = null, eventCreated = row.stripe_event_created } = {}) {
+  const had = holdsOf(row.pause_reason).length > 0;
+  const mode = next.holds.length ? "set" : had ? "clear" : "keep";
+  const res = await db
+    .prepare(
+      "UPDATE alert_teams SET status = ?1," +
+        " pause_reason = CASE ?2 WHEN 'set' THEN ?3 WHEN 'clear' THEN CASE WHEN paused_at IS NULL THEN NULL ELSE 'manual' END ELSE pause_reason END," +
+        " stripe_customer_id = COALESCE(?4, stripe_customer_id)," +
+        " stripe_event_created = ?5," +
+        " canceled_at = CASE WHEN ?1 = 'canceled' THEN COALESCE(canceled_at, ?6) ELSE NULL END" +
+        " WHERE id = ?7 AND status = ?8 AND pause_reason IS ?9 AND stripe_event_created IS ?10",
+    )
+    .bind(next.status, mode, next.holds.join(" "), customer, eventCreated, iso(nowMs), row.id, row.status, row.pause_reason, row.stripe_event_created)
+    .run();
+  return Number(res?.meta?.changes ?? 0) === 1;
+}
+
+const teamById = (db, id) => db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(id).first();
 
 // Maps a Stripe subscription status to alert_teams.status.
 export function teamStatusFor(subStatus) {
@@ -270,105 +320,242 @@ export function teamStatusFor(subStatus) {
 // Updates an existing team only. Webhooks never create teams.
 // - A subscription that no longer has the Drift Alerts price loses access.
 // - An event older than the newest applied event is ignored.
-// - At the same event.created second, inactive does not replace active unless the price changed.
+// - Events of the same event.created second have no known order. When one would
+//   change the stored status, Stripe is read and its current state is applied.
 // - A canceled subscription stays canceled.
 // - A refund or dispute hold keeps the team inactive (see billing holds).
-async function applySubscription(db, sub, eventCreated, nowMs, { deleted = false } = {}) {
+async function applySubscription(db, env, sub, eventCreated, nowMs, fetchImpl, { deleted = false } = {}) {
   const subId = typeof sub?.id === "string" ? sub.id : null;
   if (!subId) return "ignored";
-  const matches = subscriptionMatches(sub);
-  const status = deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !matches || collectionPaused(sub) ? "inactive" : teamStatusFor(sub.status);
-  const res = await db
-    .prepare(
-      "UPDATE alert_teams SET" +
-        holdAwareSql("?3", "?7") +
-        " stripe_customer_id = COALESCE(?2, stripe_customer_id)," +
-        " stripe_event_created = ?5," +
-        " canceled_at = CASE WHEN ?3 = 'canceled' THEN COALESCE(canceled_at, ?4) ELSE NULL END" +
-        " WHERE stripe_subscription_id = ?1" +
-        " AND (status <> 'canceled' OR ?3 = 'canceled')" +
-        " AND (stripe_event_created IS NULL OR stripe_event_created < ?5" +
-        " OR (stripe_event_created = ?5" +
-        " AND NOT (status = 'active' AND ?3 = 'inactive' AND ?6 = 1)))",
-    )
-    .bind(subId, idOf(sub.customer), status, iso(nowMs), eventCreated, matches ? 1 : 0, periodStart(sub))
-    .run();
-  if (Number(res?.meta?.changes ?? 0) === 0) {
-    const existing = await db.prepare("SELECT id FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
-    return existing ? "stale" : "ignored";
+  const reported =
+    deleted || teamStatusFor(sub.status) === "canceled" ? "canceled" : !subscriptionMatches(sub) || collectionPaused(sub) ? "inactive" : teamStatusFor(sub.status);
+  for (let i = 0; i < WRITE_ATTEMPTS; i++) {
+    const row = await db.prepare("SELECT * FROM alert_teams WHERE stripe_subscription_id = ?").bind(subId).first();
+    if (!row) return "ignored";
+    if (row.status === "canceled" && reported !== "canceled") return "stale";
+    if (row.stripe_event_created !== null && row.stripe_event_created > eventCreated) return "stale";
+    const holds = holdsOf(row.pause_reason);
+    let used = sub;
+    let next = withHolds(reported, periodStart(sub), holds);
+    if (row.stripe_event_created === eventCreated && reported !== "canceled" && next.status !== row.status) {
+      const current = await readTeamStatus(env, row, fetchImpl);
+      used = current.sub;
+      next = withHolds(current.status, periodStart(used), holds);
+      if (next.status === row.status) return "stale";
+    }
+    if (await writeTeamState(db, row, next, nowMs, { customer: idOf(used?.customer), eventCreated })) {
+      return next.status === "canceled" || subscriptionMatches(used) ? "updated" : "product_removed";
+    }
   }
-  if (!matches) return "product_removed";
-  return "updated";
+  throw stripeError("stripe_retry");
 }
 
-// The one team a charge can belong to. A charge names a customer, not a
-// subscription. If the customer has several live teams, nothing is suspended
-// and the log asks for a manual check.
-async function teamForCharge(db, charge) {
-  const customer = idOf(charge?.customer);
-  if (!customer) return null;
-  const rows = (await db.prepare("SELECT * FROM alert_teams WHERE stripe_customer_id = ? AND status <> 'canceled' LIMIT 2").bind(customer).all()).results;
-  if (rows.length > 1) {
-    console.error("mcp-status: alerts refund or dispute matches several teams; check by hand");
-    return null;
+// Like stripeGet, for an object that must exist: a 404 or another object is a
+// failed read, so the webhook answers 500 and Stripe retries.
+async function stripeRead(env, kind, id, fetchImpl) {
+  const obj = await stripeGet(env, kind + "/" + encodeURIComponent(id), fetchImpl);
+  if (!obj || obj.id !== id) throw stripeError("stripe_retry");
+  return obj;
+}
+
+// The subscription an invoice bills. Newer Stripe API versions put it under
+// parent, older ones on the invoice.
+const invoiceSubscription = (invoice) => idOf(invoice?.parent?.subscription_details?.subscription) ?? idOf(invoice?.subscription);
+
+// Ids of the subscriptions a charge paid for. Empty for a one-off charge. Older
+// Stripe API versions name the invoice on the charge; newer ones link it
+// through invoice payments.
+async function subscriptionsOfCharge(env, charge, fetchImpl) {
+  const invoiceIds = new Set();
+  const direct = idOf(charge?.invoice);
+  const intent = idOf(charge?.payment_intent);
+  if (direct) {
+    invoiceIds.add(direct);
+  } else if (intent) {
+    const payments = await stripeList(env, "invoice_payments?payment[type]=payment_intent&payment[payment_intent]=" + encodeURIComponent(intent), fetchImpl);
+    if (!payments) {
+      // Old API versions have no invoice payments, and say invoice: null.
+      if (charge.invoice === null) return new Set();
+      throw stripeError("stripe_retry");
+    }
+    for (const payment of payments) {
+      const invoice = idOf(payment?.invoice);
+      const paidBy = idOf(payment?.payment?.payment_intent);
+      if (!invoice || (paidBy && paidBy !== intent)) throw stripeError("stripe_retry");
+      invoiceIds.add(invoice);
+    }
   }
-  return rows[0] ?? null;
+  const subs = new Set();
+  for (const id of invoiceIds) {
+    const subId = invoiceSubscription(await stripeRead(env, "invoices", id, fetchImpl));
+    if (subId) subs.add(subId);
+  }
+  return subs;
+}
+
+// The teams whose own subscription a charge paid for. The customer narrows the
+// search, so charges of other customers cause no Stripe reads.
+async function teamsForCharge(db, env, charge, fetchImpl) {
+  const customer = idOf(charge?.customer);
+  if (!customer) return [];
+  const rows = (await db.prepare("SELECT id, stripe_subscription_id FROM alert_teams WHERE stripe_customer_id = ? AND status <> 'canceled'").bind(customer).all()).results;
+  if (!rows.length) return [];
+  const subs = await subscriptionsOfCharge(env, charge, fetchImpl);
+  return rows.filter((row) => subs.has(row.stripe_subscription_id));
+}
+
+// True when a charge belongs to the current period, or when that is unknown.
+const inPeriod = (charge, start) => !(start && Number.isInteger(charge.created) && charge.created < start - REFUND_PERIOD_SLACK_S);
+
+// Adds a hold and suspends the team. holdFor(row) returns the hold, or null to
+// leave the team alone. It runs again when the row changed under the write.
+async function suspendTeam(db, teamId, holdFor, nowMs) {
+  for (let i = 0; i < WRITE_ATTEMPTS; i++) {
+    const row = await teamById(db, teamId);
+    if (!row || row.status === "canceled") return false;
+    const hold = await holdFor(row);
+    if (!hold) return false;
+    if (await writeTeamState(db, row, { status: "inactive", holds: addHold(holdsOf(row.pause_reason), hold) }, nowMs)) return true;
+  }
+  throw stripeError("stripe_retry");
 }
 
 // A full refund of the current period suspends the team. Partial refunds and
 // refunds of an earlier period do not.
-async function applyRefund(db, env, charge, fetchImpl) {
+async function applyRefund(db, env, charge, nowMs, fetchImpl) {
   if (charge?.refunded !== true) return "ignored";
-  const team = await teamForCharge(db, charge);
-  if (!team) return "ignored";
-  const { sub } = await readTeamStatus(env, team, fetchImpl);
-  const start = periodStart(sub);
-  if (start && Number.isInteger(charge.created) && charge.created < start - REFUND_PERIOD_SLACK_S) return "ignored";
-  await db
-    .prepare(
-      "UPDATE alert_teams SET status = 'inactive', pause_reason = ? WHERE id = ? AND status <> 'canceled'" +
-        " AND (pause_reason IS NULL OR pause_reason NOT GLOB '" + DISPUTE_HOLD + "*')",
-    )
-    .bind(REFUND_HOLD + (start || (Number.isInteger(charge.created) ? charge.created : 0)), team.id)
-    .run();
-  return "suspended";
+  const chargeId = stripeIdOrThrow(charge.id);
+  let outcome = "ignored";
+  for (const team of await teamsForCharge(db, env, charge, fetchImpl)) {
+    const holdFor = async (row) => {
+      const { sub } = await readTeamStatus(env, row, fetchImpl);
+      const start = periodStart(sub);
+      if (!inPeriod(charge, start)) return null;
+      return REFUND_HOLD + (start || (Number.isInteger(charge.created) ? charge.created : 0)) + ":" + chargeId;
+    };
+    if (await suspendTeam(db, team.id, holdFor, nowMs)) outcome = "suspended";
+  }
+  return outcome;
 }
+
+// Ids are stored in a space-separated list, so their characters are checked.
+function stripeIdOrThrow(id) {
+  if (typeof id !== "string" || !/^[A-Za-z0-9_]{1,100}$/.test(id)) throw stripeError("bad_id");
+  return id;
+}
+
+// What a dispute status means for access:
+//   "cleared"  won, or an inquiry that closed without a chargeback
+//   "inquiry"  no money has been taken back
+//   "held"     everything else, including lost and any new status
+function disputeEffect(status) {
+  if (typeof status !== "string" || !status) throw stripeError("stripe_retry");
+  if (status === "won" || status === "warning_closed") return "cleared";
+  return status.startsWith("warning_") ? "inquiry" : "held";
+}
+
+const readDisputeEffect = async (env, id, fetchImpl) => disputeEffect((await stripeRead(env, "disputes", id, fetchImpl)).status);
 
 // A chargeback suspends the team. An inquiry (warning_*) has taken no money
 // back, so it does not; if it becomes a chargeback, funds_withdrawn follows.
-async function applyDispute(db, env, dispute, fetchImpl) {
+//
+// Stripe does not send events in order, so the dispute may already be closed.
+// It is read before the hold is written, and again after. A close handled
+// before the write is seen by the second read, and a close handled after the
+// write finds the hold, so no order leaves the team suspended.
+async function applyDispute(db, env, dispute, nowMs, fetchImpl) {
   const chargeId = idOf(dispute?.charge);
   if (typeof dispute?.id !== "string" || !chargeId) return "ignored";
   if (String(dispute.status ?? "").startsWith("warning_") || dispute.status === "won") return "ignored";
-  const charge = await stripeGet(env, "charges/" + encodeURIComponent(chargeId), fetchImpl);
-  const team = await teamForCharge(db, charge);
-  if (!team) return "ignored";
-  await db
-    .prepare("UPDATE alert_teams SET status = 'inactive', pause_reason = ? WHERE id = ? AND status <> 'canceled'")
-    .bind(DISPUTE_HOLD + dispute.id, team.id)
-    .run();
+  const disputeId = stripeIdOrThrow(dispute.id);
+  const charge = await stripeRead(env, "charges", chargeId, fetchImpl);
+  const teams = await teamsForCharge(db, env, charge, fetchImpl);
+  if (!teams.length) return "ignored";
+  const before = await readDisputeEffect(env, disputeId, fetchImpl);
+  // An earlier try may have written the hold and then failed, so release it.
+  if (before === "cleared") return releaseDispute(db, env, disputeId, nowMs, fetchImpl);
+  if (before === "inquiry") return "ignored";
+  let suspended = false;
+  for (const team of teams) {
+    if (await suspendTeam(db, team.id, () => DISPUTE_HOLD + disputeId, nowMs)) suspended = true;
+  }
+  if (!suspended) return "ignored";
+  if ((await readDisputeEffect(env, disputeId, fetchImpl)) === "cleared") return releaseDispute(db, env, disputeId, nowMs, fetchImpl);
   return "suspended";
 }
 
-// A won or withdrawn dispute lifts its own hold and restores what Stripe
-// reports now. A lost dispute keeps the hold.
+// A won or withdrawn dispute lifts its own hold. A lost dispute keeps it.
 async function applyDisputeClosed(db, env, dispute, nowMs, fetchImpl) {
   if (typeof dispute?.id !== "string" || (dispute.status !== "won" && dispute.status !== "warning_closed")) return "ignored";
-  const hold = DISPUTE_HOLD + dispute.id;
-  const team = await db.prepare("SELECT * FROM alert_teams WHERE pause_reason = ? AND status <> 'canceled'").bind(hold).first();
-  if (!team) return "ignored";
-  const { status } = await readTeamStatus(env, team, fetchImpl);
-  const res = await db
-    .prepare(
-      "UPDATE alert_teams SET status = ?1, pause_reason = " + CLEARED_PAUSE_SQL + "," +
-        " canceled_at = CASE WHEN ?1 = 'canceled' THEN COALESCE(canceled_at, ?2) ELSE NULL END" +
-        " WHERE id = ?3 AND pause_reason = ?4 AND status <> 'canceled' AND stripe_event_created IS ?5",
-    )
-    .bind(status, iso(nowMs), team.id, hold, team.stripe_event_created)
-    .run();
-  // A subscription event landed during the read. Fail so Stripe retries.
-  if (Number(res?.meta?.changes ?? 0) !== 1) throw stripeError("stripe_retry");
-  return "restored";
+  return releaseDispute(db, env, stripeIdOrThrow(dispute.id), nowMs, fetchImpl);
+}
+
+// Removes one dispute hold. The team gets what Stripe reports now, unless
+// another hold is left.
+async function releaseDispute(db, env, disputeId, nowMs, fetchImpl) {
+  const hold = DISPUTE_HOLD + disputeId;
+  const find = "SELECT * FROM alert_teams WHERE pause_reason GLOB 'billing_*' AND instr(' ' || pause_reason || ' ', ?) > 0 AND status <> 'canceled' ORDER BY id LIMIT 1";
+  let outcome = "ignored";
+  for (let i = 0; i < WRITE_ATTEMPTS; i++) {
+    const row = await db.prepare(find).bind(" " + hold + " ").first();
+    if (!row) return outcome;
+    const { sub, status } = await readTeamStatus(env, row, fetchImpl);
+    const next = withHolds(status, periodStart(sub), holdsOf(row.pause_reason).filter((h) => h !== hold));
+    if (await writeTeamState(db, row, next, nowMs)) outcome = next.holds.length ? "still_held" : "restored";
+  }
+  // The row kept changing during the reads. Fail so Stripe retries.
+  throw stripeError("stripe_retry");
+}
+
+// True when the payment for the current period was fully refunded, or when any
+// payment of the subscription has an open or lost chargeback. Used at claim,
+// because refund and dispute events that arrive before a team exists are not
+// stored. Throws when Stripe does not give a clear answer.
+async function paymentTakenBack(env, sub, fetchImpl) {
+  const start = periodStart(sub);
+  const invoices = await stripeListRequired(env, "invoices?subscription=" + encodeURIComponent(sub.id), fetchImpl);
+  // A paid Checkout subscription always has an invoice.
+  if (!invoices.length) throw stripeError("stripe_retry");
+  for (const invoice of invoices) {
+    if (typeof invoice?.id !== "string" || (invoiceSubscription(invoice) ?? sub.id) !== sub.id) throw stripeError("stripe_retry");
+    for (const charge of await chargesOfInvoice(env, invoice, fetchImpl)) {
+      if (typeof charge?.id !== "string") throw stripeError("stripe_retry");
+      if (charge.status === "failed") continue;
+      if (charge.refunded === true && inPeriod(charge, start)) return true;
+      const disputes = await stripeListRequired(env, "disputes?charge=" + encodeURIComponent(charge.id), fetchImpl);
+      if (disputes.some((dispute) => disputeEffect(dispute?.status) === "held")) return true;
+    }
+  }
+  return false;
+}
+
+// Every charge made for an invoice. Older Stripe API versions name the payment
+// on the invoice; newer ones list invoice payments.
+async function chargesOfInvoice(env, invoice, fetchImpl) {
+  const intents = new Set();
+  const chargeIds = new Set();
+  let external = false;
+  if (idOf(invoice.payment_intent)) intents.add(idOf(invoice.payment_intent));
+  else if (idOf(invoice.charge)) chargeIds.add(idOf(invoice.charge));
+  else {
+    const payments = await stripeList(env, "invoice_payments?invoice=" + encodeURIComponent(invoice.id), fetchImpl);
+    // Old API versions have no invoice payments, and say payment_intent: null.
+    if (!payments && invoice.payment_intent !== null) throw stripeError("stripe_retry");
+    for (const item of payments ?? []) {
+      const intent = idOf(item?.payment?.payment_intent);
+      const charge = idOf(item?.payment?.charge);
+      if (intent) intents.add(intent);
+      else if (charge) chargeIds.add(charge);
+      else if (item?.payment?.type === "payment_record") external = true;
+      else throw stripeError("stripe_retry");
+    }
+  }
+  const charges = [];
+  for (const id of intents) charges.push(...(await stripeListRequired(env, "charges?payment_intent=" + encodeURIComponent(id), fetchImpl)));
+  for (const id of chargeIds) charges.push(await stripeRead(env, "charges", id, fetchImpl));
+  // Money was collected, so a missing charge means the answer is incomplete.
+  if (!charges.length && !external && invoice.amount_paid > 0) throw stripeError("stripe_retry");
+  return charges;
 }
 
 // The signature is checked before any database work, and a missing, malformed,
@@ -409,17 +596,17 @@ export async function handleStripeWebhook(request, env, { nowMs, fetchImpl = (..
       case "customer.subscription.updated":
       case "customer.subscription.paused":
       case "customer.subscription.resumed":
-        outcome = await applySubscription(db, obj, created, nowMs);
+        outcome = await applySubscription(db, env, obj, created, nowMs, fetchImpl);
         break;
       case "customer.subscription.deleted":
-        outcome = await applySubscription(db, obj, created, nowMs, { deleted: true });
+        outcome = await applySubscription(db, env, obj, created, nowMs, fetchImpl, { deleted: true });
         break;
       case "charge.refunded":
-        outcome = await applyRefund(db, env, obj, fetchImpl);
+        outcome = await applyRefund(db, env, obj, nowMs, fetchImpl);
         break;
       case "charge.dispute.created":
       case "charge.dispute.funds_withdrawn":
-        outcome = await applyDispute(db, env, obj, fetchImpl);
+        outcome = await applyDispute(db, env, obj, nowMs, fetchImpl);
         break;
       case "charge.dispute.closed":
         outcome = await applyDisputeClosed(db, env, obj, nowMs, fetchImpl);
@@ -448,7 +635,7 @@ function stripeError(code) {
 // stripe_unavailable when the key is missing, and stripe_retry for timeouts,
 // network errors, 429, 5xx, other non-2xx, and malformed or error payloads,
 // so the caller can fail without recording the event.
-async function stripeGet(env, path, fetchImpl) {
+async function stripeFetchJson(env, path, fetchImpl) {
   const key = env?.STRIPE_ALERTS_API_KEY;
   if (typeof key !== "string" || !key) throw stripeError("stripe_unavailable");
   let res;
@@ -468,10 +655,43 @@ async function stripeGet(env, path, fetchImpl) {
   } catch {
     throw stripeError("stripe_retry");
   }
-  if (!data || typeof data !== "object" || Array.isArray(data) || data.error || typeof data.id !== "string") {
+  if (!data || typeof data !== "object" || Array.isArray(data) || data.error) {
     throw stripeError("stripe_retry");
   }
   return data;
+}
+
+// Reads one object, which must have an id.
+async function stripeGet(env, path, fetchImpl) {
+  const data = await stripeFetchJson(env, path, fetchImpl);
+  if (data && typeof data.id !== "string") throw stripeError("stripe_retry");
+  return data;
+}
+
+const MAX_LIST_PAGES = 5;
+
+// Reads every item of a list. path must have a query string. A list that is
+// malformed or longer than MAX_LIST_PAGES throws, so it is never half read.
+async function stripeList(env, path, fetchImpl) {
+  const items = [];
+  let after = "";
+  for (let i = 0; i < MAX_LIST_PAGES; i++) {
+    const page = await stripeFetchJson(env, path + "&limit=100" + after, fetchImpl);
+    if (page === null && i === 0) return null;
+    if (page?.object !== "list" || !Array.isArray(page.data)) throw stripeError("stripe_retry");
+    items.push(...page.data);
+    if (page.has_more !== true) return items;
+    const last = page.data.at(-1)?.id;
+    if (typeof last !== "string") break;
+    after = "&starting_after=" + encodeURIComponent(last);
+  }
+  throw stripeError("stripe_retry");
+}
+
+async function stripeListRequired(env, path, fetchImpl) {
+  const items = await stripeList(env, path, fetchImpl);
+  if (!items) throw stripeError("stripe_retry");
+  return items;
 }
 
 // A subscription gives access only when it is live, has the Drift Alerts price
@@ -496,6 +716,7 @@ async function recheckTeam(db, env, team, nowMs, fetchImpl, clock = () => nowMs)
     throw stripeError("stripe_retry");
   }
   team.refetchedAt = clock();
+  team.sub = sub;
   if (entitled(sub, team.stripe_subscription_id)) return true;
   if (!sub || sub.deleted === true || sub.status === "canceled" || sub.status === "incomplete_expired") {
     await db
@@ -545,7 +766,7 @@ async function claimFromSession(db, env, sessionId, email, nowMs, fetchImpl, clo
   if (!Number.isFinite(session.created) || nowMs - session.created * 1000 > CLAIM_WINDOW_MS) {
     return { error: "This setup link has expired. Contact support@nodewright.com to get access." };
   }
-  const payerEmail = normalizeEmail(session.customer_details?.email ?? session.customer_email);
+  const payerEmail = normalizeEmail(session.customer_details?.email) || normalizeEmail(session.customer_email);
   if (!payerEmail) return { error: "This setup link could not be matched to a payer. Contact support@nodewright.com to get access." };
   if (normalizeEmail(email) !== payerEmail) {
     return { error: "That is not the email address used at checkout. Check your Stripe receipt, or contact support@nodewright.com.", askEmail: true };
@@ -587,6 +808,11 @@ async function claimFromSession(db, env, sessionId, email, nowMs, fetchImpl, clo
       return { error: "Your subscription is not active for Team Drift Alerts right now. Please try again later.", unavailable: true };
     }
     if (!checked) return refused;
+    // The same goes for a refund or dispute. Later ones find the row and hold it.
+    if (await paymentTakenBack(env, team.sub, fetchImpl)) {
+      await db.prepare("DELETE FROM alert_teams WHERE id = ? AND claimed_at IS NULL").bind(team.id).run();
+      return { error: "The payment for this subscription was refunded or is disputed, so it cannot be set up. Contact support@nodewright.com." };
+    }
   } catch {
     if (inserted) {
       await db.prepare("DELETE FROM alert_teams WHERE id = ? AND claimed_at IS NULL").bind(team.id).run();
@@ -704,6 +930,20 @@ function refuseChange(db, team, token) {
   return renderManage(db, team, token, { message, status: 409 });
 }
 
+const isEditable = (team) => team.status === "active" && !holdsOf(team.pause_reason).length;
+
+// After a write that changed nothing: the team if it was suspended meanwhile,
+// or null if the write had nothing to do.
+async function suspendedSince(db, team, result) {
+  if (Number(result?.meta?.changes ?? 0) > 0) return null;
+  const fresh = (await teamById(db, team.id)) ?? { ...team, status: "canceled" };
+  return isEditable(fresh) ? null : fresh;
+}
+
+// Settings writes repeat this check, because a refund or dispute can suspend
+// the team after the page read it.
+const EDITABLE_SQL = "status = 'active' AND " + NOT_HELD_SQL;
+
 async function handleManage(db, env, form, nowMs) {
   const token = form.get("token") ?? "";
   const team = await teamByManageToken(db, token);
@@ -715,15 +955,32 @@ async function handleManage(db, env, form, nowMs) {
     if (!server) return renderManage(db, team, token, { message: "That server is not a tracked public server.", status: 400 });
     const count = (await watchesOf(db, team.id)).length;
     if (count >= MAX_SERVERS_PER_TEAM) return renderManage(db, team, token, { message: "Limit: 10 servers per team.", status: 409 });
+    let added;
     try {
-      await db.prepare("INSERT OR IGNORE INTO alert_watches (team_id, server_name, added_at) VALUES (?, ?, ?)").bind(team.id, server.name, iso(nowMs)).run();
+      added = await db
+        .prepare(
+          "INSERT OR IGNORE INTO alert_watches (team_id, server_name, added_at)" +
+            " SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM alert_teams WHERE id = ?1 AND " + EDITABLE_SQL + ")",
+        )
+        .bind(team.id, server.name, iso(nowMs))
+        .run();
     } catch {
       return renderManage(db, team, token, { message: "Limit: 10 servers per team.", status: 409 });
     }
+    const suspended = await suspendedSince(db, team, added);
+    if (suspended) return refuseChange(db, suspended, token);
     return renderManage(db, team, token, { message: "Server added." });
   }
   if (action === "remove") {
-    await db.prepare("DELETE FROM alert_watches WHERE team_id = ? AND server_name = ?").bind(team.id, String(form.get("server") ?? "")).run();
+    const removed = await db
+      .prepare(
+        "DELETE FROM alert_watches WHERE team_id = ?1 AND server_name = ?2" +
+          " AND EXISTS (SELECT 1 FROM alert_teams WHERE id = ?1 AND " + EDITABLE_SQL + ")",
+      )
+      .bind(team.id, String(form.get("server") ?? ""))
+      .run();
+    const suspended = await suspendedSince(db, team, removed);
+    if (suspended) return refuseChange(db, suspended, token);
     return renderManage(db, team, token, { message: "Server removed." });
   }
   if (action === "destination") {
@@ -749,12 +1006,12 @@ async function handleManage(db, env, form, nowMs) {
       .prepare(
         "UPDATE alert_teams SET channel = ?, destination_enc = ?, destination_verified_at = NULL, paused_at = NULL, pause_reason = NULL, email_confirm_token_hash = NULL, email_confirm_expires_at = NULL" +
           (replacing ? ", unsubscribe_token_hash = ?, unsubscribe_token_enc = ?, unsubscribe_token_hash_alt = NULL" : "") +
-          " WHERE id = ? AND status = 'active'",
+          " WHERE id = ? AND " + EDITABLE_SQL,
       )
       .bind(channel, enc, ...(replacing ? [unsubHash, unsubEnc] : []), team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
-    if (fresh.status !== "active") return refuseChange(db, fresh, token);
+    if (!isEditable(fresh)) return refuseChange(db, fresh, token);
     const msg =
       channel === "email"
         ? "Email destination saved. Send a confirmation email below and press Confirm from the link."
@@ -772,11 +1029,13 @@ async function handleManage(db, env, form, nowMs) {
       return renderManage(db, team, token, { message: "Save a destination first.", status: 400 });
     }
     const done = await db
-      .prepare("UPDATE alert_teams SET destination_verified_at = ?, unsubscribed_at = NULL WHERE id = ? AND destination_verified_at IS NULL AND channel = 'slack' AND destination_enc = ?")
+      .prepare("UPDATE alert_teams SET destination_verified_at = ?, unsubscribed_at = NULL WHERE id = ? AND destination_verified_at IS NULL AND channel = 'slack' AND destination_enc = ? AND " + EDITABLE_SQL)
       .bind(iso(nowMs), team.id, team.destination_enc)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
-    if (Number(done?.meta?.changes ?? 0) !== 1) return renderManage(db, fresh, token, { status: 409 });
+    if (Number(done?.meta?.changes ?? 0) !== 1) {
+      return isEditable(fresh) ? renderManage(db, fresh, token, { status: 409 }) : refuseChange(db, fresh, token);
+    }
     return renderManage(db, fresh, token, { message: "Destination confirmed." });
   }
   if (action === "send_confirm") {
@@ -834,20 +1093,20 @@ async function handleManage(db, env, form, nowMs) {
   }
   if (action === "pause") {
     await db
-      .prepare("UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = 'manual' WHERE id = ? AND status = 'active'")
+      .prepare("UPDATE alert_teams SET paused_at = COALESCE(paused_at, ?), pause_reason = 'manual' WHERE id = ? AND " + EDITABLE_SQL)
       .bind(iso(nowMs), team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
-    if (fresh.status !== "active") return refuseChange(db, fresh, token);
+    if (!isEditable(fresh)) return refuseChange(db, fresh, token);
     return renderManage(db, fresh, token, { message: "Alerts paused for this destination." });
   }
   if (action === "resume") {
     await db
-      .prepare("UPDATE alert_teams SET paused_at = NULL, pause_reason = NULL WHERE id = ? AND status = 'active'")
+      .prepare("UPDATE alert_teams SET paused_at = NULL, pause_reason = NULL WHERE id = ? AND " + EDITABLE_SQL)
       .bind(team.id)
       .run();
     const fresh = await db.prepare("SELECT * FROM alert_teams WHERE id = ?").bind(team.id).first();
-    if (fresh.status !== "active") return refuseChange(db, fresh, token);
+    if (!isEditable(fresh)) return refuseChange(db, fresh, token);
     return renderManage(db, fresh, token, { message: "Alerts resumed for this destination." });
   }
   return renderManage(db, team, token);
@@ -921,17 +1180,9 @@ async function readTeamStatus(env, team, fetchImpl) {
 // Daily backstop for missed webhooks. Reads Stripe and never deletes a team.
 async function reconcileTeam(db, env, team, nowMs, fetchImpl) {
   const { sub, status } = await readTeamStatus(env, team, fetchImpl);
-  if (status === team.status) return status;
-  await db
-    .prepare(
-      "UPDATE alert_teams SET" +
-        holdAwareSql("?1", "?6") +
-        " canceled_at = CASE WHEN ?1 = 'canceled' THEN COALESCE(canceled_at, ?2) ELSE NULL END" +
-        " WHERE id = ?3 AND status IN ('active', 'inactive')" +
-        " AND status = ?4 AND stripe_event_created IS ?5",
-    )
-    .bind(status, iso(nowMs), team.id, team.status, team.stripe_event_created, periodStart(sub))
-    .run();
+  const next = withHolds(status, periodStart(sub), holdsOf(team.pause_reason));
+  // A webhook that changed the row during the read wins.
+  if (next.status !== team.status) await writeTeamState(db, team, next, nowMs);
   return status;
 }
 
@@ -946,7 +1197,7 @@ export async function reconcileAlertTeams(env, nowMs, fetchImpl = (...args) => f
   const total = Number((await db.prepare("SELECT COUNT(*) AS n" + from).first())?.n ?? 0);
   const pages = Math.max(1, Math.ceil(total / RECONCILE_MAX_TEAMS));
   const offset = (Math.floor(nowMs / DAY_MS) % pages) * RECONCILE_MAX_TEAMS;
-  const rows = (await db.prepare("SELECT id, stripe_subscription_id, status, stripe_event_created" + from + " ORDER BY id LIMIT ? OFFSET ?").bind(RECONCILE_MAX_TEAMS, offset).all()).results;
+  const rows = (await db.prepare("SELECT id, stripe_subscription_id, status, stripe_event_created, pause_reason" + from + " ORDER BY id LIMIT ? OFFSET ?").bind(RECONCILE_MAX_TEAMS, offset).all()).results;
   if (pages > 1) console.warn("mcp-status: alerts reconcile takes several days per rotation", pages);
   let canceled = 0;
   let skipped = 0;

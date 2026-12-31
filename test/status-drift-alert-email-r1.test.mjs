@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { encryptDestination, runAlertBatch } from "../status/src/alerts.mjs";
 import { DRIFT_ALERTS_PRICE_ID, DRIFT_ALERTS_PRODUCT_ID, sha256Hex } from "../status/src/alerts-setup.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
+import { withCleanPayment } from "./fixtures/stripe-mock.mjs";
 
 let DatabaseSync = null;
 try {
@@ -108,7 +109,7 @@ function paidSession(extra = {}) {
 }
 
 function stripeFetch(session = paidSession()) {
-  return async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session);
+  return withCleanPayment(async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session));
 }
 
 function seedServer(d, name = "com.example/alpha") {

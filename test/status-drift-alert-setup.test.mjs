@@ -17,6 +17,7 @@ import { decryptDestination } from "../status/src/alerts.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { scheduled, DAILY_CRON } from "../status/src/cron.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
+import { withCleanPayment } from "./fixtures/stripe-mock.mjs";
 
 const sqlite = await loadSqlite();
 const skip = sqlite ? false : "node:sqlite is not available in this Node version";
@@ -26,7 +27,7 @@ const iso = (ms) => new Date(ms).toISOString();
 const SIGNING = "test-only-webhook-signing-value";
 const READ_VALUE = "test-only-stripe-read-value";
 const SECRET = "test-only-destination-key-not-real";
-const SLACK = "https://hooks.slack.com/services/TEXAMPLE/BEXAMPLE/exampleexampleexample";
+const SLACK = "https://hooks.slack.com/services/FAKE/FAKE/FAKE";
 const env = (d, extra = {}) => ({ STATUS_DB: d, STRIPE_WEBHOOK_SECRET: SIGNING, STRIPE_ALERTS_API_KEY: READ_VALUE, ALERTS_SECRET_KEY: SECRET, ...extra });
 
 function db() {
@@ -78,12 +79,12 @@ function teams(d) {
 }
 
 function stripeFetch(session, calls = []) {
-  return async (url, init) => {
+  return withCleanPayment(async (url, init) => {
     calls.push({ url: String(url), auth: init?.headers?.authorization });
     if (String(url).includes("/checkout/sessions/")) return Response.json(session);
     if (String(url).includes("/subscriptions/")) return Response.json(session.subscription);
     return new Response("no", { status: 404 });
-  };
+  });
 }
 
 function paidSession({ id = "cs_test_12345678", created = Math.floor(T0 / 1000), price = DRIFT_ALERTS_PRICE_ID, subStatus = "active" } = {}) {

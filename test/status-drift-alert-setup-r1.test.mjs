@@ -13,6 +13,7 @@ import {
 } from "../status/src/alerts-setup.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
+import { withCleanPayment } from "./fixtures/stripe-mock.mjs";
 import { privacyHtml } from "../remote/site-pages.mjs";
 
 const sqlite = await loadSqlite();
@@ -86,7 +87,7 @@ function form(path, fields, headers = { origin: ORIGIN }) {
 }
 
 async function claim(d, session = paidSession(), extraEnv = {}) {
-  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d, extraEnv), {}, { now: () => T0, fetch: async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session) });
+  const post = await handleStatusRequest(form("/status/alerts/claim", { session_id: session.id, email: "payer@example.com" }), env(d, extraEnv), {}, { now: () => T0, fetch: withCleanPayment(async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session)) });
   let res = post;
   if (post.status === 303 && post.headers.get("location")) {
     const cookie = (post.headers.get("set-cookie") ?? "").split(";")[0];
@@ -346,19 +347,20 @@ test("r2 3: live mode is always required and the removed test-mode flag has no e
   assert.equal(await (await postEvent(d, subEvent("customer.subscription.created"))).text(), "updated");
 });
 
-test("r2 4: same-second inactive does not replace active unless the price changed; canceled is terminal per subscription", { skip }, async () => {
+test("r2 4: a same-second change applies what Stripe reports now; canceled is terminal per subscription", { skip }, async () => {
   const d = db();
   seed(d);
   await postEvent(d, subEvent("customer.subscription.updated", { status: "active", created: 4000 }));
-  await postEvent(d, subEvent("customer.subscription.created", { status: "incomplete", created: 4000 }));
+  const now = (fields) => ({ fetchImpl: async () => Response.json({ ...subEvent("x", fields).data.object, livemode: true }) });
+  await postEvent(d, subEvent("customer.subscription.created", { status: "incomplete", created: 4000 }), now({ status: "active" }));
   assert.equal(teams(d)[0].status, "active");
 
   await postEvent(d, subEvent("customer.subscription.updated", { status: "past_due", created: 4001 }));
   assert.equal(teams(d)[0].status, "inactive");
-  await postEvent(d, subEvent("customer.subscription.resumed", { status: "active", created: 4001 }));
+  await postEvent(d, subEvent("customer.subscription.resumed", { status: "active", created: 4001 }), now({ status: "active" }));
   assert.equal(teams(d)[0].status, "active");
 
-  await postEvent(d, subEvent("customer.subscription.updated", { status: "active", price: "price_other", created: 4001 }));
+  await postEvent(d, subEvent("customer.subscription.updated", { status: "active", price: "price_other", created: 4001 }), now({ price: "price_other" }));
   assert.equal(teams(d)[0].status, "inactive");
 
   await postEvent(d, subEvent("customer.subscription.deleted", { status: "canceled", created: 4002 }));
@@ -386,7 +388,7 @@ test("r2 5: daily job prunes Stripe events older than 30 days in multiple batche
 
 
 function r5Fetch(state, hook = async () => {}) {
-  return async (url) => {
+  return withCleanPayment(async (url) => {
     if (String(url).includes("/checkout/sessions/")) return Response.json(paidSession({ subscription: "sub_1" }));
     if (String(url).includes("/subscriptions/")) {
       const snapshot = structuredClone(state.sub);
@@ -395,7 +397,7 @@ function r5Fetch(state, hook = async () => {}) {
       return Response.json(snapshot);
     }
     throw new Error("unexpected URL");
-  };
+  });
 }
 
 async function r5Claim(d, fetchImpl) {

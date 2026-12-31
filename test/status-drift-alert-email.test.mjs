@@ -12,6 +12,7 @@ import { DRIFT_ALERTS_PRICE_ID, DRIFT_ALERTS_PRODUCT_ID, sha256Hex } from "../st
 import { scheduled } from "../status/src/cron.mjs";
 import { handleStatusRequest } from "../status/src/routes.mjs";
 import { createFakeD1, loadSqlite } from "../status/testing/fake-d1.mjs";
+import { withCleanPayment } from "./fixtures/stripe-mock.mjs";
 
 const sqlite = await loadSqlite();
 const skip = sqlite ? false : "node:sqlite is not available in this Node version";
@@ -65,7 +66,7 @@ function paidSession(extra = {}) {
 }
 
 function stripeFetch(session = paidSession()) {
-  return async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session);
+  return withCleanPayment(async (url) => Response.json(String(url).includes("/subscriptions/") ? session.subscription : session));
 }
 
 function seedServer(d, name = "com.example/alpha") {
