@@ -142,8 +142,9 @@ Recent updates walk at most 3 pages per slice (`discover_recent_since`,
 `discover_recent_cursor`); a backfill walk covers at most 12 pages
 (`discover_backfill_cursor`) and restarts when the list ends. Newly discovered
 remotes get `next_check_at` spread uniformly across the next 24 hours.
-`discover_last_run` is saved on a successful discovery run. Worst-case
-registry fetches for a discovery slice stay at or under 45. The daily job
+`discover_last_run` is saved on a successful discovery run. Each slice uses
+at most 66 registry fetches, including up to 45 for page walks and 21 for
+7 direct lookups. The daily job
 prunes `tool_snapshots` to the newest 3 rows per remote.
 
 Both jobs also retire an endpoint when its server's latest registry entry no

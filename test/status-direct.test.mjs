@@ -47,3 +47,18 @@ test("direct servers take the last three slots before general discovery", { skip
 test("exhausted daily cap blocks direct and general discovery", { skip: !sqlite }, async (t) => {
   await run(t, 3000, general, []);
 });
+
+test("a 429 stops direct lookups but general discovery continues", { skip: !sqlite }, async (t) => {
+  const d = createFakeD1(sqlite);
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("/servers")) return Response.json({ servers: [entry(general[0])], metadata: {} });
+    paths.push(path);
+    return new Response(null, { status: 429, headers: { "Retry-After": "0" } });
+  });
+  const result = await discoverServers(d.db ?? d, now, { pinnedXAds: false });
+  assert.equal(paths.length, 3);
+  assert.equal(new Set(paths).size, 1);
+  assert.equal(result.inserted, 1);
+});
