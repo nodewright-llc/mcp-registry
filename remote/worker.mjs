@@ -19,7 +19,7 @@
 // same-zone request, which Cloudflare answers with HTTP 522.
 //
 // env.STATUS_WORKER: free Service Binding to nodewright-mcp-status. The hosted
-// Worker reads /status/api/summary.json through this binding, because a public
+// Worker reads /status/api/<slug>.json through this binding, because a public
 // fetch() of that same-zone URL does not reach the status Worker. Without the
 // binding, search_servers and get_server fall back to global fetch.
 //
