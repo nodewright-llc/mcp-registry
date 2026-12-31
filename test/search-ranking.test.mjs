@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL, capText, executeToolCall } from "../server.mjs";
+import { UNAVAILABLE } from "../lib/status-index.mjs";
 import { createRegistryCache } from "../remote/registry-cache.mjs";
 
 const OFFICIAL_META = "io.modelcontextprotocol.registry/official";
@@ -113,8 +114,16 @@ function expectedRelease(name) {
       ? `github.com/${namespace.slice("io.github.".length)}`
       : namespace.split(".").reverse().join("."),
     official,
+    officialStatus: official ? "official" : "checked_not_official",
+    officialVendors: official ? ["google", "googlecloud"] : [],
     health: null,
+    // This mock has no status data, and half the entries list no remotes.
+    healthUnavailable: server.remotes
+      ? { reason: "status_unavailable", message: UNAVAILABLE.status_unavailable.message }
+      : { reason: "no_remote_endpoint", message: UNAVAILABLE.no_remote_endpoint.message },
     trust: {
+      endpoint_matches_publisher_domain: false,
+      registry_entry_updated_at: meta.publishedAt,
       official_vendor_domain_match: false,
       repo_last_updated: meta.publishedAt,
     },

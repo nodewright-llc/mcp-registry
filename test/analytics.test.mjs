@@ -330,3 +330,13 @@ test("stdio and the npm package collect nothing; only the Worker wires the optio
     assert.equal(outcome.result.isError, false);
   });
 });
+
+test("a query for a vendor that is not listed still reports its match tier", () => {
+  const item = { server: { name: "com.example/ledger", version: "1.0.0" } };
+  return withMockFetch(async () => Response.json({ servers: [item], metadata: {} }), async () => {
+    let info;
+    const { result } = await executeToolCall("search_servers", { query: "ledger" }, { onToolResult: (value) => { info = value; } });
+    assert.equal(result.structuredContent.officialFor, null);
+    assert.equal(matchTierOf("search_servers", info.payload, true), MATCH_EXACT);
+  });
+});
