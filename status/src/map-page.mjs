@@ -1,4 +1,5 @@
 import { NODEWRIGHT_INSTALL } from "./install.mjs";
+import { changeLabels } from "./feeds.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 import { MCP_ENDPOINT, ORIGIN, REPO_URL } from "./config.mjs";
 import { attr, communityInstallStrip, relativeTime, esc, layout, safeHref } from "./html.mjs";
@@ -290,8 +291,10 @@ export function renderMap({ model, nowMs, changes = [] }) {
   const categories = [...model.categories].sort((a,b) => b.count - a.count || a.name.localeCompare(b.name));
   const recent = changes.slice(0, 5).map(row => {
     const server = model.servers.find(s => s.name === row.server_name);
+    const labels = changeLabels(row);
     return `<div class="change"><a href="/status/${attr(encodeURIComponent(row.slug))}">${esc(server ? displayName(server) : row.server_name)}</a>
-<span>${esc(row.change_type)} ${esc(row.tool_name)}${changeImpact(row) === "breaking" ? " <strong>breaking</strong>" : ""}</span>
+<span>${labels.length ? labels.map(esc).join("<br>") :
+      `${esc(row.change_type)} ${esc(row.tool_name)}${changeImpact(row) === "breaking" ? " <strong>breaking</strong>" : ""}`}</span>
 <span class="muted">${relativeTime(row.seen_at, nowMs)}</span></div>`;
   });
   const body = `${statusTop("map")}

@@ -65,6 +65,8 @@ The same steps apply to `/status/feeds/changes.atom`, `/status/feeds/changes.rss
 and `/status/feeds/servers/<slug>.json`. All four are signed.
 
 Feeds contain hashes, safe tool names, the change type (`added`, `removed` or
-`changed`), the changed field names and timestamps. They do not contain tool
-descriptions. A name that is not a short token is published as
+`changed`), the changed field names and timestamps. Feeds also include
+newly required input names and changes to safety labels. Those labels are
+the server's own claims. Feeds omit tool descriptions. A name that is not
+a short token is published as
 `name-sha256:<hash>`.
