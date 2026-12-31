@@ -81,7 +81,7 @@ export function claudeStartResponse(request) {
   return new Response(request.method === "HEAD" ? null : page, {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "content-security-policy": "default-src 'none'; script-src https://static.cloudflareinsights.com; style-src 'unsafe-inline'; connect-src https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       "cache-control": "public, max-age=3600",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",

@@ -447,6 +447,7 @@ async function handleMcpHttp(request, options = {}) {
     const limited = await checkRateLimit(request, options);
     if (limited) return limited;
 
+    if (url.pathname === "/favicon.ico" && (method === "GET" || method === "HEAD")) return emptyResponse(204);
     if (path === "/") {
       if (method === "GET" || method === "HEAD") return infoResponse(request, method);
       return errorResponse(405, -32600, "Method not allowed.", { Allow: "GET, HEAD, OPTIONS" });

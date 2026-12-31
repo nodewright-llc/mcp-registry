@@ -380,8 +380,8 @@ test("the page never writes HTML, and its headers stay locked down", async () =>
       return [name, values];
     }));
     assert.deepEqual(csp["default-src"], ["'none'"]);
-    assert.deepEqual(csp["connect-src"], ["https://mcp.nodewright.com"]);
-    assert.deepEqual(csp["script-src"], ["'self'"]);
+    assert.deepEqual(csp["connect-src"], ["https://mcp.nodewright.com", "https://cloudflareinsights.com"]);
+    assert.deepEqual(csp["script-src"], ["'self'", "https://static.cloudflareinsights.com"]);
     assert.deepEqual(csp["form-action"], ["'none'"]);
     assert.equal(Object.keys(csp).some(name => /^(script-src-|img-src|frame-src|worker-src)/.test(name)), false);
     assert.equal(headers.get("x-content-type-options"), "nosniff");
