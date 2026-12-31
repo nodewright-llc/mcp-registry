@@ -64,11 +64,11 @@ const servers = [
 // Visible text only: drop tags, keep the words.
 const text = (html) => html.replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
-test("overview counts, tables and vendor column say Reachable instead of Up", () => {
+test("overview counts and tables say Reachable and the vendor column says Open", () => {
   const html = renderOverview({ servers, nowMs: NOW }).html;
   assert.match(html, /<li><span class="s s-up">Reachable<\/span> <b>1<\/b><\/li>/);
   assert.match(html, /Reachable, sign-in required/);
-  assert.match(html, /<th>Vendor<\/th><th>Servers<\/th><th>Reachable<\/th><th>Sign-in<\/th>/);
+  assert.match(html, /<th>Vendor<\/th><th>Servers<\/th><th>Open<\/th><th>Sign-in<\/th>/);
   assert.doesNotMatch(text(html), /\bUp\b/);
 });
 

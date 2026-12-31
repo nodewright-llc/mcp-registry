@@ -613,7 +613,7 @@ ${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
 ${attention.length ? `<div class="scroll"><table class="uptime"><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
-${vendorRows.length ? `<div class="vendors compact">${groupTables(vendorRows, 3, "<th>Vendor</th><th>Servers</th><th>Reachable</th><th>Sign-in</th>")}</div>` : "<p>No vendor servers tracked yet.</p>"}
+${vendorRows.length ? `<div class="vendors compact">${groupTables(vendorRows, 3, "<th>Vendor</th><th>Servers</th><th>Open</th><th>Sign-in</th>")}</div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
 ${recent.length ? `<div class="scroll"><table class="uptime"><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}

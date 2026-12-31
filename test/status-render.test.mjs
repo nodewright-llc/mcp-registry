@@ -511,7 +511,7 @@ test("vendor links run alphabetically down three compact tables", () => {
   assert.ok(mobile.includes(".vendors{grid-template-columns:minmax(0,max-content) repeat(3,max-content)}"));
   assert.ok(mobile.includes(".compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}"));
   assert.match(mobile, /\.compact>table\+table thead\{position:absolute;clip-path:inset\(50%\)/);
-  for (const table of tables) assert.ok(table.includes("<th>Vendor</th><th>Servers</th><th>Reachable</th><th>Sign-in</th>"));
+  for (const table of tables) assert.ok(table.includes("<th>Vendor</th><th>Servers</th><th>Open</th><th>Sign-in</th>"));
   assert.deepEqual([...grid.matchAll(/href="\/status\/vendor\/([^"]+)"/g)].map((m) => m[1]), keys.sort());
 });
 
