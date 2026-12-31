@@ -181,7 +181,7 @@ test("GET /privacy, /terms and /support are HTML with no scripts", async () => {
     assert.doesNotMatch(html, /<script/);
     if (path === "/privacy") {
       assert.match(html, /about 3 months/);
-      assert.match(html, /no cookies and no tracking scripts/i);
+      assert.match(html, /Cloudflare Web Analytics counts page visits on the home page, \/claude and the status pages\. It uses no cookies and builds no personal profiles\. \/smithery has no analytics\./i);
       assert.match(html, /no user accounts or sign-in and does not build personal profiles/);
       assert.match(
         html,
