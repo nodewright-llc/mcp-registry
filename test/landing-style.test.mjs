@@ -42,7 +42,7 @@ Rate limit: 600 requests per minute per client IP. Anonymous aggregate operation
 Example prompts
 Find the official Stripe MCP server and tell me who publishes it.
 What versions of com.stripe/mcp have been published?
-List the latest MCP servers published under the com.cloudflare namespace.
+List the latest MCP servers published under the com.cloudflare.mcp namespace.
 Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.
 One-click install
 Add to Cursor

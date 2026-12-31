@@ -156,7 +156,7 @@ ${communityStrip()}
 <ul>
 <li>Find the official Stripe MCP server and tell me who publishes it.</li>
 <li>What versions of com.stripe/mcp have been published?</li>
-<li>List the latest MCP servers published under the com.cloudflare namespace.</li>
+<li>List the latest MCP servers published under the com.cloudflare.mcp namespace.</li>
 <li>Check whether io.github.PagerDuty/pagerduty-mcp is reachable and whether it requires a sign-in.</li>
 </ul>
 
