@@ -509,8 +509,10 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
           remoteTotal = endpoints.active;
         }
       }
-    } catch {
-      // Registry unavailable: try again on the next discovery slice.
+    } catch (err) {
+      const status = Number.isInteger(err?.status) ? err.status : null;
+      console.warn(JSON.stringify({ event: "direct_discovery_failed", name, status }));
+      if (status === 429) break;
     }
   }
 
