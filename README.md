@@ -118,7 +118,7 @@ gemini extensions install https://github.com/nodewright-llc/mcp-registry
 
 ### Local fallback (stdio)
 
-Run the same five tools on your own machine over stdio. Nothing is collected in this mode. Node.js 22.13 or newer. Check with `node -v`.
+Run the same six tools on your own machine over stdio. Nothing is collected in this mode. Node.js 22.13 or newer. Check with `node -v`.
 
 ```bash
 npx -y nodewright-mcp-registry@0.4.0
@@ -143,7 +143,7 @@ The npm package name is `nodewright-mcp-registry`. Use that same name as the ins
 
 ## Skills extension
 
-The hosted endpoint and the stdio server support the official MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640), read-only. `initialize` advertises `tools`, `resources`, and that extension. A Skills-aware client can call `skills/list` and `skills/get` for `skill://mcp-registry/SKILL.md`, list it with `resources/list`, then read that URI with `resources/read`. The listing includes the file's SHA-256 digest and byte size. Clients that do not use the Skills extension keep using the five tools as before.
+The hosted endpoint and the stdio server support the official MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640), read-only. `initialize` advertises `tools`, `resources`, and that extension. A Skills-aware client can call `skills/list` and `skills/get` for `skill://mcp-registry/SKILL.md`, list it with `resources/list`, then read that URI with `resources/read`. The listing includes the file's SHA-256 digest and byte size. Clients that do not use the Skills extension keep using the six tools as before.
 
 ## Try it on Glama
 

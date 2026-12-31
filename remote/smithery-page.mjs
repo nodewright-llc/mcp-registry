@@ -47,7 +47,7 @@ td:nth-child(3):before{content:"Confidence"}td:nth-child(4):before{content:"Stat
 </div>
 <main>
 <header><h1>Replace Smithery links</h1>
-<p>Paste your MCP config to find official server URLs. Your paste stays in this browser. We never send or save it.</p></header>
+<p>Paste your MCP config to find server URLs from the MCP Registry. We never send or save your pasted text or keys. To show live status, the page asks our status service about the matched servers by their registry names.</p></header>
 <div class="editors">
 <div><label for="input">Original config</label>
 <textarea id="input" autocomplete="off" spellcheck="false" placeholder='{"mcpServers": {}}'></textarea>
@@ -56,9 +56,9 @@ td:nth-child(3):before{content:"Confidence"}td:nth-child(4):before{content:"Stat
 <textarea id="output" autocomplete="off" spellcheck="false" readonly></textarea>
 <button id="copy" disabled>Copy config</button></div>
 </div>
-<p>Unmatched entries keep their keys. Review headers and environment variables before connecting to a new host.</p>
+<p>Smithery keys are also removed from unmatched Smithery entries. Their URLs stay as pasted, including any key in the URL. Review headers and environment variables before connecting to a new host.</p>
 <section id="report" hidden><h2>Changes</h2>
-<small>Status is the latest NodeWright check for the matched server. High confidence means the smithery.ai page for that slug lists the same vendor URL. Medium means the slug was matched by vendor name.</small>
+<small>Status is the latest NodeWright check for the matched server. High confidence means the smithery.ai page for that slug lists the same vendor URL. Medium means the match uses the vendor name or a guessed spelling, or the smithery.ai page lists a different URL.</small>
 <table><colgroup><col style="width:24%"><col style="width:22%"><col style="width:9%"><col style="width:9%"><col style="width:8%"><col></colgroup><thead><tr><th>Old reference</th><th>New URL</th><th>Confidence</th><th>Status</th><th>Official</th><th>Why</th></tr></thead>
 <tbody id="rows"></tbody></table></section>
 </main></body></html>`;
@@ -74,6 +74,7 @@ export function smitheryResponse(request) {
       "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://mcp.nodewright.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
     },
   });
 }

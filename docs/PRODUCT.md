@@ -26,7 +26,7 @@ No API key and no sign-in are required for the hosted endpoint or the local serv
 
 ## Core promises
 
-1. **Read-only.** The five tools (`search_servers`, `get_server`, `list_server_versions`, `list_servers`, `check_server_health`) only read the official registry or probe URLs already listed there. The status checker may call `tools/list`. It never calls `tools/call`.
+1. **Read-only.** The six tools (`search_servers`, `get_server`, `list_server_versions`, `list_servers`, `check_server_health`, `replace_smithery_url`) only read the official registry or probe URLs already listed there. The status checker may call `tools/list`. It never calls `tools/call`.
 2. **Provenance over popularity.** Publisher identity comes from the registry-verified namespace. Install counts and popularity leaderboards are not used. There is no paid placement.
 3. **Facts, not a safety verdict.** A listed repository, a verified namespace, an `official` flag, or an "up" status is not a security audit or a malware scan. A server that is not listed is not suspicious for that reason.
 4. **Untrusted third-party text.** Names, titles, and descriptions come from the registry. Tool results label that text as untrusted. Status pages HTML-escape it.
