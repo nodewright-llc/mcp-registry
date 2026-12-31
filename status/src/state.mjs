@@ -267,7 +267,6 @@ const isPlainForbidden = (remote) => remote.last_http_status === 403 && remote.l
 // The last check time caps the wait, so a run that keeps claiming the remote
 // (which moves next_check_at) but never finishes a check still goes stale.
 function awaitsForbiddenRecheck(remote, nowMs) {
-  if (!isPlainForbidden(remote) || !remote.next_check_at) return false;
   const due = Math.min(Date.parse(remote.next_check_at), Date.parse(remote.last_checked_at) + FORBIDDEN_BACKOFF_MS);
   return nowMs <= due + FORBIDDEN_GRACE_MS;
 }
@@ -293,8 +292,11 @@ export function effectiveState(remote, tier, nowMs = Date.now()) {
   if (!remote.last_checked_at) return "unknown";
   const backoff = remote.backoff_until ? Date.parse(remote.backoff_until) : 0;
   if (backoff > nowMs) return state;
+  if (isPlainForbidden(remote) && remote.next_check_at) {
+    return awaitsForbiddenRecheck(remote, nowMs) ? state : "unknown";
+  }
   const age = nowMs - Date.parse(remote.last_checked_at);
-  if (age > STALE_FACTOR * intervalFor(tier) && !awaitsForbiddenRecheck(remote, nowMs)) return "unknown";
+  if (age > STALE_FACTOR * intervalFor(tier)) return "unknown";
   return state;
 }
 

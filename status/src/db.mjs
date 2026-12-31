@@ -62,7 +62,10 @@ const rollupSql = (value) => `CASE
 // next_check_at and last_checked_at of a repeated 403 still in its planned wait.
 // Same rules as effectiveState() and headlineRemotes() in state.mjs.
 function visibleServersSql() {
-  const signIn = "effective = 'up' AND last_auth_hint IN ('oauth', 'auth_required')";
+  // Like the vendor row, use the first up headline endpoint in remote ID order.
+  const firstUpAuth = (scope) => `COALESCE(
+    MIN(CASE WHEN ${scope} AND effective = 'up' THEN remote_id END) =
+    MIN(CASE WHEN ${scope} AND effective = 'up' AND last_auth_hint IN ('oauth', 'auth_required') THEN remote_id END), 0)`;
   return `WITH vis AS (
     SELECT s.name, s.slug, s.title, s.official, s.tier,
            r.id AS remote_id, r.last_checked_at, r.last_state_change_at, r.last_auth_hint,
@@ -72,9 +75,9 @@ function visibleServersSql() {
              WHEN r.state = 'blocked' THEN 'blocked'
              WHEN r.last_checked_at IS NULL THEN 'unknown'
              WHEN r.backoff_until IS NOT NULL AND r.backoff_until > ?1 THEN COALESCE(r.state, 'unknown')
-             WHEN r.last_checked_at < CASE s.tier WHEN 1 THEN ?2 WHEN 2 THEN ?3 ELSE ?4 END
-               AND NOT (COALESCE(r.last_http_status, 0) = 403 AND COALESCE(r.last_auth_hint, '') = 'auth_required'
-                        AND r.next_check_at >= ?5 AND r.last_checked_at >= ?6) THEN 'unknown'
+             WHEN r.last_http_status = 403 AND r.last_auth_hint = 'auth_required' AND r.next_check_at IS NOT NULL
+               THEN CASE WHEN r.next_check_at >= ?5 AND r.last_checked_at >= ?6 THEN COALESCE(r.state, 'unknown') ELSE 'unknown' END
+             WHEN r.last_checked_at < CASE s.tier WHEN 1 THEN ?2 WHEN 2 THEN ?3 ELSE ?4 END THEN 'unknown'
              ELSE COALESCE(r.state, 'unknown')
            END AS effective
     FROM servers s
@@ -94,8 +97,8 @@ function visibleServersSql() {
            ${rollupSql("effective")} AS all_state,
            ${rollupSql("CASE WHEN legacy = 0 THEN effective END")} AS main_state,
            MAX(CASE WHEN legacy = 1 AND effective IN ('up', 'degraded') THEN 1 ELSE 0 END) AS legacy_answers,
-           MAX(CASE WHEN ${signIn} THEN 1 ELSE 0 END) AS all_auth,
-           MAX(CASE WHEN legacy = 0 AND ${signIn} THEN 1 ELSE 0 END) AS main_auth
+           ${firstUpAuth("1")} AS all_auth,
+           ${firstUpAuth("legacy = 0")} AS main_auth
     FROM vis
     GROUP BY name, slug, title, official, tier
   ), agg AS (

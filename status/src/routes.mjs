@@ -111,7 +111,7 @@ function decorate(server, nowMs, optouts) {
   const hostOptedOut = all.length > 0 && remotes.length === 0;
   const state = serverStateOf(remotes);
   const headline = headlineRemotes(remotes);
-  const changes = remotes.map((r) => r.last_state_change_at).filter(Boolean).sort();
+  const changes = headline.map((r) => r.last_state_change_at).filter(Boolean).sort();
   const checked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort();
   return {
     ...server,

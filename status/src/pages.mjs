@@ -7,7 +7,7 @@ import { parseStoredTools } from "./feeds.mjs";
 import { attr, communityInstallStrip, esc, layout, pct, relativeTime, safeHref, sparkline, stateBadge } from "./html.mjs";
 import { NODEWRIGHT_INSTALL, installLinks } from "./install.mjs";
 import { ADD_SERVER_URL, statusViewTabs } from "./map-page.mjs";
-import { STATE_LABEL, checkIntervalLabel, headlineRemotes } from "./state.mjs";
+import { STATE_LABEL, checkIntervalLabel, headlineRemotes, mainRemotes } from "./state.mjs";
 import { changeImpact } from "./tool-watch.mjs";
 import { isPinnedXAds, PINNED_X_ADS } from "./pinned.mjs";
 
@@ -213,7 +213,7 @@ ${installBox(server.name)}`,
   }
 
   const lastChecked = remotes.map((r) => r.last_checked_at).filter(Boolean).sort().pop() ?? null;
-  const firstChecked = remotes.map((r) => r.first_checked_at).filter(Boolean).sort()[0] ?? null;
+  const firstChecked = mainRemotes(remotes).map((r) => r.first_checked_at).filter(Boolean).sort()[0] ?? null;
   let stateLine = "";
   if (state === "down") {
     const down = remotes.find((r) => r.effective === "down") ?? remotes[0];
@@ -386,7 +386,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview th,.overview td{border-color:var(--line);padding:11px 12px;vertical-align:middle}
 .overview th{white-space:nowrap;color:var(--soft);font-size:13px;font-weight:500}
 .overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
-.overview tr>:nth-child(4),.overview tr>:nth-child(5){text-align:right}
+.uptime tr>:is(:nth-child(4),:nth-child(5)){text-align:right}
 .overview td:last-child{white-space:nowrap}
 .compact{display:flex;align-items:start;gap:16px;--w:32%}
 .compact table{width:var(--s,var(--w));max-width:var(--w);min-width:0}
@@ -611,11 +611,11 @@ export function renderOverview({ servers, nowMs, lastRun, counts: givenCounts = 
 ${mcpLockFunnel()}
 ${driftAlertsSection(visible, nowMs, n, breakingUnavailable)}
 <h2>Needs attention</h2>
-${attention.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
+${attention.length ? `<div class="scroll"><table class="uptime"><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Since</th></thead><tbody>${attention.map(row).join("")}</tbody></table></div>` : "<p>No tracked server is degraded or unreachable right now.</p>"}
 <h2>Official vendors</h2>
 ${vendorRows.length ? `<div class="vendors compact">${groupTables(vendorRows, 3, "<th>Vendor</th><th>Servers</th><th>Reachable</th><th>Sign-in</th>")}</div>` : "<p>No vendor servers tracked yet.</p>"}
 <h2>Recently changed</h2>
-${recent.length ? `<div class="scroll"><table><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
+${recent.length ? `<div class="scroll"><table class="uptime"><thead><tr><th>Server</th><th>Status</th><th>Failure reason</th><th>Uptime 7 d (checks)</th><th>Uptime 30 d (checks)</th><th>Change</th><th>Changed</th></thead><tbody>${recent.map(row).join("")}</tbody></table></div>` : "<p>No state changes yet.</p>"}
 ${breakingSection(visible)}
 <details class="policy"><summary>Provenance and neutrality</summary>
 <p class="muted">This directory focuses on verifiable provenance and neutrality. Install counts and popularity leaderboards can be faked, so they are not used here. There is no paid placement. Publisher namespaces come from the official MCP Registry. Tool-change feeds are signed with Ed25519. Provenance data and signed change diffs are objective facts. They are not a safety verdict, a security audit, or a malware scan. A listed repository or a verified namespace does not mean the code is safe. A server that is not listed is not suspicious for that reason.</p></details>`;

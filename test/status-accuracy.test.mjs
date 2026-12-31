@@ -156,6 +156,7 @@ test("repeated 403s keep their state until the planned recheck is overdue, in JS
   }
   for (const r of await listSummaryPage(d, NOW)) assert.equal(r.state, expected.get(r.slug), r.slug);
   assert.deepEqual(cases.map((_, i) => expected.get(`t1-${i}`)), ["up", "up", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "up"]);
+  assert.deepEqual(cases.map((_, i) => expected.get(`t3-${i}`)), ["up", "up", "unknown", "unknown", "unknown", "up", "up", "up", "up"]);
 
   const page = await get(d, "/status/t1-0");
   assert.match(page, /Last checked 23 h ago from Cloudflare's network\. Checked every 24 hours\./);
@@ -190,4 +191,45 @@ test("the vendor table counts sign-in servers apart from plain reachable ones", 
     nowMs: NOW,
   });
   assert.match(html, /<a href="\/status\/vendor\/lantern">Lantern<\/a><td>4<td>1<td>2</);
+});
+
+test("metrics and vendor counts use the first reachable main endpoint for sign-in", { skip }, async () => {
+  for (const [first, second, signIn] of [["open", "oauth", 0], ["oauth", "open", 1]]) {
+    const d = createFakeD1(sqlite);
+    addServer(d, "lamp", [
+      { url: MAIN, state: "up", hint: first },
+      { url: MAIN + "/second", state: "up", hint: second },
+    ], { vendorKeys: ",lantern," });
+    const { overview } = await summaryCounts(d, NOW);
+    assert.deepEqual([overview.up, overview.upAuth], [1 - signIn, signIn]);
+    assert.ok((await get(d, "/status")).includes(`Lantern</a><td>1<td>${1 - signIn}<td>${signIn}<`));
+  }
+});
+
+test("First checked uses the same endpoints as uptime", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const legacy = { url: SSE, state: "up", first: NOW - 10 * HOUR };
+  addServer(d, "both", [legacy, { url: MAIN, state: "up", first: NOW - HOUR }]);
+  addServer(d, "single", [legacy]);
+  assert.match(await get(d, "/status/both"), /First checked 1 h ago/);
+  assert.match(await get(d, "/status/single"), /First checked 10 h ago/);
+});
+
+test("Recently changed includes SSE changes only when they count toward the headline", { skip }, async () => {
+  const d = createFakeD1(sqlite);
+  const legacy = { url: SSE, state: "up" };
+  addServer(d, "both", [legacy, { url: MAIN, state: "up" }]);
+  addServer(d, "single", [legacy]);
+  d.raw.prepare("UPDATE remotes SET last_state_change_at = ? WHERE url = ?").run(iso(NOW - MIN), SSE);
+  const recent = (await get(d, "/status")).split("<h2>Recently changed</h2>")[1].split("</table>")[0];
+  assert.ok(recent.includes("/status/single"));
+  assert.ok(!recent.includes("/status/both"));
+});
+
+test("only the two uptime tables right-align columns four and five", () => {
+  const servers = [{ name: "com.example/lamp", slug: "lamp", vendor_keys: ",lantern,", state: "down", lastChange: iso(NOW), remotes: [] }];
+  const { html } = renderOverview({ servers, nowMs: NOW });
+  assert.ok(html.includes(".uptime tr>:is(:nth-child(4),:nth-child(5)){text-align:right}"));
+  assert.equal(html.split('<table class="uptime">').length - 1, 2);
+  assert.ok(html.includes("<table><thead><tr><th>Vendor</th>"));
 });

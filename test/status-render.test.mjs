@@ -403,7 +403,7 @@ test("badge SVG is static text only", () => {
 
 // --- budget --------------------------------------------------------------------------------
 
-test("the largest pages stay under their size budget and render quickly", () => {
+test("the largest pages stay under their size budget and render quickly", (t) => {
   const servers = Array.from({ length: 1000 }, (_, i) => ({
     ...server({ name: `com.v${i}/mcp`, slug: `com-v${i}--mcp`, title: `Vendor ${i}`, vendor_keys: i % 3 ? "" : ",stripe," }),
     state: i % 7 ? "up" : "down",
@@ -417,6 +417,7 @@ test("the largest pages stay under their size budget and render quickly", () => 
   const serverPage = page();
   const elapsed = performance.now() - started;
   // The status key and compact groups raised the original 35,500-byte limit to 37,000 bytes, leaving room for small additions.
+  t.diagnostic(`overview ${Buffer.byteLength(overview)} bytes`);
   assert.ok(Buffer.byteLength(overview) < 37_000, `overview ${Buffer.byteLength(overview)} bytes`);
   assert.ok(serverPage.length < 30_000, `server page ${serverPage.length} bytes`);
   assert.ok(elapsed < 200, `rendered in ${elapsed.toFixed(1)} ms`);
