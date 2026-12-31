@@ -33,6 +33,7 @@ import pkg from "../package.json";
 import { setPackageVersion } from "../lib/core.mjs";
 import { createAnalytics } from "./analytics.mjs";
 import { smitheryResponse } from "./smithery-page.mjs";
+import { claudeStartResponse } from "./claude-start.mjs";
 import { handleMcpHttp } from "./http.mjs";
 import { createRegistryCache, createSearchResultCache } from "./registry-cache.mjs";
 
@@ -53,6 +54,8 @@ export default {
   async fetch(request, env, ctx) {
     const page = smitheryResponse(request);
     if (page) return page;
+    const claude = claudeStartResponse(request);
+    if (claude) return claude;
     const waitUntil = ctx?.waitUntil ? (promise) => ctx.waitUntil(promise) : undefined;
     return handleMcpHttp(request, {
       onError: logError,

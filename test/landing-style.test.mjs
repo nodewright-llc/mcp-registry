@@ -23,6 +23,7 @@ test("only the two status tabs add text to the original landing page", () => {
   const original = `NodeWright Registry
 Finds MCP servers from the official registry and shows whether they are reachable.
 Live MCP server status
+Using this from Claude? See how to connect it and try it.
 You can look at the live status page without installing anything. Install options are below if you want to search from an editor.
 Add to Cursor
 Install in VS Code
