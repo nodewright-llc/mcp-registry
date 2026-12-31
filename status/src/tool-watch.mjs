@@ -110,8 +110,25 @@ export function sanitizeFields(fields) {
   return out;
 }
 
-// Field hashes only. "name" is the hash of name and title together.
-// Nothing returned here is raw description, schema or annotation text.
+export const SAFETY_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
+
+function safetyFlags(source) {
+  return Object.fromEntries(SAFETY_KEYS.filter(key => typeof source?.[key] === "boolean").map(key => [key, source[key]]));
+}
+
+function safetyDiff(before, after) {
+  // Missing metadata is a legacy baseline. An empty object is an observed
+  // tool with no boolean hints. Null marks ambiguous duplicate tool names.
+  if (!before || !after) return undefined;
+  const changes = {};
+  for (const key of SAFETY_KEYS) {
+    const previous = typeof before[key] === "boolean" ? before[key] : null;
+    const current = typeof after[key] === "boolean" ? after[key] : null;
+    if (previous !== current) changes[key] = { previous, current };
+  }
+  return Object.keys(changes).length ? changes : undefined;
+}
+
 export function requiredParamNames(schema) {
   const required = schema && typeof schema === "object" ? schema.required : null;
   if (!Array.isArray(required)) return [];
@@ -137,7 +154,7 @@ export function hashTool(tool) {
     outputSchema: sha256Hex(canonical(jsonValue(tool?.outputSchema))),
     annotations: sha256Hex(canonical(jsonValue(tool?.annotations))),
   };
-  return { name, hash: sha256Hex(canonical(fields)), fields, required: requiredParamNames(tool?.inputSchema) };
+  return { name, hash: sha256Hex(canonical(fields)), fields, safety: safetyFlags(tool.annotations), required: requiredParamNames(tool?.inputSchema) };
 }
 
 // Full list hash, in the order the server returned. Per-tool hashes are
@@ -171,9 +188,9 @@ export function hashToolList(tools) {
         : Object.fromEntries(FIELD_KEYS.map((key) => [key, sha256Hex(canonical(group.parts.map((part) => part.fields[key])))]));
     const hash = group.parts.length === 1 ? group.parts[0].hash : sha256Hex(canonical(fields));
     const required = group.parts.length === 1 ? group.parts[0].required ?? [] : [...new Set(group.parts.flatMap((part) => part.required ?? []))].sort();
-    entries.push({ name, hash, fields, required });
+    entries.push({ name, hash, fields, required, safety: group.parts.length === 1 ? group.parts[0].safety : null });
   }
-  // Hash stays name/hash/fields so adding required names does not look like a
+  // Hash stays name/hash/fields so adding comparison metadata does not look like a
   // tool-list change on the first check after this deploy.
   const hashed = entries.map(({ name, hash, fields }) => ({ name, hash, fields }));
   return {
@@ -228,6 +245,7 @@ export function diffToolLists(previous, next) {
         fields,
         fieldHashes,
         required: Array.isArray(tool.required) ? tool.required : [],
+        safetyChanges: safetyDiff(before.safety, tool.safety),
         previousRequired: Array.isArray(before.required) ? before.required : null,
       });
     }
@@ -298,10 +316,12 @@ export function classifyDiffEvents(events) {
       impact = "breaking";
       impactReason = "renamed";
     } else if (event.changeType === "changed" && event.fields?.includes("inputSchema")) {
-      const grew = Array.isArray(event.previousRequired) && addedRequired(event.previousRequired, event.required).length > 0;
-      if (grew) {
+      const added = Array.isArray(event.previousRequired) ? addedRequired(event.previousRequired, event.required) : [];
+      if (added.length) {
         impact = "breaking";
         impactReason = "required_param";
+        // Bound the change row independently of the size of the schema.
+        return { ...event, impact, impactReason, addedRequired: added.slice(0, 5).map(publishedToolName), addedCount: added.length };
       }
     }
     return { ...event, impact, impactReason };
@@ -338,10 +358,10 @@ function storedToolList(toolsJson) {
   return { tools: null, skipped: false };
 }
 
-function storedRequiredMissing(toolsJson) {
+function storedMetadataMissing(toolsJson) {
   const previous = storedToolList(toolsJson);
   if (!previous.tools) return false;
-  return previous.tools.some((tool) => !Array.isArray(tool?.required));
+  return previous.tools.some((tool) => !Array.isArray(tool?.required) || tool.safety === undefined);
 }
 
 export function planToolWrite(remote, snapshot, checkedAt) {
@@ -352,12 +372,13 @@ export function planToolWrite(remote, snapshot, checkedAt) {
       name: tool.name,
       hash: tool.hash,
       fields: sanitizeFields(tool.fields),
+      safety: tool.safety == null ? null : safetyFlags(tool.safety),
       required: Array.isArray(tool.required) ? requiredParamNames({ required: tool.required }) : [],
     }));
-  // Same hash: backfill required names on a legacy snapshot, otherwise leave
+  // Same hash: backfill comparison metadata on a legacy snapshot, otherwise leave
   // the stored list as it is.
   if (remote.list_hash === snapshot.listHash) {
-    if (!storedRequiredMissing(remote.tools_json)) return null;
+    if (!storedMetadataMissing(remote.tools_json)) return null;
     return {
       state: {
         id: remote.id,
@@ -423,6 +444,13 @@ export function planToolWrite(remote, snapshot, checkedAt) {
             ...(event.fieldHashes ?? {}),
             impact: event.impact ?? "non-breaking",
             impactReason: event.impactReason ?? event.changeType,
+            changeTypes: event.safetyChanges || event.addedCount ? [
+              ...(event.safetyChanges ? ["safety_label_changed"] : []),
+              ...(event.addedCount ? ["breaking_input_change"] : []),
+            ] : undefined,
+            safetyChanges: event.safetyChanges,
+            addedRequired: event.addedRequired,
+            addedCount: event.addedCount,
           }),
         }));
   return { state, snapshot: row, changes };

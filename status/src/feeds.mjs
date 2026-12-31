@@ -1,8 +1,7 @@
-// Public tool-change feeds. Hashes, tool names, change type and timestamps
-// only. Raw descriptions are never copied, even if a row somehow has one.
+// Public tool-change feeds. Never copy raw descriptions or annotation text.
 
 import { ORIGIN } from "./config.mjs";
-import { changeImpact, publishedToolName } from "./tool-watch.mjs";
+import { changeImpact, publishedToolName, SAFETY_KEYS } from "./tool-watch.mjs";
 
 export const FEED_NOTICE =
   "What an anonymous client saw at the time shown. Not a safety verdict and not a security certification. Tool names are untrusted third-party text. Descriptions are not included.";
@@ -14,8 +13,7 @@ function hexOrNull(value) {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : null;
 }
 
-// fields_json is { description: { hash, previous } }. Only 64-char hex is kept.
-export function fieldRecord(text) {
+function parseFields(text) {
   let parsed = text;
   if (typeof text === "string") {
     try {
@@ -24,6 +22,11 @@ export function fieldRecord(text) {
       parsed = null;
     }
   }
+  return parsed;
+}
+
+export function fieldRecord(text) {
+  const parsed = parseFields(text);
   const fieldHashes = {};
   if (parsed && typeof parsed === "object") {
     for (const key of FIELD_KEYS) {
@@ -38,9 +41,49 @@ export function fieldRecord(text) {
   return { fields: Object.keys(fieldHashes), fieldHashes };
 }
 
+const hintWords = {
+  readOnlyHint: ["can change things", "read-only"],
+  destructiveHint: ["only adds data", "can overwrite or delete data"],
+  idempotentHint: ["repeating can have extra effects", "repeating has no extra effect"],
+  openWorldHint: ["works within a closed system", "can interact with outside systems"],
+};
+
+function hintText(key, value) {
+  return value === null ? "unspecified" : hintWords[key][Number(value)];
+}
+
+export function changeLabels(row) {
+  if (row?.change_type !== "changed") return [];
+  const data = parseFields(row.fields_json);
+  const name = publishedToolName(row.tool_name);
+  const labels = [];
+  const flips = [];
+  for (const key of SAFETY_KEYS) {
+    const pair = data?.safetyChanges?.[key];
+    if (!pair || pair.previous === pair.current) continue;
+    if (![pair.previous, pair.current].every(value => value === null || typeof value === "boolean")) continue;
+    flips.push(`${hintText(key, pair.previous)} to ${hintText(key, pair.current)}`);
+  }
+  if (flips.length) labels.push(`Safety label changed: ${name}: ${flips.join(", ")}`);
+  if (data?.impactReason === "required_param") {
+    const params = Array.isArray(data.addedRequired) ? data.addedRequired.slice(0, 5)
+      .filter(value => typeof value === "string" && value.length > 0)
+      .map(value => /^name-sha256:[a-f0-9]{64}$/.test(value) ? value : publishedToolName(value)) : [];
+    const more = Number.isSafeInteger(data.addedCount) && data.addedCount > params.length
+      ? ` and ${data.addedCount - params.length} more` : "";
+    labels.push(`Breaking input change: ${name} now requires ${params.join(", ") || "a new input"}${more}`);
+  }
+  return labels;
+}
+
 export function feedEvent(row) {
   const changeType = CHANGE_TYPES.has(row?.change_type) ? row.change_type : "changed";
-  const { fields, fieldHashes } = fieldRecord(row?.fields_json ?? row?.fieldHashes);
+  const labels = changeLabels(row);
+  const data = parseFields(row?.fields_json ?? row?.fieldHashes);
+  const { fields, fieldHashes } = fieldRecord(data);
+  const changeTypes = changeType === "changed" && Array.isArray(data?.changeTypes)
+    ? ["safety_label_changed", "breaking_input_change"].filter(type => data.changeTypes.includes(type))
+    : [];
   return {
     seenAt: row?.seen_at ?? null,
     server: row?.server_name ?? null,
@@ -48,6 +91,8 @@ export function feedEvent(row) {
     host: row?.host ?? null,
     specVersion: row?.spec_version ?? null,
     changeType,
+    ...(changeTypes.length ? { changeTypes } : {}),
+    ...(labels.length ? { labels } : {}),
     id: Number.isInteger(row?.id) ? row.id : null,
     toolName: publishedToolName(row?.tool_name),
     toolHash: row?.tool_hash ?? null,
@@ -144,6 +189,11 @@ export function xmlEscape(value) {
   return text;
 }
 
+function changeSummary(event) {
+  const details = `${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`;
+  return [...(event.labels ?? []), details].join(". ");
+}
+
 export function changesAtom(rows, generatedAt) {
   const entries = (Array.isArray(rows) ? rows : []).map((row) => {
     const event = feedEvent(row);
@@ -155,7 +205,7 @@ export function changesAtom(rows, generatedAt) {
 <id>${id}</id>
 <updated>${xmlEscape(event.seenAt)}</updated>
 <link rel="alternate" href="${xmlEscape(href)}"/>
-<summary>${xmlEscape(`${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`)}</summary>
+<summary>${xmlEscape(changeSummary(event))}</summary>
 </entry>`;
   });
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -185,7 +235,7 @@ export function changesRss(rows, generatedAt) {
     const href = event.slug ? `${ORIGIN}/status/${encodeURIComponent(event.slug)}` : `${ORIGIN}/status`;
     const title = `${event.changeType}: ${event.toolName || "(unnamed)"} on ${event.server || "unknown"}`;
     const guid = `tag:mcp.nodewright.com,2026:tool-change:${event.id ?? event.seenAt}`;
-    const summary = `${event.changeType} ${event.toolName} fields ${event.fields.join(",")} spec ${event.specVersion ?? "unknown"} list ${event.listHash ?? ""} tool ${event.toolHash ?? ""}`;
+    const summary = changeSummary(event);
     return `<item>
 <title>${xmlEscape(title)}</title>
 <link>${xmlEscape(href)}</link>

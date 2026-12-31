@@ -132,10 +132,23 @@ are kept. No cookies, no
 tracking scripts, no visitor counts, no raw IP addresses. Each tool has
 five SHA-256 hashes: name and title together, description, input schema,
 output schema, and annotations. A change event names which of those hashes
-changed. Description
-text is not stored. Feeds (`changes.json`, `changes.atom`, `changes.rss`)
-carry hashes, tool names, the change type, the changed field names and
-timestamps only. The JSON feed is paged with a `next` link.
+changed. Snapshots also keep required input names and only four boolean
+annotation values when present (`readOnlyHint`, `destructiveHint`,
+`idempotentHint`, `openWorldHint`). Raw descriptions and full schemas are
+discarded. These extra values do not affect hashes. An unchanged scan
+fills in missing baseline data without emitting an event.
+
+For existing tools, `tool_changes.fields_json` can hold `safetyChanges`
+(previous and current booleans, with null for unspecified), `addedRequired`
+(up to five publishable names or name hashes) and `addedCount`. Both
+changes share one `changed` row. The `change_type` column stays the same.
+For these changes, `fields_json.changeTypes` and the JSON feed event's
+`changeTypes` array contain `safety_label_changed` for a safety hint change,
+`breaking_input_change` for a newly required input, or both in that order.
+Older rows may omit the array. New required inputs remain breaking.
+Feeds (`changes.json`, `changes.atom`, `changes.rss`) describe both changes
+in plain words, alongside field names, hashes and timestamps. Events with these changes
+include a `labels` array in JSON. The JSON feed is paged with a `next` link.
 
 ## Opt-out
 
