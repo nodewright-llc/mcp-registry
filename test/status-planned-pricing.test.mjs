@@ -42,8 +42,8 @@ test("/status/pricing renders the three tiers with prices", { skip }, async () =
   assert.match(team, /\$49\/mo/);
   assert.match(team, /drift alerts/i);
   assert.match(team, /which tool changed and which fields changed/i);
-  assert.match(team, /Planned: email alerts/);
-  assert.match(team, /alerts are not sending yet/i);
+  assert.match(team, /Email or Slack alerts/);
+  assert.match(team, /alerts are sending now/i);
   assert.ok(team.indexOf("Billing starts today") < team.indexOf("drift-buy"), "billing disclosure comes before the checkout button");
   const vendor = tier(html, "tier-vendor");
   assert.match(vendor, /\$399\/mo/);
@@ -71,7 +71,7 @@ test("Team tier sells early access through the exact live Stripe link, with the 
   assert.ok(team.includes('<a class="drift-buy" href="https://buy.stripe.com/3cIfZgby55HU1qz90df7i02">'), "exact Stripe URL");
   assert.ok(team.includes('href="mailto:support@nodewright.com?subject=Team%20Drift%20Alerts%20early%20access"'), "mailto option");
   assert.match(team, /early-access subscription/i);
-  assert.match(team, /alerts are rolling out/i);
+  assert.match(team, /alerts are sending now/i);
   assert.match(team, /cancel anytime/i);
   assert.match(team, /billing starts today at \$49 a month/i);
   assert.doesNotMatch(html, /<form|<input/i);
@@ -87,7 +87,7 @@ test("Team tier sells early access through the exact live Stripe link, with the 
 test("each tier names a limit or downside, and copy avoids hype, urgency and dashes", { skip }, async () => {
   const { html } = await getPricing();
   for (const id of ["tier-free", "tier-team", "tier-vendor"]) {
-    assert.match(tier(html, id), /class="tier-limit">Limit:/, `${id} names a limit`);
+    assert.match(tier(html, id), id === "tier-team" ? /class="tier-limit">[^<]*Limits: this is an early-access plan for up to 10 servers/ : /class="tier-limit">Limit:/, `${id} names a limit`);
   }
   const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
   assert.doesNotMatch(main, /\u2013|\u2014|&ndash;|&mdash;/);

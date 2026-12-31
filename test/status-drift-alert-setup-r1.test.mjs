@@ -253,7 +253,7 @@ test("8: privacy has no draft markers, and cancel copy links the portal, support
   assert.doesNotMatch(html, /Draft wording for review/);
   assert.match(html, /does not store personal data for free use/);
   assert.doesNotMatch(html, /does not knowingly store personal data/);
-  assert.doesNotMatch(html, /email address/);
+  assert.match(html, /an encrypted email address or Slack webhook URL/);
   assert.doesNotMatch(html, /[\u2013\u2014]/);
   const d = db();
   const { html: manageHtml, unsub } = await claim(d);

@@ -501,21 +501,21 @@ function driftAlertsSection(visible, nowMs, tracked, breakingUnavailable) {
   return `<section class="drift" id="drift-alerts">
 <div class="drift-main"><p class="kicker">Team drift alerts</p>
 <h2>Know when an approved MCP server changes, between CI runs</h2>
-<p class="drift-lead">Team drift alerts will email your team when an approved server changes, between CI runs. Limit: alerts are not sending yet, and only public servers that need no sign-in can be watched.</p>
+<p class="drift-lead">Get email or Slack alerts for your team when an approved server changes, between CI runs. Limit: we only read tools that need no sign-in.</p>
 <div class="drift-counts">
 <div><b data-count="checked-24h">${fmt(checked)}</b> <span>servers checked in 24 hours</span></div>
 <div><b data-count="tracked">${fmt(tracked)}</b> <span>MCP servers tracked</span></div>
 <div><b data-count="breaking-7d">${breakingUnavailable ? "unavailable" : fmt(breaking)}</b> <span>servers with a breaking tool change in 7 days</span></div>
 </div>
-<p class="drift-lead">Planned alert triggers:</p>
+<p class="drift-lead">Alert triggers:</p>
 <ul class="drift-triggers">
 <li>Tool added or removed</li>
 <li>Tool changed</li>
-<li>Auth mode or endpoint change</li>
-<li>Repository or owner change</li>
+<li>Server down</li>
+<li>Server back up</li>
 </ul></div>
 <div class="drift-cta"><p class="price">$49 / month</p>
-<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Only public servers with no sign-in can be watched. Cancel anytime. <a href="/terms#paid">Terms</a></p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are sending now. We only read tools that need no sign-in. Cancel anytime. Limits: up to 10 servers, one email or Slack destination, and at most 20 alerts a day. <a href="/terms#paid">Terms</a></p>
 <a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a>
 <a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></div>
 </section>`;
@@ -691,11 +691,11 @@ export function renderPricing() {
 <p class="price">$49/mo</p>
 <p class="early">Early access</p>
 <ul>
-<li>Planned: email alerts when a remote server your team approved changes, between CI runs.</li>
-<li>Planned: each alert will show which tool changed and which fields changed.</li>
+<li>Email or Slack alerts when a remote server your team approved changes, between CI runs.</li>
+<li>Tool-change alerts show which tool changed and which fields changed.</li>
 </ul>
-<p class="tier-limit">Limit: this is an early-access subscription, and alerts are rolling out, so alerts are not sending yet. Only public servers that need no sign-in can be watched. A drift alert is not a security audit.</p>
-<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are rolling out and are not sending yet. Cancel anytime. <a href="/terms#paid">Terms</a></p>
+<p class="tier-limit">Get alerts when a server you watch changes its tools, goes down, or comes back up. Limits: this is an early-access plan for up to 10 servers. We only read tools that need no sign-in. Choose one email address or one Slack webhook. Alerts are on for added, removed and changed tools, plus server down and back up. After we spot a change, we send the alert with the next batch, usually about every 15 minutes. Some servers get checked only once a day. Your team gets at most 20 alert messages per day (UTC). An alert is not a security audit.</p>
+<p class="fine">Early-access subscription. Billing starts today at $49 a month. Alerts are sending now. Cancel anytime. <a href="/terms#paid">Terms</a></p>
 <p><a class="drift-buy" href="${DRIFT_ALERTS_STRIPE_URL}">Start early access, $49/mo</a><a class="drift-mail" href="${attr(DRIFT_ALERTS_MAILTO)}">Email us instead</a></p>
 </article>
 <article class="tier" id="tier-vendor">
