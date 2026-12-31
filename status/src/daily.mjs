@@ -466,6 +466,56 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   const today = isoDay(nowMs);
   const alreadyToday = meta.discover_day === today ? Number(meta.discover_day_count) || 0 : 0;
 
+  const statements = [];
+  const nowIso = new Date(nowMs).toISOString();
+  const tierRemotes = endpoints.tiers;
+  let newServers = alreadyToday;
+  const seenNames = new Set();
+  // Older records can sit beyond the backfill cursor. Keep stubbed runs offline.
+  const directNames = ownServerLookup ? [OWN_SERVER_NAME] : fetchPage ? [] : [
+    OWN_SERVER_NAME, "com.stripe/mcp", "com.notion/mcp", "com.supabase/mcp",
+    "com.vercel/vercel-mcp", "io.elevenlabs/mcp", "io.github.opus-pro/opusclip",
+  ];
+  for (const name of directNames) {
+    if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY || remoteTotal >= discoveryLimit) break;
+    if (trackedNames.has(name)) continue;
+    try {
+      const entry = ownServerLookup
+        ? await ownServerLookup()
+        : await registryFetch(`/servers/${encodeURIComponent(name)}/versions/latest`);
+      const status = entry?._meta?.["io.modelcontextprotocol.registry/official"]?.status;
+      if (entry && status !== "deleted" && status !== "deprecated") {
+        const m = metadataOf(entry);
+        const remotes = m.remotes.filter((r) => endpoints.canTrack(name, r.url));
+        if (m.name === name && remotes.length > 0 && remoteTotal + remotes.length <= discoveryLimit) {
+          const slug = assignSlugs([name], takenSlugs).get(name);
+          let tier = tierFor(entry, nowMs) ?? 3;
+          if (tier === 1 && tierRemotes[1] + remotes.length > TIER1_REMOTE_CAP) tier = 2;
+          if (tier === 2 && tierRemotes[2] + remotes.length > TIER2_REMOTE_CAP) tier = 3;
+          statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
+            name, slug, title: m.title ?? null, description: m.description ?? null,
+            publisher: m.publisher ?? null, official: m.official, vendor_keys: m.vendor_keys,
+            version: m.version ?? null, repository_url: m.repository_url ?? null,
+            registry_updated_at: m.registry_updated_at ?? null, tier, added_at: nowIso, meta_updated_at: nowIso,
+          }])));
+          statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(remotes.map((r) => ({
+            server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
+          })))));
+          seenNames.add(name);
+          takenSlugs.add(slug);
+          for (const r of remotes) endpoints.track(name, r.url);
+          tierRemotes[tier] += remotes.length;
+          newServers++;
+          remoteTotal = endpoints.active;
+        }
+      }
+    } catch (err) {
+      const status = Number.isInteger(err?.status) ? err.status : null;
+      console.warn(JSON.stringify({ event: "direct_discovery_failed", name, status }));
+      if (status === 429) break;
+    }
+  }
+
   const recentSince = meta.discover_recent_since || rfc3339(nowMs - 2 * DAY_MS);
   const recent = await walkRegistryPages(
     fetcher,
@@ -480,7 +530,6 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     meta.discover_backfill_cursor,
   );
 
-  const nowIso = new Date(nowMs).toISOString();
   const entries = new Map();
   for (const item of [...recent.items, ...backfill.items]) {
     const name = serverOf(item).name;
@@ -491,10 +540,8 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   }
   const plan = planEndpoints(endpoints, [...entries.values()], discoveryLimit, { onlyIfEmpty: true });
   remoteTotal = endpoints.active;
-  const tierRemotes = endpoints.tiers;
 
   const candidates = [];
-  const seenNames = new Set();
   for (const item of [...recent.items, ...backfill.items]) {
     const name = serverOf(item).name;
     if (!name || seenNames.has(name) || trackedNames.has(name) || discoverySkip(item, nowMs)) continue;
@@ -506,7 +553,6 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   candidates.sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name));
 
   const admitted = [];
-  let newServers = alreadyToday;
   for (const c of candidates) {
     if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY) break;
     if (remoteTotal >= discoveryLimit) break;
@@ -560,48 +606,10 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
 
   const addedRemotes = plan.add.map((r) => ({ server_name: r.name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso }));
 
-  const statements = endpointStatements(db, plan, nowIso);
+  statements.push(...endpointStatements(db, plan, nowIso));
   if (addedRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(addedRemotes)));
   if (servers.length) statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify(servers)));
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
-  // Older records can sit beyond the backfill cursor. Keep stubbed runs offline.
-  const directNames = ownServerLookup ? [OWN_SERVER_NAME] : fetchPage ? [] : [OWN_SERVER_NAME, "com.stripe/mcp"];
-  for (const name of directNames) {
-    if (newServers >= DISCOVERY_MAX_NEW_SERVERS_PER_DAY || remoteTotal >= discoveryLimit) break;
-    if (trackedNames.has(name) || admitted.some((c) => c.name === name)) continue;
-    try {
-      const entry = ownServerLookup
-        ? await ownServerLookup()
-        : await registryFetch(`/servers/${encodeURIComponent(name)}/versions/latest`);
-      const status = entry?._meta?.["io.modelcontextprotocol.registry/official"]?.status;
-      if (entry && status !== "deleted" && status !== "deprecated") {
-        const m = metadataOf(entry);
-        const remotes = m.remotes.filter((r) => endpoints.canTrack(name, r.url));
-        if (m.name === name && remotes.length > 0 && remoteTotal + remotes.length <= discoveryLimit) {
-          const slug = assignSlugs([name], takenSlugs).get(name);
-          let tier = tierFor(entry, nowMs) ?? 3;
-          if (tier === 1 && tierRemotes[1] + remotes.length > TIER1_REMOTE_CAP) tier = 2;
-          if (tier === 2 && tierRemotes[2] + remotes.length > TIER2_REMOTE_CAP) tier = 3;
-          statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
-            name, slug, title: m.title ?? null, description: m.description ?? null,
-            publisher: m.publisher ?? null, official: m.official, vendor_keys: m.vendor_keys,
-            version: m.version ?? null, repository_url: m.repository_url ?? null,
-            registry_updated_at: m.registry_updated_at ?? null, tier, added_at: nowIso, meta_updated_at: nowIso,
-          }])));
-          statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(remotes.map((r) => ({
-            server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
-          })))));
-          takenSlugs.add(slug);
-          for (const r of remotes) endpoints.hold(name, r.url);
-          tierRemotes[tier] += remotes.length;
-          newServers++;
-          remoteTotal += remotes.length;
-        }
-      }
-    } catch {
-      // Registry unavailable: try again on the next discovery slice.
-    }
-  }
   // One manually pinned server, checked for uptime only. Exempt this single
   // entry from the daily general discovery limit so its first check is prompt.
   let pinnedInserted = 0;

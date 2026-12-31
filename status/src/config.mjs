@@ -96,8 +96,8 @@ export const RUNS_RETENTION_DAYS = 8;
 // most 3 times, so <= 15 external subrequests.
 export const SYNC_MAX_PAGES = 5;
 
-// Discovery slice (every 15 minutes): recent + backfill pages, same 3-retry
-// budget. Worst case per slice is (3 + 12) * 3 = 45 registry fetches.
+// Discovery every 15 minutes allows up to 3 attempts per request.
+// Recent and backfill pages plus direct lookups use at most (3 + 12 + 7) * 3 = 66 registry fetches per slice.
 // 96 slices/day * 12 backfill pages = 1,152 pages/day, more than one full
 // registry pass.
 export const DISCOVER_RECENT_MAX_PAGES = 3;
