@@ -128,8 +128,9 @@ the bucket is bound and an upload fails, that day's raw `checks` stay in D1.
 `daily` rollups (including `auth_fail`, `timeout`, `http_5xx`, `other_fail`,
 and `p95_latency_ms`), `tool_changes`, and `state_transitions` are kept
 permanently. `runs` stay 8 days. The newest 3 tool-list snapshots per remote
-are kept. No cookies, no
-tracking scripts, no visitor counts, no raw IP addresses. Each tool has
+are kept. These records contain no cookies, no visitor counts and no raw IP addresses. Separately,
+Cloudflare Web Analytics (cookieless) counts page visits on the public status pages and /claude.
+It does not run on /smithery. Each tool has
 five SHA-256 hashes: name and title together, description, input schema,
 output schema, and annotations. A change event names which of those hashes
 changed. Snapshots also keep required input names and only four boolean
