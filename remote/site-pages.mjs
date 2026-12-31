@@ -52,7 +52,7 @@ export function privacyHtml() {
     title: "Privacy | NodeWright Registry",
     description: "How NodeWright Registry at mcp.nodewright.com uses personal data, how long it is kept, and what the status checks store.",
     body: `<h1>Privacy</h1>
-<p>This page covers NodeWright Registry: the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. The pages use no cookies and no tracking scripts.</p>
+<p>This page covers NodeWright Registry: the hosted MCP endpoint at <code>https://mcp.nodewright.com/mcp</code> and the status pages on the same site. Cloudflare Web Analytics counts page visits on the home page, /claude and the status pages. It uses no cookies and builds no personal profiles. /smithery has no analytics.</p>
 <h2>Accounts, tokens, and profiles</h2>
 <p>NodeWright Registry does not collect or store user accounts, authentication tokens, cookies, or personal user profiles. The service has no user accounts or sign-in and does not build personal profiles.</p>
 <h2>How personal data is used</h2>
@@ -70,7 +70,7 @@ export function privacyHtml() {
 <p>The local stdio server (<code>npx -y nodewright-mcp-registry@0.4.0</code>) and the Node runner record nothing.</p>
 <h2>Status checks</h2>
 <p>The status checker reads a tool list from public MCP servers and stores a hash of that list, a hash of each tool's name, title, description, input schema, output schema and annotations, the tool count, the time, and the protocol version. It stores tool names and those hashes. It does not store description text. A separate Analytics Engine dataset records one point per status cron run: the run kind, probe counts, and wall time. It does not store URLs, IP addresses, or visitor data. Details: <a href="/status/about">how checks work</a>.</p>
-<p>Status pages do not count visitors and do not set cookies.</p>`,
+<p>Cloudflare Web Analytics counts page visits on the status pages, with no cookies and no personal profiles.</p>`,
   });
 }
 
