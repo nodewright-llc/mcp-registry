@@ -1,6 +1,11 @@
 // Unauthenticated OAuth discovery for a 401/403 MCP remote. No test accounts,
 // no tokens, no redirects. At most MAX_OAUTH_FETCHES_PER_REMOTE GETs, each
-// with the same SSRF guard and timeout as the MCP probe.
+// with the same URL guard (blockedReason) and timeout as the MCP probe.
+// - The protected-resource document is read only from the remote's own site. An
+//   advertised resource_metadata URL on another site is ignored, and the
+//   remote's own well-known URL is used instead.
+// - The authorization server may be on another host, because hosted login
+//   providers are common, but only MAX_AUTH_SERVERS_FOLLOWED is contacted.
 
 import { blockedReason } from "../../lib/health.mjs";
 import { MAX_OAUTH_FETCHES_PER_REMOTE, PROBE_TIMEOUT_MS, STATUS_USER_AGENT } from "./config.mjs";
@@ -16,6 +21,49 @@ function hostOptedOut(host, optouts) {
 }
 
 const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_AUTH_SERVERS_FOLLOWED = 1;
+
+// Suffixes under which unrelated customers get their own names, so two names
+// that share only the suffix are not the same site. This is a short list, not
+// the full Public Suffix List (no dependencies). A suffix missing here only
+// lets a neighbor on that suffix count as the same site, and every URL still
+// has to pass blockedReason.
+const SHARED_SUFFIXES = [
+  "amazonaws.com", "appspot.com", "azure-api.net", "azurecontainerapps.io", "azurewebsites.net",
+  "cloudflareaccess.com", "cloudfront.net", "deno.dev", "firebaseapp.com", "fly.dev", "github.io",
+  "gitlab.io", "herokuapp.com", "hf.space", "koyeb.app", "modal.run", "netlify.app", "ngrok.app",
+  "ngrok.dev", "ngrok-free.app", "ngrok-free.dev", "ngrok.io", "northflank.app", "on.aws",
+  "onrender.com", "ondigitalocean.app", "pages.dev", "replit.app", "replit.dev", "run.app",
+  "supabase.co", "trycloudflare.com", "up.railway.app", "vercel.app",
+  "web.app", "workers.dev",
+];
+const SECOND_LEVEL_LABELS = new Set(["ac", "co", "com", "edu", "gob", "gov", "go", "ne", "net", "or", "org"]);
+
+// The part of a hostname one owner controls: the last two labels, or three
+// under a country suffix such as co.uk. Under a shared hosting suffix it is the
+// whole hostname, because those suffixes can have region labels in the middle.
+function siteOf(hostname) {
+  const host = String(hostname).toLowerCase().replace(/\.$/, "");
+  if (SHARED_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))) return host;
+  const labels = host.split(".");
+  // IP literals have no parent domain.
+  if (host.startsWith("[") || /^\d+$/.test(labels.at(-1))) return host;
+  const countrySuffix = labels.at(-1).length === 2 && SECOND_LEVEL_LABELS.has(labels.at(-2));
+  return labels.slice(countrySuffix ? -3 : -2).join(".");
+}
+
+// True when both URLs are https and on the same site. Ports may differ:
+// blockedReason already limits them to 443 and 8443.
+export function isSameSite(a, b) {
+  try {
+    const left = new URL(a);
+    const right = new URL(b);
+    if (left.protocol !== "https:" || right.protocol !== "https:") return false;
+    return siteOf(left.hostname) === siteOf(right.hostname);
+  } catch {
+    return false;
+  }
+}
 
 export function httpsEndpoint(value) {
   if (typeof value !== "string" || !value.trim()) return null;
@@ -29,10 +77,13 @@ export function httpsEndpoint(value) {
   }
 }
 
-export function resourceMetadataUrl(wwwAuthenticate) {
+// The advertised protected-resource metadata URL, or null when it is missing,
+// not allowed, or not on the same site as the remote being checked.
+export function resourceMetadataUrl(wwwAuthenticate, remoteUrl) {
   const text = String(wwwAuthenticate ?? "");
   const match = /resource_metadata\s*=\s*"([^"]+)"/i.exec(text) || /resource_metadata\s*=\s*([^\s,;"]+)/i.exec(text);
-  return match ? httpsEndpoint(match[1]) : null;
+  const url = match ? httpsEndpoint(match[1]) : null;
+  return url && isSameSite(url, remoteUrl) ? url : null;
 }
 
 export function wellKnownUrls(remoteUrl) {
@@ -207,7 +258,7 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
     return getMetadata(url, { userAgent, timeoutMs, signal: options.signal, optouts: options.optouts });
   };
 
-  const advertised = resourceMetadataUrl(options.wwwAuthenticate);
+  const advertised = resourceMetadataUrl(options.wwwAuthenticate, remoteUrl);
   const known = wellKnownUrls(remoteUrl);
   const resourceUrl = advertised || known.resourcePath || known.resource;
   const resource = await take(resourceUrl);
@@ -218,7 +269,7 @@ export async function checkOAuthDiscovery(remoteUrl, options = {}) {
     if (resource.invalid || !resource.json) return { checked: true, valid: false, broken: true };
     const parsed = validateProtectedResource(resource.json);
     if (!parsed.ok) return { checked: true, valid: false, broken: true };
-    servers = parsed.servers;
+    servers = parsed.servers.slice(0, MAX_AUTH_SERVERS_FOLLOWED);
   }
 
   const asUrl = servers[0] ? authServerMetadataUrl(servers[0]) : known.authServer;
