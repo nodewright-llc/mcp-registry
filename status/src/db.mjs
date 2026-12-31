@@ -2,6 +2,7 @@
 // number of queries (no per-server N+1). Rendered output is cached for 300 s.
 
 import { INDEX_MIN_DESCRIPTION_CHARS, INDEX_MIN_HISTORY_MS, STALE_FACTOR, TIER_INTERVAL_MS } from "./config.mjs";
+import { ACTIVE_REMOTE_SQL } from "./endpoints.mjs";
 import { failureReason, uptimePercent } from "./failure.mjs";
 import { toolWatchReady } from "./schema.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -22,7 +23,7 @@ export async function listTracked(db, { descriptions = true } = {}) {
               s.opted_out, s.indexable, s.registry_updated_at, s.meta_updated_at, s.version,
               r.id AS remote_id, r.url, r.transport, r.host, r.state, r.last_checked_at, r.backoff_until,
               r.last_auth_hint, r.last_http_status, r.last_state_change_at, r.first_checked_at, r.last_latency_ms
-       FROM servers s LEFT JOIN remotes r ON r.server_name = s.name
+       FROM servers s LEFT JOIN remotes r ON r.server_name = s.name AND ${ACTIVE_REMOTE_SQL("r")}
        WHERE s.removed_at IS NULL
        ORDER BY s.tier, s.name, r.id`,
     )
@@ -61,13 +62,13 @@ function visibleServersSql() {
              ELSE COALESCE(r.state, 'unknown')
            END AS effective
     FROM servers s
-    LEFT JOIN remotes r ON r.server_name = s.name AND NOT (${OPTOUT_HOST_SQL("r.host")})
+    LEFT JOIN remotes r ON r.server_name = s.name AND ${ACTIVE_REMOTE_SQL("r")} AND NOT (${OPTOUT_HOST_SQL("r.host")})
     WHERE s.removed_at IS NULL AND s.opted_out = 0
       AND (
-        NOT EXISTS (SELECT 1 FROM remotes rx WHERE rx.server_name = s.name)
+        NOT EXISTS (SELECT 1 FROM remotes rx WHERE rx.server_name = s.name AND ${ACTIVE_REMOTE_SQL("rx")})
         OR EXISTS (
           SELECT 1 FROM remotes ry
-          WHERE ry.server_name = s.name AND NOT (${OPTOUT_HOST_SQL("ry.host")})
+          WHERE ry.server_name = s.name AND ${ACTIVE_REMOTE_SQL("ry")} AND NOT (${OPTOUT_HOST_SQL("ry.host")})
         )
       )
   ), agg AS (
@@ -143,7 +144,7 @@ export async function summaryHealth(db, names, nowMs) {
   const since7 = new Date(nowMs - 7 * 24 * 3600_000).toISOString();
   const today = new Date(nowMs).toISOString().slice(0, 10);
   const since30 = new Date(nowMs - 29 * 24 * 3600_000).toISOString().slice(0, 10);
-  const visibleRemote = `r.server_name IN (SELECT value FROM json_each(?1)) AND NOT (${OPTOUT_HOST_SQL("r.host")})`;
+  const visibleRemote = `r.server_name IN (SELECT value FROM json_each(?1)) AND ${ACTIVE_REMOTE_SQL("r")} AND NOT (${OPTOUT_HOST_SQL("r.host")})`;
   const [{ results: remotes = [] }, checks7, daily30, missingDaily] = await Promise.all([
     db
       .prepare(
@@ -310,7 +311,7 @@ export async function getServerBySlug(db, slug) {
 
 export async function getRemotes(db, name) {
   const { results = [] } = await db
-    .prepare(`SELECT * FROM remotes WHERE server_name = ?1 ORDER BY id LIMIT ${MAX_REMOTES_PER_PAGE}`)
+    .prepare(`SELECT * FROM remotes WHERE server_name = ?1 AND ${ACTIVE_REMOTE_SQL("remotes")} ORDER BY id LIMIT ${MAX_REMOTES_PER_PAGE}`)
     .bind(name)
     .all();
   return results;
@@ -423,6 +424,17 @@ export async function getRelated(db, vendorKeys, excludeName, limit = 10) {
     .bind(`,${keys[0]},`, excludeName, limit)
     .all();
   return results;
+}
+
+// Hosts of the endpoints shown publicly, for the favicon route.
+export async function listTrackedHosts(db) {
+  const { results = [] } = await db
+    .prepare(
+      `SELECT DISTINCT r.host FROM remotes r JOIN servers s ON s.name = r.server_name
+       WHERE s.removed_at IS NULL AND s.opted_out = 0 AND ${ACTIVE_REMOTE_SQL("r")} AND NOT (${OPTOUT_HOST_SQL("r.host")})`,
+    )
+    .all();
+  return results.map((r) => r.host);
 }
 
 export async function getOptouts(db) {
@@ -550,6 +562,6 @@ export function isIndexable(server, remotes, nowMs, { hostOptedOut = false } = {
 export const INDEXABLE_SQL = `UPDATE servers SET indexable = CASE
   WHEN tier IN (1, 2) AND opted_out = 0 AND removed_at IS NULL
    AND length(trim(coalesce(description, ''))) >= ${INDEX_MIN_DESCRIPTION_CHARS}
-   AND EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = servers.name
+   AND EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = servers.name AND ${ACTIVE_REMOTE_SQL("r")}
                AND r.first_checked_at IS NOT NULL AND r.first_checked_at <= ?1)
   THEN 1 ELSE 0 END`;

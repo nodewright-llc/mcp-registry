@@ -144,6 +144,8 @@ export function hashTool(tool) {
 // grouped by name so a duplicate name still has one comparable hash.
 export function hashToolList(tools) {
   if (!Array.isArray(tools)) return null;
+  // Before any hashing: the server being checked controls the length.
+  if (tools.length > MAX_TOOLS) return { incomplete: true, toolCount: tools.length, tools: [], listHash: null };
   const byName = new Map();
   let count = 0;
   for (const tool of tools) {
@@ -156,9 +158,11 @@ export function hashToolList(tools) {
     else existing.parts.push(hashed);
   }
   const entries = [];
+  const done = new Set();
   for (const tool of tools) {
     const name = cleanName(tool?.name);
-    if (!name || entries.some((entry) => entry.name === name)) continue;
+    if (!name || done.has(name)) continue;
+    done.add(name);
     const group = byName.get(name);
     if (!group) continue;
     const fields =
@@ -169,7 +173,6 @@ export function hashToolList(tools) {
     const required = group.parts.length === 1 ? group.parts[0].required ?? [] : [...new Set(group.parts.flatMap((part) => part.required ?? []))].sort();
     entries.push({ name, hash, fields, required });
   }
-  if (count > MAX_TOOLS) return { incomplete: true, toolCount: count, tools: entries, listHash: null };
   // Hash stays name/hash/fields so adding required names does not look like a
   // tool-list change on the first check after this deploy.
   const hashed = entries.map(({ name, hash, fields }) => ({ name, hash, fields }));
@@ -795,6 +798,7 @@ function snapshotFromPages(pages, specVersion) {
 
 async function readToolPages(url, { specVersion, session, userAgent, signal, timeoutMs, calls, trust, ctx }) {
   const pages = [];
+  let toolTotal = 0;
   let cursor;
   for (let page = 0; page < MAX_TOOL_PAGES; page++) {
     if (calls.count >= MAX_HTTP_PER_REMOTE) return null;
@@ -847,6 +851,13 @@ async function readToolPages(url, { specVersion, session, userAgent, signal, tim
       return null;
     }
     if (ctx) scanHttpResponse(ctx, url, res.status, res.headers);
+    toolTotal += tools.length;
+    if (toolTotal > MAX_TOOLS) {
+      // Too many tools to watch. Stop before hashing or reading another page,
+      // and leave a bounded sample for the trust-signal scan.
+      if (trust) trust.tools = [...pages.flat(), ...tools.slice(0, MAX_TOOLS)].slice(0, MAX_TOOLS);
+      return null;
+    }
     pages.push(tools);
     const next = parsed.result.nextCursor;
     // parseRpc returns the first parseable SSE message. A later match

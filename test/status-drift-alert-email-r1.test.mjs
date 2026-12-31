@@ -424,3 +424,52 @@ test("r1-shiftleft: pre-queued outbox rows stay unsent after pause, cancel, unsu
     assert.equal(sent, 0, scenario + " team must never send pre-queued rows");
   }
 });
+
+test("the shared email cap serves the oldest waiting alert first, not the lowest team id", { skip }, async () => {
+  const d = db();
+  const remoteId = seedServer(d);
+  const watch = (id) => d.raw.prepare("INSERT INTO alert_watches (team_id, server_name, added_at) VALUES (?, 'com.example/alpha', ?)").run(id, iso(T0 - HOUR));
+  const queue = (id, key, atMs) =>
+    d.raw
+      .prepare("INSERT INTO alert_outbox (team_id, server_name, remote_id, event_key, kind, summary, event_at, queued_at) VALUES (?, 'com.example/alpha', ?, ?, 'tool_added', 's', ?, ?)")
+      .run(id, remoteId, key, iso(atMs), iso(atMs));
+  const sent = (id, key, atMs) =>
+    d.raw
+      .prepare("INSERT INTO alert_outbox (team_id, server_name, remote_id, event_key, kind, summary, event_at, queued_at, status, sent_at, batch_id, channel) VALUES (?, 'com.example/alpha', ?, ?, 'tool_added', 's', ?, ?, 'sent', ?, ?, 'email')")
+      .run(id, remoteId, key, iso(atMs), iso(atMs), iso(atMs), key);
+  const teams = [];
+  for (const name of ["first", "second", "third", "fourth"]) {
+    const team = await seedTeam(d, { dest: `${name}@example.com` });
+    watch(team.id);
+    teams.push(team);
+  }
+  const [first, second, third, fourth] = teams;
+  // 78 emails already went out today, so two are left. Paused filler teams keep
+  // the per-team limit out of the way.
+  for (let i = 0; i < 78; i++) {
+    if (i % 19 === 0) teams.filler = await seedTeam(d, { dest: `filler${i}@example.com` });
+    sent(teams.filler.id, "filler:" + i, T0 - 30 * MIN);
+  }
+  sent(first.id, "earlier", T0 - 24 * HOUR); // yesterday
+  queue(first.id, "a", T0 - 10 * MIN);
+  queue(second.id, "b", T0 - 10 * MIN);
+  queue(third.id, "c", T0 - 5 * MIN);
+  queue(fourth.id, "d", T0 - 20 * HOUR);
+
+  const to = [];
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...args) => warnings.push(args.join(" "));
+  let result;
+  try {
+    result = await runAlertBatch(d, env(d, { ALERTS_EMAIL: { async send(m) { to.push(m.to); return { messageId: "m" }; } } }), { now: () => T0, force: true });
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(to.flat(), ["fourth@example.com", "second@example.com"], "longest wait first; on a tie, the team not sent to yet");
+  assert.equal(result.capped, 2);
+  const logged = warnings.filter((w) => w.includes("alert_email_cap_reached"));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /"teams_waiting":2/);
+  assert.doesNotMatch(logged[0], /@/, "no destination in the log");
+});

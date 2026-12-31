@@ -56,13 +56,15 @@ The status checker uses the same URL guard. It also caps response bodies at 256 
 
 ## Rate limits and abuse
 
-On the hosted Worker only:
+On the hosted Worker:
 
 - 600 requests per 60 seconds per client IP, per Cloudflare location (`MCP_RATE_LIMITER`)
 - 30 `check_server_health` calls per 60 seconds per client IP, on top of that (`MCP_HEALTH_RATE_LIMITER`), because each call can probe up to 5 third-party remotes
 - Over either limit: HTTP 429 and `Retry-After: 60`
 
 The limit is approximate. Cloudflare can let a short burst through. Shared egress IPs share one budget. The Node runner and the stdio server have no rate limit.
+
+On the status Worker, limits are counted in memory (`status/src/rate-limit.mjs`), per client IP (per /64 for IPv6), per minute, and only for requests the edge cache did not answer: 240 in total, with tighter limits of 10 for the alerts claim route, 20 for provenance, and 60 for favicons. Each Worker isolate counts on its own, so this slows one busy client but is not an exact quota. Stripe's webhook is not limited. Over a limit: HTTP 429 and `Retry-After`.
 
 The status checker caps work per run (100 checks, 2 per host), backs off on HTTP 429, and treats a burst of failures as its own network problem instead of marking the fleet down.
 
