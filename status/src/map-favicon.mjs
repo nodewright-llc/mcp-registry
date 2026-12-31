@@ -2,7 +2,8 @@
 // answer 404 for hosts without an icon, and browsers log every 404 as a console
 // error. This route always answers 200 with an image: the real icon when one
 // exists, otherwise a tiny transparent PNG so the page shows its monogram.
-// It only ever fetches the fixed icon service below, never a caller URL.
+// It only ever fetches the fixed icon service below, never a caller URL, and
+// the route only asks it about hosts we track.
 
 const HOSTNAME = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const MAX_ICON_BYTES = 200_000;
@@ -24,7 +25,7 @@ function imageResponse(body, type, maxAge) {
     status: 200,
     headers: {
       "content-type": type,
-      "cache-control": `public, max-age=${maxAge}`,
+      "cache-control": maxAge > 0 ? `public, max-age=${maxAge}` : "no-store",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; sandbox",
       "cross-origin-resource-policy": "same-origin",
@@ -32,8 +33,8 @@ function imageResponse(body, type, maxAge) {
   });
 }
 
-function blank() {
-  return imageResponse(TRANSPARENT_PNG, "image/png", MISS_TTL);
+export function blank(maxAge = MISS_TTL) {
+  return imageResponse(TRANSPARENT_PNG, "image/png", maxAge);
 }
 
 async function fetchIcon(url) {

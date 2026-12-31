@@ -146,6 +146,11 @@ remotes get `next_check_at` spread uniformly across the next 24 hours.
 registry fetches for a discovery slice stay at or under 45. The daily job
 prunes `tool_snapshots` to the newest 3 rows per remote.
 
+Both jobs also retire an endpoint when its server's latest registry entry no
+longer lists the URL. A retired row keeps its history and has `next_check_at`
+set to `9999-12-31T23:59:59.999Z`, so it is not checked, shown, alerted on or
+counted as tracked. It goes back in the queue if the URL is listed again.
+
 Discovery stops at 40,000 tracked remotes. It pauses at 20,000 and 30,000 for a
 usage check, writing a structured log and an Analytics Engine data point to the
 existing `STATUS_METRICS` dataset while paused. After each usage check, resume

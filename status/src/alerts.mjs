@@ -15,6 +15,7 @@
 
 import { ORIGIN } from "./config.mjs";
 import { OPTOUT_HOST_SQL } from "./db.mjs";
+import { ACTIVE_REMOTE_SQL } from "./endpoints.mjs";
 
 export const ALERTS_SENDING_ON = "on";
 export const BATCH_INTERVAL_MS = 15 * 60_000;
@@ -525,6 +526,10 @@ function setMetaStmt(db, key, value) {
   return db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(key, String(value));
 }
 
+// Remotes that never send alerts: the owner opted out, or the publisher no
+// longer lists the endpoint.
+const SILENT_REMOTE_SQL = `(${OPTOUT_HOST_SQL("hr.host")} OR NOT (${ACTIVE_REMOTE_SQL("hr")}))`;
+
 const INSERT_OUTBOX_SQL = `INSERT OR IGNORE INTO alert_outbox
   (team_id, event_key, server_name, remote_id, kind, event_at, summary, queued_at)
 SELECT w.team_id, ?, ?, ?, ?, ?, ?, ?
@@ -537,7 +542,7 @@ WHERE w.server_name = ?
   AND t.unsubscribed_at IS NULL
   AND s.opted_out = 0
   AND NOT EXISTS (
-    SELECT 1 FROM remotes hr WHERE hr.id = ?10 AND ${OPTOUT_HOST_SQL("hr.host")}
+    SELECT 1 FROM remotes hr WHERE hr.id = ?10 AND ${SILENT_REMOTE_SQL}
   )`;
 
 const TOOL_COLUMNS = "id, remote_id, server_name, seen_at, change_type, tool_name, list_hash, fields_json";
@@ -637,7 +642,7 @@ async function enqueueNewEvents(db, nowMs) {
               " JOIN servers s ON s.name = w.server_name" +
               " WHERE w.server_name = ? AND w.added_at <= ? AND t.status = 'active'" +
               " AND t.unsubscribed_at IS NULL AND s.opted_out = 0" +
-              " AND NOT EXISTS (SELECT 1 FROM remotes hr WHERE hr.id = ?10 AND " + OPTOUT_HOST_SQL("hr.host") + ")" +
+              " AND NOT EXISTS (SELECT 1 FROM remotes hr WHERE hr.id = ?10 AND " + SILENT_REMOTE_SQL + ")" +
               " AND (" +
               " SELECT d.kind FROM alert_outbox d" +
               " WHERE d.team_id = w.team_id AND d.remote_id = ?" +
@@ -749,7 +754,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
         " OR team_id IN (SELECT id FROM alert_teams WHERE status <> 'active' OR unsubscribed_at IS NOT NULL)" +
         " OR NOT EXISTS (SELECT 1 FROM alert_watches w WHERE w.team_id = alert_outbox.team_id AND w.server_name = alert_outbox.server_name)" +
         " OR server_name IN (SELECT name FROM servers WHERE opted_out = 1)" +
-        " OR remote_id IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + ")" +
+        " OR remote_id IN (SELECT hr.id FROM remotes hr WHERE " + SILENT_REMOTE_SQL + ")" +
         " )",
     )
     .bind(iso(nowMs - PENDING_EXPIRY_MS))
@@ -759,12 +764,17 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
   const teams = (
     await db
       .prepare(
-        "SELECT DISTINCT t.id, t.channel, t.destination_enc, t.destination_verified_at, t.unsubscribe_token_enc" +
+        "SELECT t.id, t.channel, t.destination_enc, t.destination_verified_at, t.unsubscribe_token_enc" +
           " FROM alert_teams t JOIN alert_outbox o ON o.team_id = t.id" +
           " WHERE o.status = 'pending' AND t.status = 'active' AND t.claimed_at IS NOT NULL AND t.unsubscribed_at IS NULL" +
           " AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL" +
           " AND NOT EXISTS (SELECT 1 FROM alert_outbox b WHERE b.team_id = t.id AND b.status = 'pending' AND b.next_attempt_at > ?)" +
-          " ORDER BY t.id",
+          " GROUP BY t.id" +
+          // Oldest waiting alert first, so a shared cap reached today does not
+          // hit the same teams again tomorrow. Alerts from one batch have equal
+          // queued_at; then the team that was sent to least recently goes first.
+          " ORDER BY MIN(o.queued_at)," +
+          " COALESCE((SELECT MAX(x.sent_at) FROM alert_outbox x WHERE x.team_id = t.id), ''), t.id",
       )
       .bind(nowIso)
       .all()
@@ -772,6 +782,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
 
   let emailCountToday = await emailsSentToday(db, nowMs);
   const stats = { sent: 0, failed: 0, capped: 0, skipped: 0, decrypt_errors: 0, sends: 0 };
+  let emailCapped = 0;
   for (const team of teams) {
     if (stats.sends >= MAX_SENDS_PER_RUN) break;
     if ((await sentToday(db, team.id, nowMs)) >= MAX_MESSAGES_PER_TEAM_PER_DAY) {
@@ -780,6 +791,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
     }
     if (team.channel === "email" && emailCountToday >= MAX_EMAILS_PER_DAY) {
       stats.capped++;
+      emailCapped++;
       continue;
     }
     const deliver =
@@ -840,7 +852,7 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
           " AND t.claimed_at IS NOT NULL AND t.unsubscribed_at IS NULL AND t.destination_verified_at IS NOT NULL AND t.paused_at IS NULL" +
           " AND t.channel = ? AND t.destination_enc = ?)" +
           " AND server_name NOT IN (SELECT name FROM servers WHERE opted_out = 1)" +
-          " AND (remote_id IS NULL OR remote_id NOT IN (SELECT hr.id FROM remotes hr WHERE " + OPTOUT_HOST_SQL("hr.host") + "))",
+          " AND (remote_id IS NULL OR remote_id NOT IN (SELECT hr.id FROM remotes hr WHERE " + SILENT_REMOTE_SQL + "))",
       )
       .bind(team.channel, claimId, nowIso, team.id, nowIso, team.channel, team.destination_enc)
       .run();
@@ -933,6 +945,10 @@ async function deliverPending(db, env, nowMs, { fetchImpl, deliverers }) {
       if (result?.halt) break;
     }
     await dropOrphanRecoveries(db);
+  }
+  // For the operator: teams are waiting because of the shared cap. Counts only.
+  if (emailCapped) {
+    console.warn("mcp-status: alert_email_cap_reached", JSON.stringify({ cap: MAX_EMAILS_PER_DAY, teams_waiting: emailCapped }));
   }
   return stats;
 }

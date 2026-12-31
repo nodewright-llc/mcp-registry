@@ -30,6 +30,7 @@ import {
 import { archiveCompletedChecks, archiveCompletedSecurityEvents } from "./archive.mjs";
 import { INDEXABLE_SQL, OPTOUT_HOST_SQL } from "./db.mjs";
 import { permanentTelemetryReady, toolWatchReady, trustSignalsReady } from "./schema.mjs";
+import { ACTIVE_REMOTE_SQL, ENDPOINT_ROWS_SQL, createEndpointIndex, endpointStatements, planEndpoints } from "./endpoints.mjs";
 import { hostOf } from "./scheduler.mjs";
 import { assignSlugs } from "./slug.mjs";
 import { PINNED_X_ADS, remoteDedupKey } from "./pinned.mjs";
@@ -168,7 +169,7 @@ export async function demoteExcessTiers(db) {
     .prepare(
       `SELECT s.name, s.tier, COUNT(r.id) AS remotes
        FROM servers s JOIN remotes r ON r.server_name = s.name
-       WHERE s.removed_at IS NULL
+       WHERE s.removed_at IS NULL AND ${ACTIVE_REMOTE_SQL("r")}
        GROUP BY s.name, s.tier
        ORDER BY s.tier, s.name`,
     )
@@ -276,26 +277,25 @@ export function safeHttpsUrl(value) {
 const SYNC_FIELDS = ["title", "description", "publisher", "official", "vendor_keys", "version", "repository_url", "registry_updated_at"];
 
 // Pages the registry with updated_since and refreshes tracked servers only.
-// Resumes from a stored cursor the next day if the pages run out.
+// Resumes from a stored cursor the next day if the pages run out. Endpoints an
+// entry no longer lists are retired, and come back if they are listed again.
 export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
-  const [metaRows, serverRows, remoteRows, remoteCount] = await Promise.all([
+  const [metaRows, serverRows, remoteRows] = await Promise.all([
     db.prepare("SELECT key, value FROM meta WHERE key IN ('sync_updated_since', 'sync_cursor')").all(),
     db.prepare("SELECT name, title, description, publisher, official, vendor_keys, version, repository_url, registry_updated_at, removed_at, meta_updated_at, tier FROM servers").all(),
-    db.prepare("SELECT server_name, url FROM remotes").all(),
-    db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
+    db.prepare(ENDPOINT_ROWS_SQL).all(),
   ]);
   const meta = Object.fromEntries((metaRows.results ?? []).map((r) => [r.key, r.value]));
   const tracked = new Map((serverRows.results ?? []).map((r) => [r.name, r]));
-  const urlOwner = new Map((remoteRows.results ?? []).map((r) => [remoteDedupKey(r.url), r.server_name]));
+  const endpoints = createEndpointIndex(remoteRows.results ?? []);
   const updatedSince = meta.sync_updated_since || rfc3339(nowMs - 2 * DAY_MS);
   let cursor = meta.sync_cursor || undefined;
-  let remotesLeft = MAX_TRACKED_REMOTES - (remoteCount?.n ?? 0);
 
   const updates = [];
   const tierDemotions = [];
   const tierRestorations = [];
-  const newRemotes = [];
+  const entries = [];
   let pages = 0;
   let done = false;
   let seen = 0;
@@ -333,19 +333,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
         // capacity pass afterwards still enforces the tier 1 probe budget.
         tierRestorations.push({ name, tier: 1 });
       }
-      if (!m.deleted) {
-        for (const r of m.remotes) {
-          if (remotesLeft <= 0) break;
-          const key = remoteDedupKey(r.url);
-          // Skip a normalized URL already stored (same or other server) or
-          // accepted earlier in this pass. Already-stored rows do not consume
-          // remaining room under the tracked-remote cap.
-          if (urlOwner.has(key)) continue;
-          newRemotes.push({ server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: new Date(nowMs).toISOString() });
-          urlOwner.set(key, name);
-          remotesLeft--;
-        }
-      }
+      if (isLatestEntry(item)) entries.push({ name, listed: serverOf(item).remotes, remotes: m.remotes, deleted: m.deleted });
     }
     const next = body?.metadata?.nextCursor;
     cursor = typeof next === "string" && next ? next : undefined;
@@ -354,6 +342,10 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
       break;
     }
   }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const plan = planEndpoints(endpoints, entries, MAX_TRACKED_REMOTES);
+  const newRemotes = plan.add.map((r) => ({ server_name: r.name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso }));
 
   const statements = [];
   if (updates.length) statements.push(db.prepare(UPDATE_META_SQL).bind(JSON.stringify(updates)));
@@ -369,6 +361,7 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
         .bind(JSON.stringify(tierRestorations)),
     );
   }
+  statements.push(...endpointStatements(db, plan, nowIso));
   // INSERT OR IGNORE: remotes already tracked (same server and URL) are untouched.
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
   statements.push(
@@ -376,6 +369,11 @@ export async function syncRegistry(db, nowMs, { fetchPage } = {}) {
       .bind(done ? rfc3339(nowMs) : updatedSince, done ? null : cursor ?? null, new Date(nowMs).toISOString()),
   );
   return { statements, pages, seen, updated: updates.length, remotesOffered: newRemotes.length, done };
+}
+
+// Only the latest version says which endpoints are current.
+function isLatestEntry(item) {
+  return item?._meta?.["io.modelcontextprotocol.registry/official"]?.isLatest !== false;
 }
 
 const DISCOVER_META_KEYS = [
@@ -425,7 +423,11 @@ function discoverySkip(item, nowMs) {
 }
 
 // Two capped registry walks that insert newly seen servers. Unknown servers
-// stay skipped by syncRegistry; this is the only path that adds them.
+// stay skipped by syncRegistry; this is the only path that adds them. The walk
+// also refreshes the endpoints of servers already tracked: the daily sync only
+// sees entries that changed, but the backfill passes over every entry, so it
+// also retires endpoints that were replaced before retiring existed. It adds a
+// URL to a tracked server only when that server has no endpoint left.
 function reportDiscoveryPause(tracked, checkpoint, metrics) {
   console.warn(JSON.stringify({ event: "discovery_paused_for_usage_check", tracked, checkpoint, acknowledge: "DISCOVERY_ACK_LEVEL" }));
   try {
@@ -439,13 +441,11 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   // Stubbed registry pages leave the pinned server out unless a test enables it.
   const pinXAds = pinnedXAds ?? !fetchPage;
   const fetcher = fetchPage ?? ((query) => registryFetch("/servers", query));
-  const [metaRows, serverRows, aliasRows, remoteRows, remoteCount, tierCounts] = await Promise.all([
+  const [metaRows, serverRows, aliasRows, remoteRows] = await Promise.all([
     db.prepare(`SELECT key, value FROM meta WHERE key IN (${DISCOVER_META_KEYS.map((_, i) => `?${i + 1}`).join(", ")})`).bind(...DISCOVER_META_KEYS).all(),
-    db.prepare("SELECT name, slug FROM servers").all(),
+    db.prepare("SELECT name, slug, removed_at FROM servers").all(),
     db.prepare("SELECT old_slug FROM slug_aliases").all(),
-    db.prepare("SELECT url FROM remotes").all(),
-    db.prepare("SELECT COUNT(*) AS n FROM remotes").first(),
-    db.prepare("SELECT s.tier AS tier, COUNT(*) AS n FROM remotes r JOIN servers s ON s.name = r.server_name GROUP BY s.tier").all(),
+    db.prepare(ENDPOINT_ROWS_SQL).all(),
   ]);
   const meta = Object.fromEntries((metaRows.results ?? []).map((r) => [r.key, r.value]));
   const trackedNames = new Set((serverRows.results ?? []).map((r) => r.name));
@@ -453,10 +453,9 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     ...(serverRows.results ?? []).map((r) => r.slug),
     ...(aliasRows.results ?? []).map((r) => r.old_slug),
   ]);
-  const trackedUrls = new Set((remoteRows.results ?? []).map((r) => remoteDedupKey(r.url)));
-  let remoteTotal = remoteCount?.n ?? 0;
-  const tierRemotes = { 1: 0, 2: 0, 3: 0 };
-  for (const row of tierCounts.results ?? []) tierRemotes[row.tier] = Number(row.n) || 0;
+  const removedNames = new Set((serverRows.results ?? []).filter((r) => r.removed_at).map((r) => r.name));
+  const endpoints = createEndpointIndex(remoteRows.results ?? []);
+  let remoteTotal = endpoints.active;
   const acknowledged = discoveryAckLevel === 20000 || discoveryAckLevel === 30000 ? discoveryAckLevel : 0;
   const checkpoint = [20000, 30000].find((level) => level > acknowledged);
   const discoveryLimit = Math.min(MAX_TRACKED_REMOTES, checkpoint ?? MAX_TRACKED_REMOTES);
@@ -481,13 +480,26 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     meta.discover_backfill_cursor,
   );
 
+  const nowIso = new Date(nowMs).toISOString();
+  const entries = new Map();
+  for (const item of [...recent.items, ...backfill.items]) {
+    const name = serverOf(item).name;
+    // A removed server is brought back by the daily sync, not here.
+    if (!trackedNames.has(name) || removedNames.has(name) || entries.has(name) || !isLatestEntry(item)) continue;
+    const m = metadataOf(item);
+    entries.set(name, { name, listed: serverOf(item).remotes, remotes: m.remotes, deleted: m.deleted });
+  }
+  const plan = planEndpoints(endpoints, [...entries.values()], discoveryLimit, { onlyIfEmpty: true });
+  remoteTotal = endpoints.active;
+  const tierRemotes = endpoints.tiers;
+
   const candidates = [];
   const seenNames = new Set();
   for (const item of [...recent.items, ...backfill.items]) {
     const name = serverOf(item).name;
     if (!name || seenNames.has(name) || trackedNames.has(name) || discoverySkip(item, nowMs)) continue;
     seenNames.add(name);
-    const remotes = metadataOf(item).remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
+    const remotes = metadataOf(item).remotes.filter((r) => endpoints.canTrack(name, r.url));
     if (remotes.length === 0) continue;
     candidates.push({ item, name, tier: tierFor(item, nowMs), remotes, meta: metadataOf(item) });
   }
@@ -501,11 +513,10 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     if (c.tier === 2 && remoteTotal >= DISCOVERY_REMOTE_CAP) continue;
     const pending = [];
     for (const r of c.remotes) {
-      const key = remoteDedupKey(r.url);
-      if (trackedUrls.has(key)) continue;
+      if (!endpoints.canTrack(c.name, r.url)) continue;
       if (remoteTotal + pending.length >= discoveryLimit) break;
       pending.push(r);
-      trackedUrls.add(key);
+      endpoints.hold(c.name, r.url);
     }
     let tier = c.tier;
     if (tier === 1 && tierRemotes[1] + pending.length > TIER1_REMOTE_CAP) tier = 2;
@@ -524,7 +535,6 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
 
   const slugs = assignSlugs(admitted.map((c) => c.name), takenSlugs);
   for (const slug of slugs.values()) takenSlugs.add(slug);
-  const nowIso = new Date(nowMs).toISOString();
   const servers = admitted.map((c) => ({
     name: c.name,
     slug: slugs.get(c.name),
@@ -548,7 +558,10 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     next_check_at: spreadNextCheckAt(nowMs, i, pendingRemotes.length),
   }));
 
-  const statements = [];
+  const addedRemotes = plan.add.map((r) => ({ server_name: r.name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso }));
+
+  const statements = endpointStatements(db, plan, nowIso);
+  if (addedRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(addedRemotes)));
   if (servers.length) statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify(servers)));
   if (newRemotes.length) statements.push(db.prepare(INSERT_REMOTES_SQL).bind(JSON.stringify(newRemotes)));
   // Older records can sit beyond the backfill cursor. Keep stubbed runs offline.
@@ -563,7 +576,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
       const status = entry?._meta?.["io.modelcontextprotocol.registry/official"]?.status;
       if (entry && status !== "deleted" && status !== "deprecated") {
         const m = metadataOf(entry);
-        const remotes = m.remotes.filter((r) => !trackedUrls.has(remoteDedupKey(r.url)));
+        const remotes = m.remotes.filter((r) => endpoints.canTrack(name, r.url));
         if (m.name === name && remotes.length > 0 && remoteTotal + remotes.length <= discoveryLimit) {
           const slug = assignSlugs([name], takenSlugs).get(name);
           let tier = tierFor(entry, nowMs) ?? 3;
@@ -579,7 +592,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
             server_name: name, url: r.url, transport: r.transport, host: hostOf(r.url), next_check_at: nowIso,
           })))));
           takenSlugs.add(slug);
-          for (const r of remotes) trackedUrls.add(remoteDedupKey(r.url));
+          for (const r of remotes) endpoints.hold(name, r.url);
           tierRemotes[tier] += remotes.length;
           newServers++;
           remoteTotal += remotes.length;
@@ -593,7 +606,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   // entry from the daily general discovery limit so its first check is prompt.
   let pinnedInserted = 0;
   if (pinXAds && !trackedNames.has(PINNED_X_ADS.name)
-      && !trackedUrls.has(remoteDedupKey(PINNED_X_ADS.url))
+      && endpoints.canTrack(PINNED_X_ADS.name, PINNED_X_ADS.url)
       && remoteTotal < discoveryLimit) {
     const slug = assignSlugs([PINNED_X_ADS.name], takenSlugs).get(PINNED_X_ADS.name);
     statements.push(db.prepare(INSERT_SERVERS_SQL).bind(JSON.stringify([{
@@ -626,7 +639,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
   const backfillNames = new Set(backfill.items.map((item) => serverOf(item).name));
   const backfillDropped = candidates.some(
     (c) => backfillNames.has(c.name) && !admittedNames.has(c.name)
-      && c.remotes.some((r) => !trackedUrls.has(remoteDedupKey(r.url))),
+      && c.remotes.some((r) => endpoints.canTrack(c.name, r.url)),
   );
 
   // Revisit this slice after the usage check so candidates left out are not lost.
@@ -653,7 +666,7 @@ export async function discoverServers(db, nowMs, { fetchPage, ownServerLookup, p
     recentPages: recent.pages,
     backfillPages: backfill.pages,
     inserted: newServers - alreadyToday + pinnedInserted,
-    remotesOffered: newRemotes.length,
+    remotesOffered: newRemotes.length + addedRemotes.length,
   };
 }
 
@@ -707,7 +720,7 @@ export async function reclassifyStoredOwnerMismatches(db, nowMs) {
   const { results = [] } = await db
     .prepare(
       `SELECT s.name, s.repository_url, s.title, s.description, s.registry_updated_at, s.tier, s.official, s.vendor_keys,
-              EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = s.name) AS has_remotes
+              EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = s.name AND ${ACTIVE_REMOTE_SQL("r")}) AS has_remotes
        FROM servers s
        WHERE s.name LIKE 'io.github.%' AND s.repository_url IS NOT NULL`,
     )

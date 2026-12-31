@@ -346,7 +346,7 @@ test("map favicon proxy always answers 200 with an image and never fetches a cal
   try {
     globalThis.fetch = async (url) => {
       calls.push(String(url));
-      if (String(url).includes("icons.duckduckgo.com/ip3/linear.app.ico")) {
+      if (String(url).includes("icons.duckduckgo.com/ip3/figma.com.ico")) {
         return new Response(new Uint8Array([0, 0, 1, 0, 1, 0]), { status: 200, headers: { "content-type": "image/x-icon" } });
       }
       if (String(url).includes("icons.duckduckgo.com")) return new Response("missing", { status: 404 });
@@ -355,7 +355,7 @@ test("map favicon proxy always answers 200 with an image and never fetches a cal
       }
       return new Response("missing", { status: 404, headers: { "content-type": "text/html" } });
     };
-    const { res: hit } = await get(null, "/status/map/favicon/linear.app");
+    const { res: hit } = await get(mapDb(), "/status/map/favicon/figma.com");
     assert.equal(hit.headers.get("content-security-policy"), "default-src 'none'; sandbox");
     assert.equal(hit.status, 200);
     assert.equal(hit.headers.get("content-type"), "image/x-icon");
@@ -518,31 +518,33 @@ test("6000 servers render a compact summary without health queries and share cla
   assert.ok(second.servers.every(s => s.state === "up"));
 });
 
-test("slices bypass cache, isolate filters and pages, and drop opt-outs after snapshot expiry", { skip }, async () => {
+test("slices are cached briefly per parsed filter and page, isolate filters and pages, and drop opt-outs after snapshot expiry", { skip }, async () => {
   const db = mapDb();
   let now = NOW;
-  const calls = [];
-  const cache = { match: async () => { calls.push("match"); }, put: async () => { calls.push("put"); } };
+  const puts = [];
+  const cache = { match: async () => {}, put: async (req) => { puts.push(new URL(req.url).search); } };
   const request = query => handleStatusRequest(new Request(ORIGIN + "/status/api/map/slice.json?" + query),
     { STATUS_DB: db }, null, { now: () => now, cache });
   const first = await request("state=up");
   assert.equal(first.headers.get("access-control-allow-origin"), "*");
-  assert.equal(first.headers.get("cache-control"), "no-store");
+  assert.equal(first.headers.get("cache-control"), "public, max-age=60");
   const data = await first.json();
   assert.equal(data.servers.length, 3);
   assert.deepEqual(Object.keys(data.servers[0]), ["slug","name","title","state","category","official","uptime_7d","latency_ms","timed_out"]);
   assert.deepEqual(await (await request("page=1&state=up")).json(), data);
-  const empty = await (await request("state=up&page=2")).json();
-  assert.equal(empty.total, 3);
-  assert.deepEqual(empty.servers, []);
+  assert.deepEqual(puts, ["?state=up&page=1", "?state=up&page=1"], "one entry whatever the parameter order");
+  const empty = await (await request("state=down")).json();
+  assert.deepEqual([empty.total, empty.servers], [0, []], "page 1 of an empty filter is valid");
   assert.equal((await (await request("category=finance")).json()).servers[0].title, "Stripe");
-  for (const q of ["", "state=blocked", "category=bad", "state=up&state=up", "state=up&category=finance",
+  puts.length = 0;
+  for (const q of ["", "state=up&page=2", "state=blocked", "category=bad", "state=up&state=up", "state=up&category=finance",
     "state=up&q=example", "state=up&pageSize=2", ...["0","-1","1.5","1e2","9007199254740992","","1&page=2"].map(p => "state=up&page=" + p)]) {
     const res = await request(q);
     assert.equal(res.status, 400, q);
     assert.equal(res.headers.get("cache-control"), "no-store");
     assert.deepEqual(await res.json(), { error: "bad_request" });
   }
+  assert.deepEqual(puts, [], "refused slices are never stored");
   db.raw.prepare("UPDATE servers SET opted_out = 1 WHERE slug = ?").run(data.servers[0].slug);
   now += 299_000;
   assert.equal((await (await request("state=up")).json()).total, 3);
@@ -550,7 +552,6 @@ test("slices bypass cache, isolate filters and pages, and drop opt-outs after sn
   const fresh = await (await request("state=up")).json();
   assert.equal(fresh.total, 2);
   assert.ok(fresh.servers.every(s => s.slug !== data.servers[0].slug));
-  assert.deepEqual(calls, []);
 });
 
 test("uncached map HTML refreshes the slice snapshot before expiry", { skip }, async () => {

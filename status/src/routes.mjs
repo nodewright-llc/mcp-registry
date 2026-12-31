@@ -3,6 +3,7 @@
 // API). Lowercase, no-trailing-slash URLs are canonical; anything else 301s.
 // Rendered responses are cached in caches.default (when available) keyed by
 // the canonical URL without the query string, so query strings can't bust it.
+// Requests the cache did not answer are counted per client (rate-limit.mjs).
 
 import { OFFICIAL_NAMESPACES, UNTRUSTED_THIRD_PARTY_LABEL } from "./core-bridge.mjs";
 import { handleAlertsRequest, isAlertsPath } from "./alerts-setup.mjs";
@@ -22,6 +23,7 @@ import {
   listSummaryPage,
   listToolChanges,
   listTracked,
+  listTrackedHosts,
   summaryCounts,
   summaryHealth,
   recentBreakingServers,
@@ -33,10 +35,11 @@ import { esc } from "./html.mjs";
 import { WEBMCP_ORIGIN_TRIAL, webmcpResponse } from "../../remote/webmcp.mjs";
 import { MAP_CATEGORY_IDS } from "./map-categories.mjs";
 import { addCount, emptyCounts, buildMapModel, publicMapJson } from "./map-data.mjs";
-import { faviconResponse } from "./map-favicon.mjs";
+import { blank, faviconResponse, isFaviconHost } from "./map-favicon.mjs";
 import { displayName, MAP_JS, renderMap } from "./map-page.mjs";
 import { LOCK_COPY_JS, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderPricing, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
+import { clientKey, createRateLimiter } from "./rate-limit.mjs";
 import { isOptedOut } from "./scheduler.mjs";
 import { STATE_LABEL, effectiveState, serverState } from "./state.mjs";
 import { isValidSlug } from "./slug.mjs";
@@ -307,6 +310,47 @@ function parseFeedCursor(url) {
 const SLICE_PATH = "/status/api/map/slice.json";
 const PAGE_SIZE = 50;
 let snapshot;
+let trackedHosts;
+const defaultLimiter = createRateLimiter();
+
+// Tracked endpoint hosts and their parent domains (mcp.example.com also allows
+// example.com). Kept for one page lifetime, so made-up hosts cost no query.
+async function isTrackedHost(db, host, nowMs) {
+  const age = nowMs - trackedHosts?.time;
+  if (trackedHosts?.db !== db || !(age >= 0 && age < CACHE_TTL.page * 1000)) {
+    const hosts = new Set();
+    for (const tracked of await listTrackedHosts(db)) {
+      const labels = tracked.split(".");
+      for (let i = 0; i <= labels.length - 2; i++) hosts.add(labels.slice(i).join("."));
+    }
+    trackedHosts = { db, time: nowMs, hosts };
+  }
+  return trackedHosts.hosts.has(host);
+}
+
+// The limits one request counts against. Stripe's webhook is not limited: it is
+// signature checked, and a refused event would delay a billing change.
+function rateLimitBuckets(path) {
+  if (path === "/status/alerts/stripe") return [];
+  if (path === "/status/alerts/claim") return ["general", "claim"];
+  if (path === "/status/api/provenance.json") return ["general", "provenance"];
+  if (path.startsWith("/status/map/favicon/")) return ["general", "favicon"];
+  return ["general"];
+}
+
+function rateLimited(request, path, limiter, nowMs) {
+  const client = clientKey(request);
+  let retryAfter = 0;
+  for (const bucket of rateLimitBuckets(path.toLowerCase().replace(/\/+$/, ""))) {
+    retryAfter = Math.max(retryAfter, limiter.hit(bucket, client, nowMs));
+  }
+  if (!retryAfter) return null;
+  const extra = { "retry-after": String(retryAfter) };
+  const body = path.startsWith("/status/api/") || path.startsWith("/status/feeds/")
+    ? { text: JSON.stringify({ error: "rate_limited" }), type: "application/json; charset=utf-8", cors: true }
+    : { text: "Too many requests", type: "text/plain; charset=utf-8", cors: false };
+  return respond(request.method.toUpperCase() === "HEAD" ? null : body.text, { status: 429, type: body.type, cors: body.cors, extra });
+}
 
 function parseSlice(params) {
   const key = params.has("category") ? "category" : "state";
@@ -347,6 +391,8 @@ async function mapSlice(db, nowMs, slice) {
     const label = displayName(s);
     frequencies.set(label, (frequencies.get(label) ?? 0) + 1);
   }
+  const pages = Math.ceil(matches.length / PAGE_SIZE);
+  if (page > Math.max(1, pages)) return json({ error: "bad_request" }, { status: 400, maxAge: 0 });
   const items = matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const health = items.length ? await summaryHealth(db, items.map(s => s.name), nowMs) : new Map();
   const servers = items.map(s => {
@@ -358,8 +404,15 @@ async function mapSlice(db, nowMs, slice) {
   return respond(JSON.stringify({
     notice: UNTRUSTED_THIRD_PARTY_LABEL, generatedAt: new Date(nowMs).toISOString(),
     lastRunAt: model.lastRunAt, filter: { [key]: value }, page, pageSize: PAGE_SIZE,
-    pages: Math.ceil(matches.length / PAGE_SIZE), total: matches.length, counts, servers,
-  }), { type: "application/json; charset=utf-8", cors: true, maxAge: 0 });
+    pages, total: matches.length, counts, servers,
+  }), { type: "application/json; charset=utf-8", cors: true, maxAge: CACHE_TTL.slice });
+}
+
+// Parsed fields only, so parameter order cannot create a second entry. A slice
+// that does not parse is answered with 400 and never cached.
+function sliceCacheSuffix(url) {
+  const slice = parseSlice(url.searchParams);
+  return slice && `?${slice.key}=${slice.value}&page=${slice.page}`;
 }
 
 export async function route(request, env, { now = () => Date.now(), registryLookup } = {}) {
@@ -396,13 +449,16 @@ export async function route(request, env, { now = () => Date.now(), registryLook
     return respond(body, { type: "text/plain; charset=utf-8", maxAge: 300, cors: true });
   }
 
-  const favicon = /^\/status\/map\/favicon\/([^/]+)$/.exec(path);
-  if (favicon) return faviconResponse(favicon[1]);
-
   const db = env?.STATUS_DB;
   if (!db) return respond(renderError(), { status: 503, extra: { "retry-after": "300" } });
   const nowMs = now();
 
+  const favicon = /^\/status\/map\/favicon\/([^/]+)$/.exec(path);
+  if (favicon) {
+    const host = favicon[1];
+    if (!isFaviconHost(host) || !(await isTrackedHost(db, host, nowMs))) return blank(0);
+    return faviconResponse(host);
+  }
   if (path === "/sitemap.xml") {
     return respond(sitemapIndex(new Date(nowMs).toISOString()), { type: "application/xml; charset=utf-8", maxAge: CACHE_TTL.sitemap });
   }
@@ -497,11 +553,12 @@ export async function route(request, env, { now = () => Date.now(), registryLook
   }
   if (path === "/status/api/summary.json") {
     const { page, pageSize } = parseSummaryPage(url);
-    const [summary, lastRun, rows] = await Promise.all([
-      summaryCounts(db, nowMs),
-      getLastRun(db),
-      listSummaryPage(db, nowMs, { page, pageSize }),
-    ]);
+    const [summary, lastRun] = await Promise.all([summaryCounts(db, nowMs), getLastRun(db)]);
+    // One page past the end stays an empty list, so a client following nextPage
+    // while the total shrinks does not fail. Anything further is refused.
+    const lastPage = Math.max(1, Math.ceil(summary.total / pageSize));
+    if (page > lastPage + 1) return json({ error: "page_out_of_range", pages: lastPage }, { status: 400, maxAge: 0 });
+    const rows = await listSummaryPage(db, nowMs, { page, pageSize });
     const health = await summaryHealth(
       db,
       rows.map((s) => s.name),
@@ -648,10 +705,13 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   const url = new URL(request.url);
   const nowFn = options.now ?? (() => Date.now());
   const nowMs = nowFn();
+  const limiter = options.rateLimiter ?? defaultLimiter;
   // Private Team Drift Alerts setup routes run before the public cache, so
   // tokens and setup pages are never cached, and they accept form POSTs.
   if (isAlertsPath(url.pathname)) {
     try {
+      const limited = rateLimited(request, url.pathname, limiter, nowMs);
+      if (limited) return limited;
       const response = await handleAlertsRequest(request, env, { ...options, now: () => nowMs, currentTime: nowFn });
       return method === "HEAD" ? new Response(null, response) : response;
     } catch (err) {
@@ -666,8 +726,10 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
   if (url.pathname.startsWith("/status/feeds/")) cachePath = `${url.pathname}${feedCacheSuffix(url, nowMs)}`;
   else if (url.pathname === "/status/api/summary.json") cachePath = `${url.pathname}${summaryCacheSuffix(url)}`;
   else if (url.pathname === "/status/api/provenance.json") cachePath = `${url.pathname}${provenanceCacheSuffix(url)}`;
-  // The map snapshot already accounts for the full freshness window.
-  else if (url.pathname === SLICE_PATH) cachePath = null;
+  else if (url.pathname === SLICE_PATH) {
+    const suffix = sliceCacheSuffix(url);
+    cachePath = suffix && `${url.pathname}${suffix}`;
+  }
   const cacheKey = `${ORIGIN}${cachePath}`;
   const cacheable = cachePath && cache && (method === "GET" || method === "HEAD");
   try {
@@ -675,6 +737,8 @@ export async function handleStatusRequest(request, env, ctx, options = {}) {
       const hit = await cache.match(new Request(cacheKey));
       if (hit) return method === "HEAD" ? new Response(null, hit) : hit;
     }
+    const limited = rateLimited(request, url.pathname, limiter, nowMs);
+    if (limited) return limited;
     const response = await route(request, env, { ...options, now: () => nowMs });
     // 404s (for example unknown /status/<slug> pages) are cached too, for their
     // short max-age, so repeated hits on a missing slug don't each read D1.

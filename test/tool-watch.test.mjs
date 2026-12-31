@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   ALLOWED_METHODS,
   MAX_BODY_BYTES,
+  MAX_TOOLS,
   SPEC_2025_06_18,
   SPEC_2026_07_28,
   assertAllowedMethod,
@@ -342,4 +343,42 @@ test("a sign-in challenge stops after one request and does not read a tool list"
   assert.equal(calls.filter((c) => c.body).length, 1, "no tools/list after a sign-in challenge");
   assert.equal(results[0].authHint, "oauth");
   assert.equal(results[0].toolSnapshot, null);
+});
+
+test("a list over the tool limit is refused before any tool is hashed", () => {
+  let reads = 0;
+  const tool = { get name() { reads++; return "lantern"; } };
+  const over = hashToolList(Array(MAX_TOOLS + 1).fill(tool));
+  assert.deepEqual(over, { incomplete: true, toolCount: MAX_TOOLS + 1, tools: [], listHash: null });
+  assert.equal(reads, 0, "no tool was read");
+  const full = hashToolList(Array.from({ length: MAX_TOOLS }, (_, i) => ({ name: `lantern-${i}` })));
+  assert.equal(full.toolCount, MAX_TOOLS);
+  assert.equal(full.tools.length, MAX_TOOLS);
+  assert.match(full.listHash, /^[0-9a-f]{64}$/);
+});
+
+test("the checker stops reading pages once the raw tool count is over the limit", async () => {
+  const page = (n, prefix) => Array.from({ length: n }, (_, i) => ({ name: `${prefix}-${i}` }));
+  const run = (first, second) =>
+    withFetch(
+      ({ body }) => {
+        if (body.method === "server/discover") return json({ jsonrpc: "2.0", id: body.id, result: {} });
+        const tools = body.params.cursor ? second : first;
+        return json({ jsonrpc: "2.0", id: body.id, result: { tools, ...(body.params.cursor ? {} : { nextCursor: "next" }) } });
+      },
+      () => watchRemotes([{ url: URL, type: "streamable-http" }]),
+    );
+  const lists = (out) => out.calls.filter((c) => c.body?.method === "tools/list").length;
+
+  const early = await run(page(MAX_TOOLS + 1, "a"), page(1, "b"));
+  assert.equal(lists(early), 1, "the second page is not requested");
+  assert.equal(early.results[0].toolSnapshot, null);
+  assert.equal(early.results[0].httpStatus, 200, "the server still counts as reachable");
+
+  const later = await run(page(MAX_TOOLS, "a"), page(1, "b"));
+  assert.equal(lists(later), 2);
+  assert.equal(later.results[0].toolSnapshot, null, "the limit covers all pages together");
+
+  const fits = await run(page(MAX_TOOLS - 1, "a"), page(1, "b"));
+  assert.equal(fits.results[0].toolSnapshot.toolCount, MAX_TOOLS);
 });

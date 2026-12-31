@@ -135,6 +135,7 @@ export const CACHE_TTL = {
   vendor: 600,
   about: 86400,
   api: 300,
+  slice: 60,
   sitemap: 3600,
   robots: 86400,
 };

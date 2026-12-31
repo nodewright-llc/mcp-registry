@@ -13,6 +13,7 @@ import { webcrypto } from "node:crypto";
 
 import { ORIGIN } from "./config.mjs";
 import { OPTOUT_HOST_SQL } from "./db.mjs";
+import { ACTIVE_REMOTE_SQL } from "./endpoints.mjs";
 import { MAX_SERVERS_PER_TEAM, alertsSendingEnabled, decryptDestination, encryptDestination, isEmailAddress, isSlackWebhookUrl, sendConfirmationEmail } from "./alerts.mjs";
 
 export const DRIFT_ALERTS_PRICE_ID = "price_1UrqDeChoFzQyE95B2Uf6sKk";
@@ -474,7 +475,7 @@ async function findServer(db, input) {
       "SELECT s.name FROM servers s WHERE (s.name = ?1 OR s.slug = ?1 OR s.name = (SELECT name FROM slug_aliases WHERE old_slug = ?1))" +
         " AND s.removed_at IS NULL AND s.opted_out = 0" +
         " AND NOT EXISTS (SELECT 1 FROM remotes hr WHERE hr.server_name = s.name AND " + OPTOUT_HOST_SQL("hr.host") + ")" +
-        " AND EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = s.name) LIMIT 1",
+        " AND EXISTS (SELECT 1 FROM remotes r WHERE r.server_name = s.name AND " + ACTIVE_REMOTE_SQL("r") + ") LIMIT 1",
     )
     .bind(q)
     .first();
