@@ -32,6 +32,7 @@
 import pkg from "../package.json";
 import { setPackageVersion } from "../lib/core.mjs";
 import { createAnalytics } from "./analytics.mjs";
+import { smitheryResponse } from "./smithery-page.mjs";
 import { handleMcpHttp } from "./http.mjs";
 import { createRegistryCache, createSearchResultCache } from "./registry-cache.mjs";
 
@@ -50,6 +51,8 @@ function logError(err) {
 
 export default {
   async fetch(request, env, ctx) {
+    const page = smitheryResponse(request);
+    if (page) return page;
     const waitUntil = ctx?.waitUntil ? (promise) => ctx.waitUntil(promise) : undefined;
     return handleMcpHttp(request, {
       onError: logError,

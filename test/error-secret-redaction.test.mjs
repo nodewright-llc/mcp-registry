@@ -116,6 +116,8 @@ function failingArgs(toolName) {
       return { name: SECRET_URL };
     case "list_servers":
       return { cursor: SECRET_URL, namespace: "com.example" };
+    case "replace_smithery_url":
+      return { config: SECRET_BLOB };
     case "check_server_health":
       return { name: SECRET_URL };
     default:
@@ -129,6 +131,7 @@ test("every MCP tool is covered by the secret-redaction cases", () => {
     "get_server",
     "list_server_versions",
     "list_servers",
+    "replace_smithery_url",
     "search_servers",
   ]);
 });

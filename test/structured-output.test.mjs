@@ -86,6 +86,8 @@ test("every tool result matches its outputSchema and repeats the text content an
     ["list_server_versions", { name: "com.example/widget" }],
     ["list_servers", {}],
     ["list_servers", { namespace: "com.example", limit: 1 }],
+    ["replace_smithery_url", { urls: ["https://stripe.run.tools", "https://server.smithery.ai/ziggle", "https://example.com/mcp"] }],
+    ["replace_smithery_url", { config: { mcpServers: {} } }],
   ]) {
     const result = await call(name, args);
     const label = `${name} ${JSON.stringify(args)}`;

@@ -76,9 +76,11 @@ test("/llms.txt contains the llms.txt format, required sections and read-only to
     for (const bullet of bullets) assert.match(bullet, /^- \[[^\]]+\]\(https:\/\/[^)]+\): .+/);
   }
 
-  assert.equal(TOOLS.length, 5);
+  assert.equal(TOOLS.length, 6);
   for (const tool of TOOLS) {
     assert.equal(tool.annotations.readOnlyHint, true, tool.name);
+    // The migration page awaits public copy approval before inclusion in llms.txt.
+    if (tool.name === "replace_smithery_url") continue;
     assert.ok(sections.get("Read-only tools").includes("- [" + tool.name + "]("), tool.name);
   }
 
