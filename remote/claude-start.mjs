@@ -10,7 +10,7 @@ const page = `<!doctype html>
 <title>Using this from Claude? | NodeWright Registry</title>
 <style>
 :root{--line:#293343;--soft:#a2b0c4;--mint:#72efc5}
-body{background:#090d14;color:#eef3fa;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:46rem;margin:auto;padding:1rem;overflow-wrap:anywhere}
+body{background:#090d14;color:#eef3fa;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:84rem;margin:auto;padding:1rem;overflow-wrap:anywhere}
 a,li::marker{color:var(--mint)}
 nav{display:flex;flex-wrap:wrap;gap:20px}
 .view-tabs{border-bottom:1px solid var(--line)}
@@ -23,6 +23,7 @@ p,li{margin:.65rem 0}
 ul{padding-left:1.25rem}
 pre{background:#101722;border:1px solid var(--line);padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere}
 .limits,footer{color:var(--soft);font-size:14px}
+main,footer{max-width:46rem}
 footer{margin-top:2rem;padding:1rem 0;border-top:1px solid var(--line)}
 </style>
 </head>
@@ -34,10 +35,10 @@ footer{margin-top:2rem;padding:1rem 0;border-top:1px solid var(--line)}
 <main>
 <h1>Using this from Claude?</h1>
 <p>${intro}</p>
-<p class="limits">It's free and read-only. Checks can be wrong, and this is not a security check.</p>
+<p class="limits">The registry is free and read-only. Checks can be wrong, and this is not a security check.</p>
 <h2>Add it in Claude</h2>
 <p>If you found us in Claude's directory, open the listing and connect it there: <a href="https://claude.ai/directory/nodewright-mcp-registry">NodeWright Registry in Claude's directory</a>.</p>
-<p>To add it yourself: in Claude, go to Settings > Connectors > Add custom connector, then paste this URL:</p>
+<p>In Claude, open Connectors, choose Add custom connector, then paste this URL:</p>
 <pre><code>https://mcp.nodewright.com/mcp</code></pre>
 <h2>Try it in under a minute</h2>
 <p>Ask Claude one of these:</p>
@@ -63,14 +64,19 @@ footer{margin-top:2rem;padding:1rem 0;border-top:1px solid var(--line)}
 </html>`;
 
 export function claudeStartResponse(request) {
-  const path = new URL(request.url).pathname;
-  if (path === "/claude/") return Response.redirect(new URL("/claude", request.url), 301);
-  if (path !== "/claude") return;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path !== "/claude" && path !== "/claude/") return;
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response(null, {
       status: request.method === "OPTIONS" ? 204 : 405,
       headers: { Allow: "GET, HEAD, OPTIONS" },
     });
+  }
+  if (path === "/claude/") {
+    const target = new URL("/claude", request.url);
+    target.search = url.search;
+    return Response.redirect(target, 301);
   }
   return new Response(request.method === "HEAD" ? null : page, {
     headers: {

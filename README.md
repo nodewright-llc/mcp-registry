@@ -73,7 +73,7 @@ Each button opens the client, which shows the server and asks you to confirm bef
 }
 ```
 
-**Claude Desktop without custom connectors:** if your Claude Desktop does not offer Settings → Connectors → Add custom connector, bridge to the remote endpoint with [mcp-remote](https://www.npmjs.com/package/mcp-remote) in `claude_desktop_config.json` (this one does need Node.js, to run the bridge):
+**Claude Desktop without custom connectors:** if your Claude Desktop does not offer Add custom connector under Connectors, bridge to the remote endpoint with [mcp-remote](https://www.npmjs.com/package/mcp-remote) in `claude_desktop_config.json` (this one does need Node.js, to run the bridge):
 
 ```json
 {
@@ -112,7 +112,7 @@ claude mcp add --transport http nodewright-mcp-registry https://mcp.nodewright.c
 gemini extensions install https://github.com/nodewright-llc/mcp-registry
 ```
 
-**Claude Desktop and Claude.ai:** Settings → Connectors → Add custom connector, then paste `https://mcp.nodewright.com/mcp`.
+**Claude Desktop and Claude.ai:** In Claude, open Connectors, choose Add custom connector, then paste this URL: `https://mcp.nodewright.com/mcp`
 
 **Other clients** (ChatGPT, Gemini custom apps, VS Code, Windsurf, and anything else that accepts a remote MCP server): add the same URL as a remote or Streamable HTTP server. A client that only speaks stdio can bridge to it with `npx -y mcp-remote https://mcp.nodewright.com/mcp`, or use the local server below.
 

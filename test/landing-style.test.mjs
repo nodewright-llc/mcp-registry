@@ -17,7 +17,7 @@ function normalize(text) {
   return text.replace(/\s+/g, " ").trim();
 }
 
-test("only the two status tabs add text to the original landing page", () => {
+test("landing page text matches the expected content, including the Claude start link", () => {
   const body = html.match(/<body class="landing">([\s\S]*?)<\/body>/)[1];
   const text = body.replace(/<[^>]*>/g, "");
   const original = `NodeWright Registry
@@ -50,7 +50,7 @@ Install in VS Code
 Install in VS Code Insiders
 Each client shows the server and asks you to confirm before it is added.
 Claude Desktop and Claude.ai
-Settings &gt; Connectors &gt; Add custom connector, then paste https://example.com/mcp.
+In Claude, open Connectors, choose Add custom connector, then paste this URL: https://example.com/mcp
 Claude Code
 claude mcp add --transport http nodewright-mcp-registry https://example.com/mcp
 Config files

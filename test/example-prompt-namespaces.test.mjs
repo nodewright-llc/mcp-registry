@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { landingHtml } from "../remote/landing.mjs";
 import { claudeStartResponse } from "../remote/claude-start.mjs";
@@ -43,4 +44,19 @@ test("home page and /claude example prompts use known-good namespaces", async ()
 test("the namespace check rejects the old empty Cloudflare namespace", () => {
   assert.throws(() => check("List the latest MCP servers published under the com.cloudflare namespace."), /unknown namespace/);
   assert.throws(() => check("What versions of com.cloudflare/mcp have been published?"), /unknown namespace/);
+});
+
+test("README example prompts use known-good namespaces", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const lines = readme.split(/\r?\n/);
+  const start = lines.indexOf("### Example prompts");
+  assert.ok(start >= 0, "README Example prompts section");
+  const list = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith("#")) break;
+    if (line.startsWith("- ")) list.push(line.slice(2).trim());
+  }
+  assert.equal(list.length, 4);
+  for (const p of list) check(p);
+  assert.deepEqual(list.flatMap(identifiers), KNOWN_NAMES);
 });

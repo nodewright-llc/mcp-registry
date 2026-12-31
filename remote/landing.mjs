@@ -39,7 +39,7 @@ function installLinks(endpoint) {
     vscodeWeb: `https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}`,
     vscodeInsidersWeb: `https://vscode.dev/redirect?url=${encodeURIComponent(vscodeInsiders)}`,
     claudeCode: `claude mcp add --transport http ${SERVER_NAME} ${endpoint}`,
-    claudeDesktop: `Settings > Connectors > Add custom connector, then paste ${endpoint}`,
+    claudeDesktop: `In Claude, open Connectors, choose Add custom connector, then paste this URL: ${endpoint}`,
     mcpRemote: `npx -y mcp-remote ${endpoint}`,
   };
 }
@@ -169,7 +169,7 @@ ${communityStrip()}
 <p>Each client shows the server and asks you to confirm before it is added.</p>
 
 <h2>Claude Desktop and Claude.ai</h2>
-<p>Settings &gt; Connectors &gt; Add custom connector, then paste <code>${e(endpoint)}</code>.</p>
+<p>In Claude, open Connectors, choose Add custom connector, then paste this URL: <code>${e(endpoint)}</code></p>
 
 <h2>Claude Code</h2>
 <pre><code>${e(links.claudeCode)}</code></pre>
