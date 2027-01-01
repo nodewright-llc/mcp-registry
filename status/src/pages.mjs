@@ -370,8 +370,10 @@ ${body}`,
 
 // --- Overview ----------------------------------------------------------------
 
-const OVERVIEW_CSS = `${STATUS_CSS}
-.overview header{padding:14px 0}
+// Overview styles served from /status/overview.css, so the page itself stays
+// inside its live size budget. The link comes before OVERVIEW_CSS, so inline
+// rules win ties. Theme, table layout and the rules tests check stay inline.
+export const OVERVIEW_SHEET_CSS = `.overview header{padding:14px 0}
 .overview h1{font-size:clamp(21px,2vw,28px);letter-spacing:-.04em;margin:0}
 .overview h2{font-size:17px;margin:28px 0 8px}
 .overview header p{margin:8px 0 0}
@@ -383,34 +385,11 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .overview .metrics li:first-child{padding-left:0}
 .overview .metrics li:last-child{border:0}
 .overview .metrics b{font-size:16px}
-.overview th,.overview td{border-color:var(--line);padding:11px 12px;vertical-align:middle}
-.overview th{white-space:nowrap;color:var(--soft);font-size:13px;font-weight:500}
-.overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
-.uptime tr>:is(:nth-child(4),:nth-child(5)){text-align:right}
-.overview td:last-child{white-space:nowrap}
-.compact{display:flex;align-items:start;gap:16px;--w:32%}
-.compact table{width:var(--s,var(--w));max-width:var(--w);min-width:0}
-.compact tr>:last-child{padding-right:0}
-@media(min-width:1200px){
-.compact:has(>:nth-child(3)){justify-content:space-between;--s:auto}
-}
-@media(max-width:1199px){
-.compact{flex-wrap:wrap;--w:48%}
-}
-.compact tr>:first-child{width:auto;min-width:0;max-width:28rem}
 .key{display:grid;grid-template-columns:max-content 1fr;gap:8px 20px}
 .key dd{margin:0;color:var(--soft)}
-@media(max-width:760px){
-.key{grid-template-columns:1fr}
-.compact{display:grid;grid-template-columns:1fr;gap:0}
-.vendors{grid-template-columns:minmax(0,max-content) repeat(3,max-content)}
-.vendors :is(th,td){padding-inline:6px}
-.compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
-.compact:not(.vendors) thead,.compact>table+table thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
-.compact:not(.vendors) tbody td:first-child{border-bottom:0;padding-bottom:2px}
-.compact:not(.vendors) tbody td:last-child{padding-left:0;padding-top:2px}
-.key dd{margin-bottom:8px}
-}
+.overview th,.overview td{border-color:var(--line);padding:11px 12px;vertical-align:middle}
+.overview th{color:var(--soft);font-size:13px;font-weight:500}
+.overview tr>:first-child{padding-left:0;width:32%;min-width:12rem;overflow-wrap:anywhere}
 .overview tbody tr:hover{background:#121a26}
 .overview td a{color:#eef3fa;font-weight:500;text-decoration:none}
 .overview td a:hover{color:var(--mint);text-decoration:underline}
@@ -427,7 +406,7 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .lock-links{font-size:13px;white-space:nowrap}
 .lock-links a+a{margin-left:12px}
 .lock-meta{grid-column:1/-1;margin:0;font-size:12px;color:var(--soft)}
-.drift{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);margin:12px 0 0;border:1px solid var(--line);border-left:2px solid var(--mint);background:#0d131d}
+.drift{margin:12px 0 0;border:1px solid var(--line);background:#0d131d}
 .drift>div{padding:14px 18px}
 .drift-main{border-right:1px solid var(--line)}
 .drift-cta{background:#0a1019}
@@ -438,7 +417,6 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .drift-counts div{padding:8px 12px;border-right:1px solid var(--line)}
 .drift-counts div:first-child{padding-left:0}
 .drift-counts div:last-child{border-right:0}
-.drift-counts b{display:block;font-size:24px;overflow-wrap:anywhere}
 .drift-counts span,.drift .fine{font-size:12px}
 .drift-triggers{margin:0;padding:0;list-style:none;font-size:13px;columns:2;color:#dce6f6}
 .drift .price{font-size:28px;color:#eef3fa}
@@ -446,28 +424,62 @@ const OVERVIEW_CSS = `${STATUS_CSS}
 .drift-buy{background:var(--mint);color:#06231d}
 .drift-mail{border:1px solid var(--line);color:#eef3fa;margin-top:8px}
 @media(max-width:720px){
-.drift{grid-template-columns:minmax(0,1fr);padding:10px 14px;gap:8px}
 .drift>div{padding:0;border:0;background:none}
-.drift .kicker,.drift-triggers,.drift .price,.drift-lead{display:none}
 .overview .drift h2{font-size:15px;margin:0}
 .drift-counts{display:block;border:0;margin:4px 0 0}
 .drift-counts div{display:inline-block;padding:0;border:0}
 .drift-counts div+div::before{content:" · "}
-.drift-counts b,.drift-counts span{display:inline;font-size:13px}
+.drift-counts span{display:inline;font-size:13px}
 .drift-counts b{color:var(--mint)}
 .drift-cta{display:flex;flex-wrap:wrap;gap:8px}
 .drift-buy,.drift-mail{display:inline-block;margin:0}
 .drift .fine{flex-basis:100%;margin:0;order:-1}
 }
 @media(max-width:760px){
+.key{grid-template-columns:1fr}
+.key dd{margin-bottom:8px}
+.lock-run{justify-content:flex-start}
+.lock-cmd{width:100%}
+.lock-cmd code{flex:1;white-space:nowrap;word-break:normal;overflow-x:auto}
+.lock-cmd button{min-height:44px}
+.overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
+.overview .metrics li{padding:0;border:0;justify-content:space-between}
+}
+`;
+
+const OVERVIEW_CSS = `${STATUS_CSS}
+.overview th{white-space:nowrap}
+.uptime tr>:is(:nth-child(4),:nth-child(5)){text-align:right}
+.overview td:last-child{white-space:nowrap}
+.compact{display:flex;align-items:start;gap:16px;--w:32%}
+.compact table{width:var(--s,var(--w));max-width:var(--w);min-width:0}
+.compact tr>:last-child{padding-right:0}
+@media(min-width:1200px){
+.compact:has(>:nth-child(3)){justify-content:space-between;--s:auto}
+}
+@media(max-width:1199px){
+.compact{flex-wrap:wrap;--w:48%}
+}
+.compact tr>:first-child{width:auto;min-width:0;max-width:28rem}
+@media(max-width:760px){
+.compact{display:grid;grid-template-columns:1fr;gap:0}
+.vendors{grid-template-columns:minmax(0,max-content) repeat(3,max-content)}
+.vendors :is(th,td){padding-inline:6px}
+.compact :is(table,thead,tbody,tr){display:grid;grid-template-columns:subgrid;grid-column:1/-1;width:auto;max-width:none}
+.compact:not(.vendors) thead,.compact>table+table thead{position:absolute;clip-path:inset(50%);height:1px;overflow:hidden}
+.compact:not(.vendors) tbody td:first-child{border-bottom:0;padding-bottom:2px}
+.compact:not(.vendors) tbody td:last-child{padding-left:0;padding-top:2px}
+}
+.drift{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);border-left:2px solid var(--mint)}
+.drift-counts b{display:block;font-size:24px;overflow-wrap:anywhere}
+@media(max-width:720px){
+.drift{grid-template-columns:minmax(0,1fr);padding:10px 14px;gap:8px}
+.drift .kicker,.drift-triggers,.drift .price,.drift-lead{display:none}
+.drift-counts b{display:inline;font-size:13px}
+}
+@media(max-width:760px){
   .lock{grid-template-columns:minmax(0,1fr)}
-  .lock-run{justify-content:flex-start}
-  .lock-cmd{width:100%}
-  .lock-cmd code{flex:1;white-space:nowrap;word-break:normal;overflow-x:auto}
-  .lock-cmd button{min-height:44px}
   .lock-links{white-space:normal}
-  .overview .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr))}
-  .overview .metrics li{padding:0;border:0;justify-content:space-between}
 }`;
 
 // mcp-lock funnel on /status, a compact strip between the metrics row and the
@@ -624,6 +636,7 @@ ${breakingSection(visible)}
     {
       bodyClass: "overview",
       inlineInstall: true,
+      stylesheet: "/status/overview.css",
       extraCss: OVERVIEW_CSS,
       title: overviewSeoTitle(n, coverage.checked),
       description: overviewSeoDescription(n, coverage.checked),
@@ -791,7 +804,7 @@ function groupTables(rows, limit, headers) {
 
 function breakingSection(servers) {
   const rows = servers.filter((s) => s.breakingChange).slice(0, 25)
-    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}</td><td>${stateBadge(s.state, upLabel(s.state, s.authHint))}</td>`);
+    .map((s) => `<tr><td><a href="/status/${attr(s.slug)}">${esc(displayName(s))}</a>${pinnedOverviewLabel(s)}${overviewBadge(s)}`);
   if (!rows.length) return "";
   return `<h2>Breaking tool-list changes</h2>
 <div class="compact">${groupTables(rows, 3, "<th>Server</th><th>Status</th>")}</div>`;
