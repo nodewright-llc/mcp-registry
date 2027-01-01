@@ -37,7 +37,7 @@ import { MAP_CATEGORY_IDS } from "./map-categories.mjs";
 import { addCount, emptyCounts, buildMapModel, publicMapJson } from "./map-data.mjs";
 import { blank, faviconResponse, isFaviconHost } from "./map-favicon.mjs";
 import { displayName, MAP_JS, renderMap } from "./map-page.mjs";
-import { LOCK_COPY_JS, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderPricing, renderServerPage, renderVendorPage } from "./pages.mjs";
+import { LOCK_COPY_JS, OVERVIEW_SHEET_CSS, renderAbout, renderCorrections, renderError, renderNotFound, renderOverview, renderPricing, renderServerPage, renderVendorPage } from "./pages.mjs";
 import { parseProvenanceQuery, provenanceCacheSuffix, queryProvenance } from "./provenance.mjs";
 import { clientKey, createRateLimiter } from "./rate-limit.mjs";
 import { isOptedOut } from "./scheduler.mjs";
@@ -59,9 +59,9 @@ async function mapCsp() {
   return `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${hash}' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 }
 
-// /status loads the mcp-lock copy button script from its own origin.
+// /status loads the mcp-lock copy button script and overview.css from its own origin.
 const OVERVIEW_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+  "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function respond(body, { status = 200, type = "text/html; charset=utf-8", maxAge = 0, cors = false, extra = {} } = {}) {
   const headers = new Headers({ "content-type": type, ...SECURITY_HEADERS, ...extra });
@@ -440,6 +440,9 @@ export async function route(request, env, { now = () => Date.now(), registryLook
   if (path === "/status/webmcp.js") return webmcpResponse(method);
   if (path === "/status/lock.js") {
     return respond(LOCK_COPY_JS, { type: "text/javascript; charset=utf-8", maxAge: CACHE_TTL.page });
+  }
+  if (path === "/status/overview.css") {
+    return respond(OVERVIEW_SHEET_CSS, { type: "text/css; charset=utf-8", maxAge: CACHE_TTL.page });
   }
   if (path === "/status/pricing") {
     return html(renderPricing(), CACHE_TTL.page);

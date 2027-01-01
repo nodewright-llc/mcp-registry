@@ -45,6 +45,8 @@ function statusTop(active) {
 }
 
 const MAP_CSS = `
+.map .btn{display:inline-block;text-decoration:none}
+.map .muted{font-size:.9rem}
 body.map{color-scheme:dark;max-width:84rem;background:#090d14;color:#eef3fa;--line:#293343;--soft:#a2b0c4;--mint:#72efc5;font-size:14px;font-variant-numeric:tabular-nums}
 body:where(.map) a{color:var(--mint);text-underline-offset:3px}
 :focus-visible{outline:2px solid var(--mint);outline-offset:3px}

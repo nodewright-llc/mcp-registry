@@ -66,8 +66,6 @@ footer{margin-top:3rem;border-top:1px solid #ddd;padding-top:1rem;font-size:.8re
 .view-tabs a{background:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--soft);padding:6px 0 8px;margin-bottom:-1px;font-size:13px;text-decoration:none}
 .view-tabs a[aria-current]{color:#eef3fa;border-bottom-color:var(--mint)}
 .view-tabs a:hover{background:none;color:#eef3fa}
-.map .btn{display:inline-block;text-decoration:none}
-.map .muted{font-size:.9rem}
 `;
 
 export const DISCLAIMER = [
@@ -76,7 +74,7 @@ export const DISCLAIMER = [
   "The MCP Registry is a preview service with no SLA.",
 ];
 
-// head: { title, description, canonical (path), indexable, jsonLd: [], bodyClass, extraCss, inlineInstall }
+// head: { title, description, canonical (path), indexable, jsonLd: [], bodyClass, stylesheet, extraCss, inlineInstall }
 export function communityInstallStrip(details = "") {
   const links = communityInstall();
   const commands = `<p style="margin:.4rem 0"><a class="btn" href="${safeHref(links.cursor)}">Add to Cursor</a><a class="btn" href="${safeHref(links.vscode)}">Install in VS Code</a></p>
@@ -116,7 +114,7 @@ export function layout(head, body) {
 <meta name="twitter:title" content="${attr(head.title)}">
 <meta name="twitter:description" content="${attr(head.description)}">
 <meta name="twitter:image" content="${attr(OG_IMAGE)}">
-<style>${CSS}</style>
+<style>${CSS}</style>${head.stylesheet ? `<link rel="stylesheet" href="${attr(head.stylesheet)}">` : ""}
 ${head.extraCss ? `<style>${head.extraCss}</style>` : ""}
 ${(head.jsonLd ?? []).map(jsonLd).join("\n")}
 </head>
