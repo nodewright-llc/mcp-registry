@@ -24,6 +24,7 @@ Folder-specific rules: `.claude/rules/` (load when matching files are opened).
 - After merge: if live fails, roll back in one step and log it; add a Team Log merge-proof row; send a plain-English change note to Ryan.
 - npm releases still wait for Ryan in npm-publish, and spending money needs Ryan's yes. Billing, auth-secret and data-deletion changes need Ryan's own OK on the exact head SHA. Official MCP Registry publishing on `v*` tags stays as it is.
 - The standing approval doesn't override existing protected-file or new-package rules.
+- An "OK'd by Ryan" line in the PR description no longer counts for protected files. A row in the Notion Approvals database is required, with Type Merge, Status Approved, the full 40-character head SHA in Exact item ID, and this repo and PR number in Item (for example "Merge owner/name #12: ..."). Never add that row without Ryan's own words.
 
 ## Search data stays private
 - Search query text, user agents and IPs never go into commits, tests, fixtures, PRs, issues or logs.

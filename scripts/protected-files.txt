@@ -1,5 +1,5 @@
 # Protected paths for scripts/check-protected-files.mjs.
-# A pull request that changes any of these fails unless the PR body records Ryan's approval for the current head SHA.
+# A pull request that changes any of these fails unless the Notion Approvals database has Ryan's approval for the current head SHA.
 # Why each one:
 # - privacy, terms and support pages, and the llms.txt privacy disclosure
 remote/site-pages.mjs
