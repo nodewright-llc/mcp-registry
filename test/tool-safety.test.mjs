@@ -456,7 +456,9 @@ test("workflow lint rejects an unpinned or unsafe publish workflow", () => {
   assert.ok(names.includes("ci.yml"));
   for (const name of names) {
     const yml = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
-    assert.doesNotMatch(yml, /pull_request_target/, name);
+    // Only the protected-files guard may use it. ci-guard-regressions.test.mjs
+    // checks that it never checks out or runs PR code.
+    if (name !== "protected-files.yml") assert.doesNotMatch(yml, /pull_request_target/, name);
     const uses = [...yml.matchAll(/^\s*uses:\s*(\S+)/gm)].map((match) => match[1]);
     assert.ok(uses.length > 0, name);
     for (const use of uses) {

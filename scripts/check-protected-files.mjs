@@ -3,7 +3,7 @@
 // unless the Notion Approvals database has Ryan's approval for the full head
 // SHA. The PR body is never read.
 // Protected paths are listed in scripts/protected-files.txt.
-// In CI, the base branch's copy of this script and list is used.
+// In CI, main's copy of this script and list is used, never the PR's.
 // Locally: node scripts/check-protected-files.mjs --base <sha>
 // (lists protected changes; a local run has no PR, so it cannot approve them)
 //
@@ -11,15 +11,18 @@
 //   Type           Merge
 //   Status         Approved
 //   Exact item ID  the full 40-character head SHA, alone or inside a sentence
-//   Item           usually names the repository and PR
-// If Item or Exact item ID names a repository or PR, it must be this one. A row
-// that names neither still counts: the full SHA already fixes the exact commit.
+//   Item           what is approved
+// Item or Exact item ID must name this repository and PR together, for example
+// "owner/name #12". Neither may name another PR or repository. "Fix #34",
+// "Closes #34" and "issue #34" are read as issues, not as another PR.
 //
 // Limit: bots write these rows through a Notion connection, so this cannot
-// prove that Ryan typed the approval. It trusts bots to record only his words.
+// check who created a row or prove that Ryan typed the approval. It trusts bots
+// to record only his words.
 //
-// One setting, NOTION_APPROVALS_TOKEN: a read-only Notion connection token.
-// Without it, protected changes stay blocked.
+// One setting, NOTION_APPROVALS_TOKEN. It must be a read-only Notion connection
+// token limited to the Approvals database: a token that can write rows could
+// approve its own changes. Without it, protected changes stay blocked.
 
 import { execFileSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: lists changed files with git
 import { readFileSync } from "node:fs";
@@ -76,22 +79,34 @@ function isForHead(text, head) {
   return labels.length > 0 ? labels.every((l) => head.startsWith(l)) : fullShas(text).size === 1;
 }
 
-// True if the text names a repository or PR, but not this one.
-function namesAnother(text, repo, pr) {
+// Reads which repositories and PRs a text names.
+//   named: it names this repository and PR together ("owner/name #12",
+//          "owner/name PR 12" or ".../owner/name/pull/12")
+//   other: it names any other PR or repository
+// A "#34" right after fix, close, resolve or issue is an issue number. Any other
+// number that is not this PR counts as another PR.
+function readTarget(text, repo, pr) {
   const want = repo.toLowerCase();
-  const clean = (name) => name?.toLowerCase().replace(/\.+$/, "");
-  // "owner/name #12", "owner/name PR 12", ".../owner/name/pull/12", "#12", "PR 12"
-  const refs = [...text.matchAll(/(?:([\w.-]+\/[\w.-]+?)(?:\/pull\/|\s*(?=#|\bPR|\bpull request)))?(?:(?<=\/pull\/)|#|\b(?:PR|pull request)\s*#?)(\d+)\b/gi)]
-    .map((m) => ({ repo: clean(m[1]), pr: Number(m[2]) }));
-  // Repositories named without a number: on GitHub, or with this owner's name.
-  const owner = want.split("/")[0].replace(/[.]/g, "\\$&");
-  const repos = [
-    ...[...text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)/gi)].map((m) => clean(m[1])),
-    ...[...text.matchAll(new RegExp("(?<![\\w.-])" + owner + "/[\\w.-]+", "gi"))].map((m) => clean(m[0])),
-    ...refs.map((r) => r.repo).filter(Boolean),
-  ];
-  if (repos.length > 0 && !repos.includes(want)) return true;
-  return refs.length > 0 && !refs.some((r) => r.pr === pr && (r.repo ?? want) === want);
+  const [wantOwner, wantName] = want.split("/");
+  const clean = (name) => name.toLowerCase().replace(/\.+$/, "");
+  const github = /(?<![\w.-])(?:https?:\/\/)?(?:www\.)?github\.com\/(?=([\w.-]+\/[\w.-]+))/gi;
+  let other = [...text.matchAll(github)].some((m) => clean(m[1]) !== want);
+  const plain = text.replace(github, "");
+  // Without a number, "and/or" or a file path looks like a repository. Only the
+  // same owner or the same repository name is clearly another repository.
+  for (const m of plain.matchAll(/(?<![\w./-])([\w.-]+)\/([\w.-]+)/g)) {
+    const [owner, name] = clean(m[0]).split("/");
+    if (owner + "/" + name !== want && (owner === wantOwner || name === wantName)) other = true;
+  }
+  let named = false;
+  for (const m of plain.matchAll(/(?:\/pull\/|#|\b(?:PRs?|pull\s+requests?)[\s:#-]*)(\d+)(?!\w)/gi)) {
+    const before = plain.slice(0, m.index);
+    const owned = before.match(/(?<![\w./-])[\w.-]+\/[\w.-]+(?=\s*$)/)?.[0];
+    if (!owned && m[0].startsWith("#") && /\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|issue)[\s:]*$/i.test(before)) continue;
+    if (m[1] !== String(pr) || (owned && clean(owned) !== want)) other = true;
+    else if (owned) named = true;
+  }
+  return { named, other };
 }
 
 // Decides from one Notion query response. Checks every field again instead of
@@ -117,7 +132,9 @@ export function approvalFromResponse(data, { repo, pr, head }) {
     if (!isForHead(id, head)) return refuse("a Merge record mentions this SHA but does not clearly name it as the approved head");
     const item = plainText(row.properties.Item);
     if (item === undefined) return refuse("a Merge record for this head SHA has no readable Item");
-    if (namesAnother(item, repo, pr) || namesAnother(id, repo, pr)) return refuse("a Merge record for this head SHA names a different repository or PR");
+    const targets = [item, id].map((t) => readTarget(t, repo, pr));
+    if (targets.some((t) => t.other)) return refuse("a Merge record for this head SHA names a different repository or PR");
+    if (!targets.some((t) => t.named)) return refuse("a Merge record for this head SHA does not name this repository and PR together");
     found = true;
   }
   if (!found) return refuse("no Merge approval record has this head SHA");
@@ -206,7 +223,7 @@ if (isMain) {
     console.error("Protected-files guard failed: these protected paths changed without Ryan's approval for the current head SHA:");
     for (const h of result.hits) console.error("  " + h);
     console.error("Reason: " + approval.reason + ".");
-    console.error("Needed: a row in the Notion Approvals database with Type Merge, Status Approved and Exact item ID " + head + ", for " + (repo ?? "this repository") + " PR " + (pr ?? "(none, local run)") + ". Then re-run this job.");
+    console.error("Needed: a row in the Notion Approvals database with Type Merge, Status Approved and Exact item ID " + head + ", with " + (repo ?? "this repository") + " #" + (pr ?? "(none, local run)") + " in Item. Then re-run this job.");
     console.error("Text in the PR body does not count as approval.");
     process.exit(1);
   }

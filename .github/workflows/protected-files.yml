@@ -1,17 +1,24 @@
 # Protected-files guard. Fails a pull request that changes a protected path
 # unless the Notion Approvals database has Ryan's approval for the current
 # head SHA. Text in the PR body does not count.
-# Runs the base branch's copy of the guard and protected list, never the PR's.
-# If the Notion token below is missing (also on fork and Dependabot PRs, which
-# do not get Actions secrets), protected changes stay blocked.
+#
+# pull_request_target runs the copy of this file on main, never the PR's copy,
+# and it can read the Notion token. So this job must never check out or run
+# anything from the PR. It fetches the PR's commits only to list changed file
+# names, and runs the guard and protected list from main.
+#
+# The token belongs in the "protected-files" environment, limited to the main
+# branch, not in the repository secrets. Any workflow in a same-repository PR
+# can read a repository secret. A missing token keeps protected changes blocked.
 # An approval added in Notion does not start a run. After approving, re-run
 # this job from the PR's Checks tab; the lookup happens again each time.
 
 name: Protected files
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened, edited]
+    branches: [main]
 
 permissions:
   contents: read
@@ -21,10 +28,14 @@ jobs:
     name: protected files
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment:
+      name: protected-files
+      deployment: false
     steps:
-      - name: Checkout
+      - name: Checkout main, at the commit this workflow came from
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -33,15 +44,32 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check protected paths with the base branch guard
+      - name: Fetch the PR commits as data, without checking them out
         shell: bash
         env:
-          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags --no-recurse-submodules origin "$HEAD_SHA"
+
+      - name: Check protected paths with the guard from main
+        shell: bash
+        env:
+          TRUSTED_SHA: ${{ github.workflow_sha }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
           NOTION_APPROVALS_TOKEN: ${{ secrets.NOTION_APPROVALS_TOKEN }}
         run: |
           set -euo pipefail
-          base="refs/remotes/origin/${BASE_REF}"
-          git rev-parse --verify "${base}^{commit}" >/dev/null
+          # Stop before running anything if this is not main's own code.
+          if [[ "$WORKFLOW_REF" != */.github/workflows/protected-files.yml@refs/heads/main ]] ||
+            [[ ! "$TRUSTED_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+            ! git merge-base --is-ancestor "$TRUSTED_SHA" refs/remotes/origin/main; then
+            echo "Protected-files guard refused to run: the workflow or guard is not from main." >&2
+            exit 1
+          fi
+          base="$TRUSTED_SHA"
+          echo "Workflow ${WORKFLOW_REF}, guard and list from main commit ${base}."
           trusted=$(mktemp -d "${RUNNER_TEMP}/protected-guard.XXXXXX")
           present=$(git ls-tree --name-only "$base" -- scripts/check-protected-files.mjs scripts/protected-files.txt)
           if [ -n "$present" ]; then
