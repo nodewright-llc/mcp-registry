@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { approvalFromResponse, lookupApproval } from "../scripts/check-protected-files.mjs";
 import { checkSecrets } from "../scripts/check-secrets.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -27,6 +28,7 @@ function run(cmd, args, cwd, env = {}) {
   const clean = { ...process.env };
   delete clean.GITHUB_EVENT_PATH;
   delete clean.NODE_TEST_CONTEXT;
+  for (const key of Object.keys(clean)) if (key.startsWith("NOTION_")) delete clean[key];
   // Use Git's default quoting, as on a fresh runner.
   for (const key of Object.keys(clean)) if (key.startsWith("GIT_CONFIG")) delete clean[key];
   return spawnSync(cmd, args, { cwd, env: { ...clean, ...env }, encoding: "utf8", timeout: 60_000 }); // tracelamp:ignore tracelamp/shell-execution reason: test helper with argument arrays, no shell unless the test runs the workflow script
@@ -65,20 +67,61 @@ function commit(dir) {
   git(dir, "commit", "-q", "-m", "change");
 }
 
+const REPO = "example/sample-repo";
+const PR = 7;
+const APPROVER = "11111111-2222-4333-8444-555555555555";
+const OTHER_USER = "99999999-2222-4333-8444-555555555555";
+const SOURCE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const TOKEN = "made-up-read-only-value";
+
 function event(f, body = "") {
   const head = git(f.dir, "rev-parse", "HEAD");
   const path = join(temp(), "event.json");
-  writeFileSync(path, JSON.stringify({ pull_request: { base: { sha: f.base }, head: { sha: head }, body, labels: [] } }));
+  writeFileSync(path, JSON.stringify({ repository: { full_name: REPO }, pull_request: { number: PR, base: { sha: f.base }, head: { sha: head }, body, labels: [] } }));
   return { path, head };
 }
 
-function guard(f, body = "") {
-  const e = event(f, body);
-  const r = run(process.execPath, [join(root, "scripts", "check-protected-files.mjs"), "--root", f.dir], f.dir, { GITHUB_EVENT_PATH: e.path });
-  return r;
+const text = (value) => ({ type: "rich_text", rich_text: [{ plain_text: value }] });
+function record(head, { repo = REPO, pr = PR, status = "Approved", editor = APPROVER, trash = false } = {}) {
+  return {
+    object: "page",
+    in_trash: trash,
+    last_edited_by: { object: "user", id: editor },
+    properties: {
+      Repository: text(repo),
+      PR: { type: "number", number: pr },
+      "Head SHA": text(head),
+      Status: { type: "select", select: { name: status } },
+    },
+  };
+}
+const answer = (...results) => ({ object: "list", results, has_more: false, next_cursor: null });
+
+// Settings plus a fake Notion, loaded into the guard's own process. The fake
+// returns its rows whatever the filter says, so the guard must check them.
+function notion({ body = answer(), status = 200, fail = false } = {}) {
+  const file = join(temp(), "fake-notion.mjs");
+  writeFileSync(file, `globalThis.fetch = async (url, init) => {
+  if (String(url) !== "https://api.notion.com/v1/data_sources/${SOURCE.replaceAll("-", "")}/query") throw new Error("unexpected url");
+  if (init.headers.authorization !== "Bearer ${TOKEN}") throw new Error("unexpected token");
+  if (${fail}) throw new TypeError("network down");
+  return new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status} });
+};
+`);
+  return {
+    NODE_OPTIONS: "--import=" + pathToFileURL(file).href,
+    NOTION_APPROVALS_TOKEN: TOKEN,
+    NOTION_APPROVALS_DATA_SOURCE_ID: SOURCE,
+    NOTION_APPROVER_USER_ID: APPROVER,
+  };
 }
 
-function workflow(f, body = "") {
+function guard(f, body = "", env = {}) {
+  const e = event(f, body);
+  return run(process.execPath, [join(root, "scripts", "check-protected-files.mjs"), "--root", f.dir], f.dir, { GITHUB_EVENT_PATH: e.path, ...env });
+}
+
+function workflow(f, body = "", env = {}) {
   const yml = readFileSync(join(root, ".github", "workflows", "protected-files.yml"), "utf8");
   const steps = yml.split(/^      - name: /m);
   const step = steps.find((s) => /^        run:/m.test(s));
@@ -91,7 +134,7 @@ function workflow(f, body = "") {
     script = lines.map((l) => l.startsWith("          ") ? l.slice(10) : l).join("\n");
   }
   const e = event(f, body);
-  return run("bash", ["-e", "-c", script], f.dir, { GITHUB_EVENT_PATH: e.path, BASE_REF: "main", RUNNER_TEMP: temp() });
+  return run("bash", ["-e", "-c", script], f.dir, { GITHUB_EVENT_PATH: e.path, BASE_REF: "main", RUNNER_TEMP: temp(), ...env });
 }
 
 const approval = (sha, files) => "Protected files OK'd by Ryan on " + sha + ": " + files;
@@ -130,32 +173,102 @@ function changedFixture(withGuard = true) {
   return { ...f, head: git(f.dir, "rev-parse", "HEAD") };
 }
 
-test("protected guard passes when the PR body approves the current head SHA", () => {
+test("protected guard fails when only the PR body claims approval", () => {
   const f = changedFixture();
-  const r = guard(f, "Summary\r\n" + approval(f.head, "wrangler.toml") + "\r\n");
+  const body = "Summary\r\n" + approval(f.head, "wrangler.toml") + "\r\n";
+  for (const env of [{}, notion()]) {
+    const r = guard(f, body, env);
+    assert.equal(r.status, 1, output(r));
+    assert.match(r.stderr, /wrangler\.toml/);
+  }
+});
+
+test("protected guard passes with Ryan's approval record for the exact head SHA", () => {
+  const f = changedFixture();
+  const r = guard(f, "", notion({ body: answer(record(f.head)) }));
   assert.equal(r.status, 0, output(r));
+  assert.equal(output(r).includes(TOKEN), false);
 });
 
 test("protected guard fails when the approval is for a stale SHA", () => {
   const f = changedFixture();
-  const approved = approval(f.head, "wrangler.toml");
-  assert.equal(guard(f, approved).status, 0);
+  const env = notion({ body: answer(record(f.head)) });
+  assert.equal(guard(f, "", env).status, 0);
   put(f.dir, "wrangler.toml", 'name = "changed-after-approval"\n');
   commit(f.dir);
-  const r = guard(f, approved);
+  const r = guard(f, approval(f.head, "wrangler.toml"), env);
   assert.equal(r.status, 1, output(r));
+  assert.match(r.stderr, /no approval record matches/);
 });
 
-test("protected guard fails when the approval line is missing or names another file", () => {
+test("protected guard fails closed when Notion fails or a setting is missing", () => {
   const f = changedFixture();
-  assert.equal(guard(f, "").status, 1);
-  assert.equal(guard(f, approval(f.head, "remote/site-pages.mjs")).status, 1);
+  const good = { body: answer(record(f.head)) };
+  for (const broken of [{ status: 401 }, { status: 404 }, { status: 429 }, { status: 500 }, { fail: true }, { body: {} }]) {
+    const r = guard(f, "", notion({ ...good, ...broken }));
+    assert.equal(r.status, 1, JSON.stringify(broken) + output(r));
+    assert.match(r.stderr, /guard failed/);
+    assert.equal(output(r).includes(TOKEN), false);
+  }
+  for (const name of ["NOTION_APPROVALS_TOKEN", "NOTION_APPROVALS_DATA_SOURCE_ID", "NOTION_APPROVER_USER_ID"]) {
+    const r = guard(f, "", { ...notion(good), [name]: "" });
+    assert.equal(r.status, 1, name);
+    assert.match(r.stderr, /not set up/);
+  }
+});
+
+test("protected guard ignores a ryan-approved label", () => {
+  const f = changedFixture();
   const e = event(f);
   const data = JSON.parse(readFileSync(e.path, "utf8"));
   data.pull_request.labels = [{ name: "ryan-approved" }];
   writeFileSync(e.path, JSON.stringify(data));
-  const r = run(process.execPath, [join(root, "scripts", "check-protected-files.mjs"), "--root", f.dir], f.dir, { GITHUB_EVENT_PATH: e.path });
+  const r = run(process.execPath, [join(root, "scripts", "check-protected-files.mjs"), "--root", f.dir], f.dir, { GITHUB_EVENT_PATH: e.path, ...notion() });
   assert.equal(r.status, 1, output(r));
+});
+
+test("approval records must match exactly, be Approved and be last edited by Ryan", () => {
+  const head = "a".repeat(40);
+  const want = { repo: REPO, pr: PR, head, approver: APPROVER };
+  const ok = (data, target = want) => approvalFromResponse(data, target).approved;
+  assert.equal(ok(answer(record(head))), true);
+  assert.equal(ok(answer(record(head)), { ...want, approver: APPROVER.replaceAll("-", "").toUpperCase() }), true);
+  const statusType = record(head);
+  statusType.properties.Status = { type: "status", status: { name: "Approved" } };
+  assert.equal(ok(answer(statusType)), true);
+
+  for (const change of [{ repo: "example/other" }, { pr: 8 }, { status: "Pending" }, { status: "Rejected" }, { editor: OTHER_USER }, { trash: true }]) {
+    assert.equal(ok(answer(record(head, change))), false, JSON.stringify(change));
+  }
+  assert.equal(ok(answer(record("b".repeat(40)))), false);
+  assert.equal(ok(answer(record(head.slice(0, 7)))), false);
+  const noEditor = record(head);
+  delete noEditor.last_edited_by;
+  assert.equal(ok(answer(noEditor)), false);
+  const noTrashField = record(head);
+  delete noTrashField.in_trash;
+  assert.equal(ok(answer(noTrashField)), false);
+  assert.equal(ok(answer(record(head), record(head, { status: "Rejected" }))), false, "conflicting records");
+  assert.equal(ok({ ...answer(record(head)), has_more: true }), false);
+  assert.equal(ok({ results: [record(head)] }), false);
+  assert.equal(ok({ ...answer(record(head)), request_status: { type: "incomplete" } }), false);
+  for (const data of [null, undefined, {}, answer(null), answer({}), answer({ properties: {} })]) assert.equal(ok(data), false);
+  for (const missing of ["repo", "pr", "head", "approver"]) {
+    assert.equal(ok(answer(record(head)), { ...want, [missing]: undefined }), false, missing);
+  }
+});
+
+test("approval lookup refuses on timeout and unreadable JSON", async () => {
+  const args = { repo: REPO, pr: PR, head: "a".repeat(40), token: TOKEN, dataSourceId: SOURCE, approver: APPROVER };
+  const hang = (url, { signal }) => new Promise((_, reject) => {
+    const keepAlive = setTimeout(() => reject(new Error("no timeout signal")), 5_000);
+    signal.addEventListener("abort", () => { clearTimeout(keepAlive); reject(signal.reason); });
+  });
+  const slow = await lookupApproval({ ...args, fetchImpl: hang, timeoutMs: 20 });
+  assert.equal(slow.approved, false);
+  assert.match(slow.reason, /TimeoutError/);
+  const garbled = await lookupApproval({ ...args, fetchImpl: async () => new Response("not json") });
+  assert.equal(garbled.approved, false);
 });
 
 test("workflow runs the base branch guard and list when the PR weakens both", () => {
@@ -164,11 +277,11 @@ test("workflow runs the base branch guard and list when the PR weakens both", ()
   put(f.dir, "scripts/protected-files.txt", "# empty\n");
   put(f.dir, "wrangler.toml", 'name = "example"\n');
   commit(f.dir);
-  const r = workflow(f);
+  const head = git(f.dir, "rev-parse", "HEAD");
+  const r = workflow(f, approval(head, "scripts/check-protected-files.mjs, scripts/protected-files.txt, wrangler.toml"), notion());
   assert.equal(r.status, 1, output(r));
   assert.match(r.stderr, /wrangler\.toml/);
-  const head = git(f.dir, "rev-parse", "HEAD");
-  const ok = workflow(f, approval(head, "scripts/check-protected-files.mjs, scripts/protected-files.txt, wrangler.toml"));
+  const ok = workflow(f, "", notion({ body: answer(record(head)) }));
   assert.equal(ok.status, 0, output(ok));
 });
 
@@ -184,12 +297,12 @@ test("workflow bootstrap fails closed when the base has no guard", () => {
   const f = changedFixture(false);
   put(f.dir, "scripts/check-protected-files.mjs", "process.exit(0);\n");
   commit(f.dir);
-  const r = workflow(f);
-  assert.equal(r.status, 1, output(r));
-  assert.match(r.stderr, /bootstrap failed/);
   const head = git(f.dir, "rev-parse", "HEAD");
-  const ok = workflow(f, approval(head, "scripts/check-protected-files.mjs, wrangler.toml"));
-  assert.equal(ok.status, 0, output(ok));
+  for (const body of ["", approval(head, "scripts/check-protected-files.mjs, wrangler.toml")]) {
+    const r = workflow(f, body);
+    assert.equal(r.status, 1, output(r));
+    assert.match(r.stderr, /bootstrap failed/);
+  }
 
   const safe = fixture({ withGuard: false });
   put(safe.dir, "README.md", "Changed example\n");
@@ -198,10 +311,15 @@ test("workflow bootstrap fails closed when the base has no guard", () => {
   assert.equal(pass.status, 0, output(pass));
 });
 
-test("protected files workflow reruns when the PR body is edited", () => {
+test("protected files workflow reruns on PR edits and passes the Notion settings to the guard", () => {
   const yml = readFileSync(join(root, ".github", "workflows", "protected-files.yml"), "utf8");
   assert.match(yml, /^  pull_request:\n    types: \[opened, synchronize, reopened, edited\]$/m);
   assert.match(yml, /^permissions:\n  contents: read$/m);
+  for (const line of [
+    "NOTION_APPROVALS_TOKEN: ${{ secrets.NOTION_APPROVALS_TOKEN }}",
+    "NOTION_APPROVALS_DATA_SOURCE_ID: ${{ vars.NOTION_APPROVALS_DATA_SOURCE_ID }}",
+    "NOTION_APPROVER_USER_ID: ${{ vars.NOTION_APPROVER_USER_ID }}",
+  ]) assert.ok(yml.includes("          " + line + "\n"), line);
 });
 
 test("fake secret fixture is built at runtime and no secrets allowlist is committed", () => {

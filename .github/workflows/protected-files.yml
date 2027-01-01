@@ -1,6 +1,11 @@
 # Protected-files guard. Fails a pull request that changes a protected path
-# unless the PR body records Ryan's approval for the current head SHA.
+# unless the Notion Approvals database has Ryan's approval for the current
+# head SHA. Text in the PR body does not count.
 # Runs the base branch's copy of the guard and protected list, never the PR's.
+# If the Notion settings below are missing (also on fork and Dependabot PRs,
+# which do not get Actions secrets), protected changes stay blocked.
+# An approval added in Notion does not start a run. After approving, re-run
+# this job from the PR's Checks tab; the lookup happens again each time.
 
 name: Protected files
 
@@ -32,6 +37,9 @@ jobs:
         shell: bash
         env:
           BASE_REF: ${{ github.base_ref }}
+          NOTION_APPROVALS_TOKEN: ${{ secrets.NOTION_APPROVALS_TOKEN }}
+          NOTION_APPROVALS_DATA_SOURCE_ID: ${{ vars.NOTION_APPROVALS_DATA_SOURCE_ID }}
+          NOTION_APPROVER_USER_ID: ${{ vars.NOTION_APPROVER_USER_ID }}
         run: |
           set -euo pipefail
           base="refs/remotes/origin/${BASE_REF}"
@@ -44,13 +52,12 @@ jobs:
             node "$trusted/guard.mjs" --list "$trusted/protected-files.txt"
           else
             # Bootstrap only: the base branch has no guard yet. Do not run the
-            # PR's guard. Fail closed on protected-looking paths unless the PR
-            # body records Ryan's approval for this exact head SHA.
+            # PR's guard. There is no trusted code here to look up an approval,
+            # so protected-looking paths always fail.
             node -p '(() => { const p = JSON.parse(require("fs").readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).pull_request; return p.base.sha + "..." + p.head.sha; })()' > "$trusted/range"
             git diff --name-only --no-renames -z "$(cat "$trusted/range")" -- > "$trusted/changed"
             TRUSTED_DIR="$trusted" node --input-type=module <<'NODE'
           import { readFileSync } from "node:fs";
-          const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")).pull_request;
           const files = readFileSync(process.env.TRUSTED_DIR + "/changed", "utf8").split("\0").filter(Boolean);
           const initial = new Set([
             "remote/site-pages.mjs", "remote/llms-txt.mjs", "remote/analytics.mjs",
@@ -65,19 +72,9 @@ jobs:
             console.log("Protected-files bootstrap passed: no protected-looking paths changed.");
             process.exit(0);
           }
-          const covered = new Set();
-          const prefix = "Protected files OK'd by Ryan on " + pr.head.sha + ": ";
-          for (const line of String(pr.body ?? "").split(/\r?\n/)) {
-            if (line.startsWith(prefix)) for (const f of line.slice(prefix.length).split(",")) covered.add(f.trim());
-          }
-          if (hits.every((f) => covered.has(f))) {
-            console.log("Protected-files bootstrap passed: the PR body records Ryan's approval for head " + pr.head.sha + ".");
-          } else {
-            console.error("Protected-files bootstrap failed: the base branch has no guard, and these protected-looking paths changed without approval:");
-            for (const f of hits) console.error("  " + f);
-            console.error("After Ryan approves, add this line to the PR body:");
-            console.error(prefix + hits.join(", "));
-            process.exit(1);
-          }
+          console.error("Protected-files bootstrap failed: the base branch has no guard, and these protected-looking paths changed:");
+          for (const f of hits) console.error("  " + f);
+          console.error("Add the guard to the base branch first. Text in the PR body does not count as approval.");
+          process.exit(1);
           NODE
           fi
