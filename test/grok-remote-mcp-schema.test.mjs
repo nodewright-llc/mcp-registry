@@ -72,6 +72,7 @@ test("planted bad schemas fail the Grok Remote MCP checker", () => {
   assert.deepEqual(rulesOf(errors), [
     "empty-combinator",
     "false-property-schema",
+    "input-root-null",
     "root-union-non-object",
     "root-union-null",
     "tuple-items-array",
@@ -148,6 +149,101 @@ test("root object unions and nested anyOf stay allowed", () => {
         properties: {
           urls: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }] },
         },
+      },
+    },
+  ]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(warnings, []);
+});
+
+test("nullable or non-object input roots fail the Grok Remote MCP checker", () => {
+  const cases = [
+    { name: "lantern_null_root", inputSchema: { type: ["object", "null"] } },
+    { name: "lantern_mixed_type_root", inputSchema: { type: ["object", "string"] } },
+    { name: "lantern_string_root", inputSchema: { type: "string" } },
+    { name: "lantern_null_type_root", inputSchema: { type: "null" } },
+  ];
+  for (const tool of cases) {
+    const { errors } = checkGrokRemoteMcpTools([tool]);
+    const report = formatGrokSchemaFindings(errors);
+    assert.ok(errors.length > 0, `${tool.name} must fail`);
+    assert.match(report, new RegExp(`${tool.name}\\.inputSchema: input-root-`));
+  }
+  const nullable = checkGrokRemoteMcpTools([cases[0]]);
+  assert.match(formatGrokSchemaFindings(nullable.errors), /input-root-null/);
+  const mixed = checkGrokRemoteMcpTools([cases[1]]);
+  assert.match(formatGrokSchemaFindings(mixed.errors), /input-root-non-object/);
+});
+
+test("mixed root-union branches fail the Grok Remote MCP checker", () => {
+  const { errors } = checkGrokRemoteMcpTools([
+    {
+      name: "lantern_mixed_union",
+      inputSchema: {
+        type: "object",
+        properties: { q: { type: "string" } },
+        anyOf: [
+          { type: "object", required: ["q"] },
+          { type: "string" },
+        ],
+      },
+    },
+    {
+      name: "lantern_mixed_branch_types",
+      inputSchema: {
+        oneOf: [
+          { type: "object", properties: { kind: { const: "email" } } },
+          { type: ["object", "string"], properties: { kind: { const: "sms" } } },
+        ],
+      },
+    },
+  ]);
+  const report = formatGrokSchemaFindings(errors);
+  assert.match(report, /lantern_mixed_union\.inputSchema\.anyOf\[1\]: root-union-non-object/);
+  assert.match(report, /lantern_mixed_branch_types\.inputSchema\.oneOf\[1\]: root-union-non-object/);
+});
+
+test("an empty enum array fails the Grok Remote MCP checker", () => {
+  const { errors } = checkGrokRemoteMcpTools([
+    {
+      name: "lantern_empty_enum",
+      inputSchema: {
+        type: "object",
+        properties: { color: { type: "string", enum: [] } },
+      },
+    },
+  ]);
+  assert.deepEqual(rulesOf(errors), ["empty-enum"]);
+  assert.match(formatGrokSchemaFindings(errors), /lantern_empty_enum\.inputSchema\.properties\.color\.enum: empty-enum/);
+});
+
+test("an invalid regex pattern fails the Grok Remote MCP checker", () => {
+  const { errors } = checkGrokRemoteMcpTools([
+    {
+      name: "lantern_bad_regex",
+      inputSchema: {
+        type: "object",
+        properties: { token: { type: "string", pattern: "(" } },
+      },
+    },
+  ]);
+  assert.deepEqual(rulesOf(errors), ["invalid-pattern"]);
+  assert.match(formatGrokSchemaFindings(errors), /lantern_bad_regex\.inputSchema\.properties\.token\.pattern: invalid-pattern/);
+});
+
+test("a missing inputSchema fails the Grok Remote MCP checker", () => {
+  const { errors } = checkGrokRemoteMcpTools([{ name: "lantern_no_schema" }]);
+  assert.deepEqual(rulesOf(errors), ["missing-input-schema"]);
+  assert.match(formatGrokSchemaFindings(errors), /lantern_no_schema\.inputSchema: missing-input-schema/);
+});
+
+test("the root-union rule applies to inputSchema and not outputSchema", () => {
+  const { errors, warnings } = checkGrokRemoteMcpTools([
+    {
+      name: "lantern_output_union",
+      inputSchema: { type: "object" },
+      outputSchema: {
+        anyOf: [{ type: "string" }, { type: "object", properties: { ok: { type: "boolean" } } }],
       },
     },
   ]);

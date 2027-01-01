@@ -45,10 +45,22 @@ function allowsNull(schema) {
   return false;
 }
 
-function isObjectBranch(schema) {
-  if (!isSchemaObject(schema)) return false;
+function isPureObjectType(schema) {
   const types = typeList(schema);
-  return types.includes("object") && !types.includes("null");
+  return types.length === 1 && types[0] === "object";
+}
+
+function isObjectBranch(schema) {
+  return isSchemaObject(schema) && isPureObjectType(schema);
+}
+
+function patternFailsToCompile(pattern) {
+  try {
+    new RegExp(pattern);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 // Scan a pattern source for constructs xAI rejects. An escaped backslash
@@ -87,11 +99,28 @@ function checkRootUnion(schema, path, errors) {
   }
 }
 
-function checkSchema(schema, path, isRoot, errors, warnings) {
+function checkInputRoot(schema, path, errors) {
+  if (!isSchemaObject(schema)) {
+    errors.push(finding(path, "input-root-non-object", "inputSchema root must be an object"));
+    return;
+  }
+  const hasUnion = Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf);
+  if (hasUnion) checkRootUnion(schema, path, errors);
+  if (allowsNull(schema)) {
+    errors.push(finding(path, "input-root-null", "inputSchema root must not allow null"));
+  }
+  if (schema.type !== undefined) {
+    if (!isPureObjectType(schema)) {
+      errors.push(finding(path, "input-root-non-object", "inputSchema root must be type object"));
+    }
+  } else if (!hasUnion) {
+    errors.push(finding(path, "input-root-non-object", "inputSchema root must be type object"));
+  }
+}
+
+function checkSchema(schema, path, errors, warnings) {
   if (schema === true || schema === false || schema == null) return;
   if (!isSchemaObject(schema)) return;
-
-  if (isRoot) checkRootUnion(schema, path, errors);
 
   for (const key of COMBINATORS) {
     if (Array.isArray(schema[key]) && schema[key].length === 0) {
@@ -99,14 +128,21 @@ function checkSchema(schema, path, isRoot, errors, warnings) {
     }
   }
 
+  if (Array.isArray(schema.enum) && schema.enum.length === 0) {
+    errors.push(finding(`${path}.enum`, "empty-enum", "enum must not be empty"));
+  }
+
   if (Array.isArray(schema.items)) {
     errors.push(finding(`${path}.items`, "tuple-items-array", "tuple-style items arrays are rejected; use prefixItems"));
-    schema.items.forEach((item, index) => checkSchema(item, `${path}.items[${index}]`, false, errors, warnings));
+    schema.items.forEach((item, index) => checkSchema(item, `${path}.items[${index}]`, errors, warnings));
   } else if (schema.items !== undefined) {
-    checkSchema(schema.items, `${path}.items`, false, errors, warnings);
+    checkSchema(schema.items, `${path}.items`, errors, warnings);
   }
 
   if (typeof schema.pattern === "string") {
+    if (patternFailsToCompile(schema.pattern)) {
+      errors.push(finding(`${path}.pattern`, "invalid-pattern", "pattern must be a valid regular expression"));
+    }
     const reason = unsupportedPatternReason(schema.pattern);
     if (reason) {
       errors.push(finding(`${path}.pattern`, "unsupported-pattern", `pattern uses a rejected ${reason}`));
@@ -137,17 +173,17 @@ function checkSchema(schema, path, isRoot, errors, warnings) {
         errors.push(finding(childPath, "false-property-schema", "property schema must not be boolean false"));
         continue;
       }
-      checkSchema(child, childPath, false, errors, warnings);
+      checkSchema(child, childPath, errors, warnings);
     }
   }
 
   for (const key of NESTED_SCHEMA_LISTS) {
     if (!Array.isArray(schema[key])) continue;
-    schema[key].forEach((child, index) => checkSchema(child, `${path}.${key}[${index}]`, false, errors, warnings));
+    schema[key].forEach((child, index) => checkSchema(child, `${path}.${key}[${index}]`, errors, warnings));
   }
 
   for (const key of NESTED_SCHEMA_KEYS) {
-    if (schema[key] !== undefined) checkSchema(schema[key], `${path}.${key}`, false, errors, warnings);
+    if (schema[key] !== undefined) checkSchema(schema[key], `${path}.${key}`, errors, warnings);
   }
 }
 
@@ -169,11 +205,14 @@ export function checkGrokRemoteMcpTools(tools) {
   for (const [index, tool] of tools.entries()) {
     const name = typeof tool?.name === "string" && tool.name ? tool.name : `tools[${index}]`;
     toolNames.push(name);
-    if (tool?.inputSchema !== undefined) {
-      checkSchema(tool.inputSchema, `${name}.inputSchema`, true, errors, warnings);
+    if (tool?.inputSchema === undefined) {
+      errors.push(finding(`${name}.inputSchema`, "missing-input-schema", "inputSchema is required"));
+    } else {
+      checkInputRoot(tool.inputSchema, `${name}.inputSchema`, errors);
+      checkSchema(tool.inputSchema, `${name}.inputSchema`, errors, warnings);
     }
     if (tool?.outputSchema !== undefined) {
-      checkSchema(tool.outputSchema, `${name}.outputSchema`, true, errors, warnings);
+      checkSchema(tool.outputSchema, `${name}.outputSchema`, errors, warnings);
     }
   }
   return { errors, warnings, toolNames };
