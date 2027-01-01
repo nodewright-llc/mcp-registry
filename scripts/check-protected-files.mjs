@@ -1,21 +1,25 @@
 #!/usr/bin/env node
 // Protected-files guard. Fails a pull request that changes a protected path
-// unless the Notion Approvals data source has Ryan's approval for this exact
-// repository, PR number and full head SHA. The PR body is never read.
+// unless the Notion Approvals database has Ryan's approval for the full head
+// SHA. The PR body is never read.
 // Protected paths are listed in scripts/protected-files.txt.
 // In CI, the base branch's copy of this script and list is used.
 // Locally: node scripts/check-protected-files.mjs --base <sha>
 // (lists protected changes; a local run has no PR, so it cannot approve them)
 //
-// An approval is a row with these columns, last edited by Ryan's own Notion user:
-//   Repository (text)  owner/name
-//   PR (number)        pull request number
-//   Head SHA (text)    full 40-character head SHA
-//   Status (select or status)  Approved
-// Settings, all required (if any is missing, protected changes stay blocked):
-//   NOTION_APPROVALS_TOKEN           read-only Notion connection token
-//   NOTION_APPROVALS_DATA_SOURCE_ID  the Approvals data source
-//   NOTION_APPROVER_USER_ID          Ryan's Notion user id
+// An approval is a row with:
+//   Type           Merge
+//   Status         Approved
+//   Exact item ID  the full 40-character head SHA, alone or inside a sentence
+//   Item           usually names the repository and PR
+// If Item or Exact item ID names a repository or PR, it must be this one. A row
+// that names neither still counts: the full SHA already fixes the exact commit.
+//
+// Limit: bots write these rows through a Notion connection, so this cannot
+// prove that Ryan typed the approval. It trusts bots to record only his words.
+//
+// One setting, NOTION_APPROVALS_TOKEN: a read-only Notion connection token.
+// Without it, protected changes stay blocked.
 
 import { execFileSync } from "node:child_process"; // tracelamp:ignore tracelamp/shell-execution reason: lists changed files with git
 import { readFileSync } from "node:fs";
@@ -49,63 +53,94 @@ export function protectedHits(changed, patterns) {
   return changed.filter((f) => res.some((r) => r.test(f)));
 }
 
+// The Approvals data source. An id, not a secret: reading it needs the token.
+export const APPROVALS_DATA_SOURCE = "43703682-7476-8140-b64a-000ba0b21751";
+
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const refuse = (reason) => ({ approved: false, reason });
-
-// Notion ids are the same with or without dashes. Returns "" if not an id.
-function notionId(value) {
-  const id = typeof value === "string" ? value.replaceAll("-", "").toLowerCase() : "";
-  return /^[0-9a-f]{32}$/.test(id) ? id : "";
-}
 
 function plainText(property) {
   const parts = property?.rich_text ?? property?.title;
   return Array.isArray(parts) ? parts.map((t) => t?.plain_text ?? "").join("").trim() : undefined;
 }
 
+// Whole 40-character SHAs only, never part of a longer word or hex string.
+function fullShas(text) {
+  return new Set((text.match(/(?<!\w)[0-9a-f]{40}(?!\w)/gi) ?? []).map((s) => s.toLowerCase()));
+}
+
+// A sentence can also mention older commits. If it labels a head ("head abc1234"),
+// every label must be this SHA. Otherwise this must be the only full SHA.
+function isForHead(text, head) {
+  const labels = [...text.matchAll(/\bhead(?:\s+sha)?[\s:=]+([0-9a-f]{7,40})(?!\w)/gi)].map((m) => m[1].toLowerCase());
+  return labels.length > 0 ? labels.every((l) => head.startsWith(l)) : fullShas(text).size === 1;
+}
+
+// True if the text names a repository or PR, but not this one.
+function namesAnother(text, repo, pr) {
+  const want = repo.toLowerCase();
+  const clean = (name) => name?.toLowerCase().replace(/\.+$/, "");
+  // "owner/name #12", "owner/name PR 12", ".../owner/name/pull/12", "#12", "PR 12"
+  const refs = [...text.matchAll(/(?:([\w.-]+\/[\w.-]+?)(?:\/pull\/|\s*(?=#|\bPR|\bpull request)))?(?:(?<=\/pull\/)|#|\b(?:PR|pull request)\s*#?)(\d+)\b/gi)]
+    .map((m) => ({ repo: clean(m[1]), pr: Number(m[2]) }));
+  // Repositories named without a number: on GitHub, or with this owner's name.
+  const owner = want.split("/")[0].replace(/[.]/g, "\\$&");
+  const repos = [
+    ...[...text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+)/gi)].map((m) => clean(m[1])),
+    ...[...text.matchAll(new RegExp("(?<![\\w.-])" + owner + "/[\\w.-]+", "gi"))].map((m) => clean(m[0])),
+    ...refs.map((r) => r.repo).filter(Boolean),
+  ];
+  if (repos.length > 0 && !repos.includes(want)) return true;
+  return refs.length > 0 && !refs.some((r) => r.pr === pr && (r.repo ?? want) === want);
+}
+
 // Decides from one Notion query response. Checks every field again instead of
 // trusting the query filter. Anything incomplete or contradictory is refused.
-export function approvalFromResponse(data, { repo, pr, head, approver }) {
-  const approverId = notionId(approver);
-  if (!repo || !Number.isInteger(pr) || !FULL_SHA.test(head ?? "") || !approverId) {
-    return refuse("the repository, PR number, head SHA or approver is missing");
+export function approvalFromResponse(data, { repo, pr, head }) {
+  if (!repo || !Number.isInteger(pr) || !FULL_SHA.test(head ?? "")) {
+    return refuse("the repository, PR number or head SHA is missing");
   }
   if (!Array.isArray(data?.results) || data.has_more !== false || data.request_status?.type === "incomplete") {
     return refuse("Notion returned an incomplete or unexpected answer");
   }
-  const rows = data.results.filter((row) =>
-    plainText(row?.properties?.Repository) === repo &&
-    row.properties.PR?.number === pr &&
-    plainText(row.properties["Head SHA"]) === head);
-  if (rows.length === 0) return refuse("no approval record matches this repository, PR and head SHA");
-  for (const row of rows) {
-    if (row.in_trash !== false) return refuse("a matching record is in the trash or its state is unknown");
-    const status = row.properties.Status;
-    if ((status?.select ?? status?.status)?.name !== "Approved") return refuse("a matching record is not marked Approved");
-    if (notionId(row.last_edited_by?.id) !== approverId) return refuse("a matching record was last edited by someone other than Ryan");
+  let found = false;
+  for (const row of data.results) {
+    const id = plainText(row?.properties?.["Exact item ID"]);
+    if (id === undefined) return refuse("Notion returned a row without a readable Exact item ID");
+    if (!fullShas(id).has(head)) continue;
+    const type = row.properties.Type?.select?.name;
+    if (!type) return refuse("a record for this head SHA has no Type");
+    if (type !== "Merge") continue; // for example a Deploy approval of the same commit
+    // Every Merge record for this SHA must agree. One bad record blocks.
+    if (row.in_trash !== false) return refuse("a Merge record for this head SHA is in the trash or its state is unknown");
+    if (row.properties.Status?.select?.name !== "Approved") return refuse("a Merge record for this head SHA is not marked Approved");
+    if (!isForHead(id, head)) return refuse("a Merge record mentions this SHA but does not clearly name it as the approved head");
+    const item = plainText(row.properties.Item);
+    if (item === undefined) return refuse("a Merge record for this head SHA has no readable Item");
+    if (namesAnother(item, repo, pr) || namesAnother(id, repo, pr)) return refuse("a Merge record for this head SHA names a different repository or PR");
+    found = true;
   }
-  return { approved: true, reason: "Ryan's approval record matches this repository, PR and head SHA" };
+  if (!found) return refuse("no Merge approval record has this head SHA");
+  return { approved: true, reason: "an approved Merge record matches this head SHA" };
 }
 
-// Never throws. Any missing setting, API error or timeout is a refusal.
-export async function lookupApproval({ repo, pr, head, token, dataSourceId, approver, fetchImpl = fetch, timeoutMs = 15_000 }) {
-  const source = notionId(dataSourceId);
-  if (!token || !source || !notionId(approver)) {
-    return refuse("the Notion approval lookup is not set up for this run (NOTION_APPROVALS_TOKEN, NOTION_APPROVALS_DATA_SOURCE_ID, NOTION_APPROVER_USER_ID)");
-  }
+// Never throws. A missing setting, API error or timeout is a refusal.
+export async function lookupApproval({ repo, pr, head, token, fetchImpl = fetch, timeoutMs = 15_000 }) {
+  if (!token) return refuse("the Notion approval lookup is not set up for this run (NOTION_APPROVALS_TOKEN)");
   if (!repo || !Number.isInteger(pr) || !FULL_SHA.test(head ?? "")) {
     return refuse("the repository, PR number or head SHA is missing");
   }
   try {
-    const res = await fetchImpl("https://api.notion.com/v1/data_sources/" + source + "/query", {
+    const res = await fetchImpl("https://api.notion.com/v1/data_sources/" + APPROVALS_DATA_SOURCE + "/query", {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
       headers: { authorization: "Bearer " + token, "notion-version": "2026-03-11", "content-type": "application/json" },
-      body: JSON.stringify({ filter: { property: "Head SHA", rich_text: { equals: head } }, page_size: 100 }),
+      // Filter on the SHA only, so a Used or Revoked record is seen too.
+      body: JSON.stringify({ filter: { property: "Exact item ID", rich_text: { contains: head } }, page_size: 100 }),
     });
     if (res.status !== 200) return refuse("Notion answered HTTP " + res.status);
-    return approvalFromResponse(await res.json(), { repo, pr, head, approver });
+    return approvalFromResponse(await res.json(), { repo, pr, head });
   } catch (err) {
     // Only the error name: a message could repeat request details.
     return refuse("the Notion lookup failed (" + (err?.name ?? "error") + ")");
@@ -158,8 +193,6 @@ if (isMain) {
   const approval = protectedHits(changed, patterns).length === 0 ? null : await lookupApproval({
     repo, pr, head,
     token: process.env.NOTION_APPROVALS_TOKEN,
-    dataSourceId: process.env.NOTION_APPROVALS_DATA_SOURCE_ID,
-    approver: process.env.NOTION_APPROVER_USER_ID,
   });
   const result = decide(changed, approval, patterns);
   if (result.ok) {
@@ -173,7 +206,7 @@ if (isMain) {
     console.error("Protected-files guard failed: these protected paths changed without Ryan's approval for the current head SHA:");
     for (const h of result.hits) console.error("  " + h);
     console.error("Reason: " + approval.reason + ".");
-    console.error("Ryan approves by setting Status to Approved on a row in the Notion Approvals database for " + (repo ?? "this repository") + ", PR " + (pr ?? "(none, local run)") + ", head " + head + ". Then re-run this job.");
+    console.error("Needed: a row in the Notion Approvals database with Type Merge, Status Approved and Exact item ID " + head + ", for " + (repo ?? "this repository") + " PR " + (pr ?? "(none, local run)") + ". Then re-run this job.");
     console.error("Text in the PR body does not count as approval.");
     process.exit(1);
   }

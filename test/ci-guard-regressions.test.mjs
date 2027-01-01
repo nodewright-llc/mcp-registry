@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { approvalFromResponse, lookupApproval } from "../scripts/check-protected-files.mjs";
+import { APPROVALS_DATA_SOURCE, approvalFromResponse, lookupApproval } from "../scripts/check-protected-files.mjs";
 import { checkSecrets } from "../scripts/check-secrets.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -69,9 +69,6 @@ function commit(dir) {
 
 const REPO = "example/sample-repo";
 const PR = 7;
-const APPROVER = "11111111-2222-4333-8444-555555555555";
-const OTHER_USER = "99999999-2222-4333-8444-555555555555";
-const SOURCE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const TOKEN = "made-up-read-only-value";
 
 function event(f, body = "") {
@@ -81,17 +78,24 @@ function event(f, body = "") {
   return { path, head };
 }
 
+// A row shaped like the real Approvals database, as a bot writes it.
 const text = (value) => ({ type: "rich_text", rich_text: [{ plain_text: value }] });
-function record(head, { repo = REPO, pr = PR, status = "Approved", editor = APPROVER, trash = false } = {}) {
+const select = (name) => ({ type: "select", select: name === null ? null : { name } });
+function record(id, { item = "Merge " + REPO + " #" + PR + ": made-up change", type = "Merge", status = "Approved", trash = false } = {}) {
   return {
     object: "page",
     in_trash: trash,
-    last_edited_by: { object: "user", id: editor },
+    last_edited_by: { object: "user", id: "99999999-2222-4333-8444-555555555555" },
     properties: {
-      Repository: text(repo),
-      PR: { type: "number", number: pr },
-      "Head SHA": text(head),
-      Status: { type: "select", select: { name: status } },
+      Item: { type: "title", title: [{ plain_text: item }] },
+      Type: select(type),
+      "Exact item ID": text(id),
+      "Ryan's exact words": text("made-up yes"),
+      "Date and time": { type: "date", date: { start: "2027-01-01T09:00:00.000-07:00", end: null } },
+      "Where he said it": text("made-up chat"),
+      "Recorded by": text("Example \u00b7 Lead Bot"),
+      Status: select(status),
+      "Linked proof": { type: "url", url: null },
     },
   };
 }
@@ -102,8 +106,10 @@ const answer = (...results) => ({ object: "list", results, has_more: false, next
 function notion({ body = answer(), status = 200, fail = false } = {}) {
   const file = join(temp(), "fake-notion.mjs");
   writeFileSync(file, `globalThis.fetch = async (url, init) => {
-  if (String(url) !== "https://api.notion.com/v1/data_sources/${SOURCE.replaceAll("-", "")}/query") throw new Error("unexpected url");
+  if (String(url) !== "https://api.notion.com/v1/data_sources/${APPROVALS_DATA_SOURCE}/query") throw new Error("unexpected url");
   if (init.headers.authorization !== "Bearer ${TOKEN}") throw new Error("unexpected token");
+  const { filter } = JSON.parse(init.body);
+  if (filter.property !== "Exact item ID" || !/^[0-9a-f]{40}$/.test(filter.rich_text.contains)) throw new Error("unexpected filter");
   if (${fail}) throw new TypeError("network down");
   return new Response(${JSON.stringify(JSON.stringify(body))}, { status: ${status} });
 };
@@ -111,8 +117,6 @@ function notion({ body = answer(), status = 200, fail = false } = {}) {
   return {
     NODE_OPTIONS: "--import=" + pathToFileURL(file).href,
     NOTION_APPROVALS_TOKEN: TOKEN,
-    NOTION_APPROVALS_DATA_SOURCE_ID: SOURCE,
-    NOTION_APPROVER_USER_ID: APPROVER,
   };
 }
 
@@ -198,10 +202,10 @@ test("protected guard fails when the approval is for a stale SHA", () => {
   commit(f.dir);
   const r = guard(f, approval(f.head, "wrangler.toml"), env);
   assert.equal(r.status, 1, output(r));
-  assert.match(r.stderr, /no approval record matches/);
+  assert.match(r.stderr, /no Merge approval record has this head SHA/);
 });
 
-test("protected guard fails closed when Notion fails or a setting is missing", () => {
+test("protected guard fails closed when Notion fails or the token is missing", () => {
   const f = changedFixture();
   const good = { body: answer(record(f.head)) };
   for (const broken of [{ status: 401 }, { status: 404 }, { status: 429 }, { status: 500 }, { fail: true }, { body: {} }]) {
@@ -210,11 +214,9 @@ test("protected guard fails closed when Notion fails or a setting is missing", (
     assert.match(r.stderr, /guard failed/);
     assert.equal(output(r).includes(TOKEN), false);
   }
-  for (const name of ["NOTION_APPROVALS_TOKEN", "NOTION_APPROVALS_DATA_SOURCE_ID", "NOTION_APPROVER_USER_ID"]) {
-    const r = guard(f, "", { ...notion(good), [name]: "" });
-    assert.equal(r.status, 1, name);
-    assert.match(r.stderr, /not set up/);
-  }
+  const r = guard(f, "", { ...notion(good), NOTION_APPROVALS_TOKEN: "" });
+  assert.equal(r.status, 1, output(r));
+  assert.match(r.stderr, /not set up/);
 });
 
 test("protected guard ignores a ryan-approved label", () => {
@@ -227,39 +229,100 @@ test("protected guard ignores a ryan-approved label", () => {
   assert.equal(r.status, 1, output(r));
 });
 
-test("approval records must match exactly, be Approved and be last edited by Ryan", () => {
-  const head = "a".repeat(40);
-  const want = { repo: REPO, pr: PR, head, approver: APPROVER };
-  const ok = (data, target = want) => approvalFromResponse(data, target).approved;
-  assert.equal(ok(answer(record(head))), true);
-  assert.equal(ok(answer(record(head)), { ...want, approver: APPROVER.replaceAll("-", "").toUpperCase() }), true);
-  const statusType = record(head);
-  statusType.properties.Status = { type: "status", status: { name: "Approved" } };
-  assert.equal(ok(answer(statusType)), true);
+const HEAD = "cd9cf266504492edc92eb70b1978cabe030601b0";
+const OLDER = "770c1c20" + "b".repeat(32);
+const approved = (data, target = {}) => approvalFromResponse(data, { repo: REPO, pr: PR, head: HEAD, ...target }).approved;
 
-  for (const change of [{ repo: "example/other" }, { pr: 8 }, { status: "Pending" }, { status: "Rejected" }, { editor: OTHER_USER }, { trash: true }]) {
-    assert.equal(ok(answer(record(head, change))), false, JSON.stringify(change));
+test("approval accepts realistic Merge rows for the exact head SHA", () => {
+  for (const id of [
+    HEAD,
+    HEAD.toUpperCase(),
+    REPO + " #" + PR + " head " + HEAD + " (fix round of 770c1c20, made-up note)",
+    REPO + " #" + PR + " head " + HEAD + " (fix round of " + OLDER + ")",
+    "https://github.com/" + REPO + "/pull/" + PR + " at " + HEAD + ".",
+  ]) assert.equal(approved(answer(record(id))), true, id);
+  // An approval of another type for the same commit neither helps nor blocks.
+  assert.equal(approved(answer(record(HEAD, { type: "Deploy", status: "Used" }), record(HEAD))), true);
+});
+
+test("approval refuses rows with another Status, another Type or in the trash", () => {
+  for (const status of ["Used", "Expired", "Revoked", null]) {
+    assert.equal(approved(answer(record(HEAD, { status }))), false, String(status));
+    assert.equal(approved(answer(record(HEAD), record(HEAD, { status }))), false, "conflict with " + status);
   }
-  assert.equal(ok(answer(record("b".repeat(40)))), false);
-  assert.equal(ok(answer(record(head.slice(0, 7)))), false);
-  const noEditor = record(head);
-  delete noEditor.last_edited_by;
-  assert.equal(ok(answer(noEditor)), false);
-  const noTrashField = record(head);
-  delete noTrashField.in_trash;
-  assert.equal(ok(answer(noTrashField)), false);
-  assert.equal(ok(answer(record(head), record(head, { status: "Rejected" }))), false, "conflicting records");
-  assert.equal(ok({ ...answer(record(head)), has_more: true }), false);
-  assert.equal(ok({ results: [record(head)] }), false);
-  assert.equal(ok({ ...answer(record(head)), request_status: { type: "incomplete" } }), false);
-  for (const data of [null, undefined, {}, answer(null), answer({}), answer({ properties: {} })]) assert.equal(ok(data), false);
-  for (const missing of ["repo", "pr", "head", "approver"]) {
-    assert.equal(ok(answer(record(head)), { ...want, [missing]: undefined }), false, missing);
+  for (const type of ["Deploy", "Money", "Public post", "Listing", "Outside contact", "Delete bot", "Other", null]) {
+    assert.equal(approved(answer(record(HEAD, { type }))), false, String(type));
+  }
+  assert.equal(approved(answer(record(HEAD, { trash: true }))), false);
+  for (const gone of ["in_trash", "properties"]) {
+    const row = record(HEAD);
+    delete row[gone];
+    assert.equal(approved(answer(row)), false, gone);
+  }
+  for (const column of ["Item", "Type", "Exact item ID", "Status"]) {
+    const row = record(HEAD);
+    delete row.properties[column];
+    assert.equal(approved(answer(row)), false, column);
   }
 });
 
+test("approval needs the whole head SHA, named as the head", () => {
+  for (const id of [
+    "",
+    HEAD.slice(0, 12),
+    HEAD.slice(0, 39),
+    HEAD.slice(0, 39) + "1",
+    HEAD.slice(0, 12) + "e".repeat(28),
+    HEAD + "a",
+    "a" + HEAD,
+    HEAD + "a".repeat(24),
+    "head " + HEAD.slice(0, 8) + ", log " + HEAD + "a",
+    REPO + " #" + PR + " head " + OLDER + " (fix round of " + HEAD + ")",
+    REPO + " #" + PR + " head 770c1c20 (fix round of " + HEAD + ")",
+    OLDER + ", " + HEAD,
+  ]) assert.equal(approved(answer(record(id))), false, id);
+});
+
+test("approval is bound to the repository and PR when the row names them", () => {
+  for (const item of [
+    "Merge " + REPO + " #7: follow-up to #6",
+    "Merge " + REPO + " PR 7",
+    "Merge PR #7",
+    "Merge #7",
+    "Merge " + REPO + ": made-up change",
+    "Merge https://github.com/" + REPO + "/pull/7",
+    // Names neither: the full SHA alone fixes the exact commit.
+    "Merge the made-up change",
+    "",
+  ]) assert.equal(approved(answer(record(HEAD, { item }))), true, item);
+  for (const item of [
+    "Merge " + REPO + " #8: made-up change",
+    "Merge " + REPO + " #77: made-up change",
+    "Merge " + REPO + " PR 8",
+    "Merge #8",
+    "Merge other-owner/other-repo #7",
+    "Merge example/sample-repo-two #7",
+    "Merge example/other-repo: made-up change",
+    "Merge other-owner/other-repo #7, after " + REPO + " #6",
+    "Merge https://github.com/" + REPO + "/pull/8",
+    "Merge https://github.com/other-owner/other-repo/pull/7",
+  ]) assert.equal(approved(answer(record(HEAD, { item }))), false, item);
+  assert.equal(approved(answer(record(REPO + " #8 head " + HEAD))), false, "Exact item ID names another PR");
+  assert.equal(approved(answer(record(HEAD), record(HEAD, { item: "Merge " + REPO + " #8" }))), false, "conflicting records");
+});
+
+test("approval refuses incomplete answers and missing PR details", () => {
+  const good = answer(record(HEAD));
+  assert.equal(approved(good), true);
+  assert.equal(approved({ ...good, has_more: true }), false);
+  assert.equal(approved({ results: good.results }), false);
+  assert.equal(approved({ ...good, request_status: { type: "incomplete" } }), false);
+  for (const data of [null, undefined, {}, answer(), answer(null), answer({}), answer({ properties: {} })]) assert.equal(approved(data), false);
+  for (const missing of ["repo", "pr", "head"]) assert.equal(approved(good, { [missing]: undefined }), false, missing);
+});
+
 test("approval lookup refuses on timeout and unreadable JSON", async () => {
-  const args = { repo: REPO, pr: PR, head: "a".repeat(40), token: TOKEN, dataSourceId: SOURCE, approver: APPROVER };
+  const args = { repo: REPO, pr: PR, head: "a".repeat(40), token: TOKEN };
   const hang = (url, { signal }) => new Promise((_, reject) => {
     const keepAlive = setTimeout(() => reject(new Error("no timeout signal")), 5_000);
     signal.addEventListener("abort", () => { clearTimeout(keepAlive); reject(signal.reason); });
@@ -311,15 +374,12 @@ test("workflow bootstrap fails closed when the base has no guard", () => {
   assert.equal(pass.status, 0, output(pass));
 });
 
-test("protected files workflow reruns on PR edits and passes the Notion settings to the guard", () => {
+test("protected files workflow reruns on PR edits and needs only the Notion token", () => {
   const yml = readFileSync(join(root, ".github", "workflows", "protected-files.yml"), "utf8");
   assert.match(yml, /^  pull_request:\n    types: \[opened, synchronize, reopened, edited\]$/m);
   assert.match(yml, /^permissions:\n  contents: read$/m);
-  for (const line of [
-    "NOTION_APPROVALS_TOKEN: ${{ secrets.NOTION_APPROVALS_TOKEN }}",
-    "NOTION_APPROVALS_DATA_SOURCE_ID: ${{ vars.NOTION_APPROVALS_DATA_SOURCE_ID }}",
-    "NOTION_APPROVER_USER_ID: ${{ vars.NOTION_APPROVER_USER_ID }}",
-  ]) assert.ok(yml.includes("          " + line + "\n"), line);
+  assert.ok(yml.includes("          NOTION_APPROVALS_TOKEN: ${{ secrets.NOTION_APPROVALS_TOKEN }}\n"));
+  assert.deepEqual(yml.match(/\$\{\{ (?:secrets|vars)\..*?\}\}/g), ["${{ secrets.NOTION_APPROVALS_TOKEN }}"]);
 });
 
 test("fake secret fixture is built at runtime and no secrets allowlist is committed", () => {

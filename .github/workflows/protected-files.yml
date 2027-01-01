@@ -2,8 +2,8 @@
 # unless the Notion Approvals database has Ryan's approval for the current
 # head SHA. Text in the PR body does not count.
 # Runs the base branch's copy of the guard and protected list, never the PR's.
-# If the Notion settings below are missing (also on fork and Dependabot PRs,
-# which do not get Actions secrets), protected changes stay blocked.
+# If the Notion token below is missing (also on fork and Dependabot PRs, which
+# do not get Actions secrets), protected changes stay blocked.
 # An approval added in Notion does not start a run. After approving, re-run
 # this job from the PR's Checks tab; the lookup happens again each time.
 
@@ -38,8 +38,6 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           NOTION_APPROVALS_TOKEN: ${{ secrets.NOTION_APPROVALS_TOKEN }}
-          NOTION_APPROVALS_DATA_SOURCE_ID: ${{ vars.NOTION_APPROVALS_DATA_SOURCE_ID }}
-          NOTION_APPROVER_USER_ID: ${{ vars.NOTION_APPROVER_USER_ID }}
         run: |
           set -euo pipefail
           base="refs/remotes/origin/${BASE_REF}"
