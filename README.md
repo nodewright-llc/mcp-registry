@@ -289,6 +289,8 @@ This repo is also a Cursor Agent Plugin (`plugin.json`, `mcp.json`, and `skills/
 
 The Grok Marketplace manifest is `.cursor-plugin/plugin.json` (`nodewright-mcp-registry`). It connects to the hosted endpoint `https://mcp.nodewright.com/mcp` and includes the skill in `skills/mcp-registry/`. It needs no API key and no environment variables. Submit the repository from the Marketplace publish page.
 
+Grok Remote MCP users can pass `allowed_tools` to load only the tools they need; xAI's native SDK calls it `allowed_tool_names`.
+
 ## Credit and status
 
 The plugin talks only to the official MCP Registry at https://registry.modelcontextprotocol.io. That registry is a preview service with no SLA. This plugin is not an official MCP project.
